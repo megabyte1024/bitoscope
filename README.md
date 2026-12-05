@@ -40,6 +40,13 @@ Bitoscope is an open-source logic analyzer application.
 - Support for additional functions of logic analyzers, such as built-in signal generators.
 - Search across the bytes of all decoders at once, as text or hex, and step through the matches.
 
+## Download
+
+Ready-to-install binary packages for Windows (setup program, msi installer, portable zip) and Linux
+(AppImage), with the drivers for supported logic analyzers, are on the
+[bitoscope-dist](https://github.com/megabyte1024/bitoscope-dist/releases).
+To build Bitoscope from source instead, read on.
+
 ## Prerequisites
 
 Common to every platform:
