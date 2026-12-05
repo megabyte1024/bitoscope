@@ -1220,6 +1220,14 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: gui/app/panels.cpp
+msgid "Copy"
+msgstr ""
+
+#: gui/app/panels.cpp
+msgid "Select all"
+msgstr ""
+
+#: gui/app/panels.cpp
 msgid "Version {}"
 msgstr ""
 

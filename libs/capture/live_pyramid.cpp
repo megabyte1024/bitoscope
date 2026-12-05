@@ -3,10 +3,12 @@
  */
 
 #include "live_pyramid.h"
+#include "run_segment.h"
 
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <limits>
 #include <optional>
 
@@ -70,6 +72,48 @@ uint32_t windowBucketBits(uint64_t first_sample, uint32_t num_samples, std::span
     }
     out[k] = rangeBits(raw.data(), s, e);
   }
+  return count;
+}
+
+std::expected<uint32_t, std::string> runWindowBucketBits(uint64_t first_sample, uint32_t num_samples,
+                                                         std::span<const uint8_t> stored, std::span<uint8_t> out) {
+  constexpr uint64_t kBucketBytes = kBucket / 8;
+  if (first_sample % kBucket != 0) {
+    return std::unexpected(
+        std::format("window at sample {} does not begin on bucket of {} samples", first_sample, kBucket));
+  }
+  if (num_samples % 8 != 0) {
+    return std::unexpected(std::format("window of {} samples does not end on whole byte", num_samples));
+  }
+  const uint64_t bytes = num_samples / 8;
+  const uint32_t count = static_cast<uint32_t>((uint64_t{num_samples} + kBucket - 1) / kBucket);
+  if (out.size() < count) {
+    return std::unexpected(std::format("{} buckets do not fit in room for {}", count, out.size()));
+  }
+  std::fill_n(out.begin(), count, uint8_t{0});
+  uint64_t done = 0;
+  size_t at = 0;
+  RunToken token;
+  while (at < stored.size()) {
+    auto next = readRunToken(stored, at, token);
+    if (!next) return std::unexpected(next.error());
+    at = *next;
+    if (token.count > bytes - done) return std::unexpected(std::format("run segment holds more than {} bytes", bytes));
+    if (token.literal) {
+      for (uint64_t i = 0; i < token.count; ++i) {
+        const uint8_t b = token.bytes[static_cast<size_t>(i)];
+        out[static_cast<size_t>((done + i) / kBucketBytes)] |=
+            static_cast<uint8_t>((b != 0x00 ? kBucketHasOne : 0) | (b != 0xFF ? kBucketHasZero : 0));
+      }
+    } else if (token.count != 0) {
+      const uint8_t flags =
+          static_cast<uint8_t>((token.value != 0x00 ? kBucketHasOne : 0) | (token.value != 0xFF ? kBucketHasZero : 0));
+      const uint64_t last = (done + token.count - 1) / kBucketBytes;
+      for (uint64_t k = done / kBucketBytes; k <= last; ++k) out[static_cast<size_t>(k)] |= flags;
+    }
+    done += token.count;
+  }
+  if (done != bytes) return std::unexpected(std::format("run segment holds {} bytes, {} expected", done, bytes));
   return count;
 }
 

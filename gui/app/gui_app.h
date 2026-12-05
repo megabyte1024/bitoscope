@@ -573,6 +573,7 @@ class GuiApp {
   bool logJustShown_ = false;
   bool logGrew_ = false;
   bool logGrewSinceFrame_ = false;
+  ImGuiSelectionBasicStorage logSelection_;
   bool reduceIdleFrameRate_ = false;
 
   std::unique_ptr<gui_devices::DeviceWorker> deviceWorker_;

@@ -19,6 +19,14 @@ target_link_libraries(bitoscope_cli_ring_summary PRIVATE bitoscope_display_text)
 target_compile_features(bitoscope_cli_ring_summary PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_cli_ring_summary)
 
+add_library(bitoscope_cli_poll_waker STATIC
+    poll_waker.cpp
+)
+
+target_include_directories(bitoscope_cli_poll_waker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(bitoscope_cli_poll_waker PUBLIC cxx_std_23)
+bitoscope_enable_warnings(bitoscope_cli_poll_waker)
+
 add_library(bitoscope_cli_status_line STATIC
     status_line.cpp
 )
@@ -166,6 +174,7 @@ target_link_libraries(bitoscope_cli_run PUBLIC
     bitoscope_capture
     bitoscope_capture_session
     bitoscope_hdf5_writer
+    bitoscope_cli_poll_waker
 )
 target_compile_features(bitoscope_cli_run PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_cli_run)

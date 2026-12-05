@@ -11,10 +11,12 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "block_supply_ahead.h"
 #include "capture_extent.h"
@@ -24,6 +26,7 @@
 #include "evaluator.h"
 #include "pack_pool.h"
 #include "raw_capture_buffer.h"
+#include "run_window_assembler.h"
 #include "trigger_spec.h"
 #include "window_assembler.h"
 
@@ -294,6 +297,22 @@ class CaptureSession {
   bitoscope::host::WindowAssembler assembler_;
   SessionConfig config_;
   bitoscope::host::WindowAssembler::WindowFn on_window_;
+  std::optional<RunWindowAssembler> run_assembler_;
+  bool runs_seen_ = false;
+  bool canonical_seen_ = false;
+  std::vector<std::span<const uint8_t>> run_segments_;
+  std::vector<PackedSegment> run_packed_;
+  std::vector<uint8_t> run_raw_;
+  std::vector<uint8_t> run_buckets_;
+  std::unique_ptr<bitoscope::host::WindowPool> trigger_scan_pool_;
+  std::expected<void, std::string> submitRuns(const bitoscope::host::ChunkView& chunk);
+  std::expected<void, std::string> appendRunWindow(const RunWindow& window);
+  std::expected<void, std::string> storeRunWindow(const RunWindow& window, uint64_t origin, uint64_t end);
+  std::expected<void, std::string> armRunWindow(const RunWindow& window);
+  std::expected<bitoscope::host::WindowLease, std::string> triggerChannelsOf(const RunWindow& window);
+  std::expected<PackedWindow, std::string> packRunWindow(const RunWindow& window, uint64_t first, uint32_t samples);
+  std::expected<WindowBuckets, std::string> runWindowBuckets(uint64_t first, uint32_t samples);
+  void flushRunsLocked();
   std::optional<bitoscope::trigger::Evaluator> evaluator_;
   uint64_t last_activity_ms_ = 0;
   uint64_t armed_at_ms_ = 0;

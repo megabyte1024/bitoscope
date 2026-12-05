@@ -155,8 +155,8 @@ function(bitoscope_add_dep name source_dir own_cache_text)
   )
 endfunction()
 
-# HDF5 2.2.0 (third_party/hdf5), static, with the options libs/hdf5_writer/CMakeLists.txt used when
-# HDF5 was a subdirectory of the project build. zlib 1.3.2 (third_party/zlib) is built by HDF5
+# HDF5 2.3.0 (third_party/hdf5), static, with the options libs/hdf5_writer/CMakeLists.txt used when
+# HDF5 was a subdirectory of the project build. zlib 1.4 (third_party/zlib) is built by HDF5
 # itself (ZLIB_USE_EXTERNAL with the GIT mechanism) - pointed at the submodule by
 # FETCHCONTENT_SOURCE_DIR_HDF5_ZLIB and fully disconnected, so nothing is downloaded - and
 # installed next to it, with its own ZLIB package config. The tools (h5dump, the independent
@@ -289,13 +289,6 @@ set(GLFW_BUILD_X11 ON CACHE BOOL \"\")
 set(GLFW_BUILD_WAYLAND ON CACHE BOOL \"\")
 ")
 endif()
-
-# HDF5's installed package config looks for zlib's in the wrong place for upstream zlib; see the
-# script for the details. Runs after the libraries above were installed.
-install(CODE "
-  set(BITOSCOPE_DEPS_PREFIX \"\${CMAKE_INSTALL_PREFIX}\")
-  include(\"${CMAKE_CURRENT_SOURCE_DIR}/install_hdf5_zlib_forwarder.cmake\")
-")
 
 # deps/bitoscope_deps.cmake: the marker the project build looks for, and a record of which
 # submodule commit each library was installed from. The root CMakeLists.txt compares those with

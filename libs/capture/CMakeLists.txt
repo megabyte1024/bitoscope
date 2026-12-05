@@ -26,7 +26,7 @@ target_include_directories(bitoscope_raw_capture_buffer
             ${CMAKE_SOURCE_DIR}/libs/sample_chunks
 )
 
-target_link_libraries(bitoscope_raw_capture_buffer PRIVATE bitoscope_lz4_block bitoscope_checksum)
+target_link_libraries(bitoscope_raw_capture_buffer PRIVATE bitoscope_lz4_block bitoscope_checksum bitoscope_run_segment)
 
 target_compile_features(bitoscope_raw_capture_buffer PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_raw_capture_buffer)
@@ -61,6 +61,18 @@ target_link_libraries(bitoscope_pack_pool PUBLIC bitoscope_capture Threads::Thre
 
 target_compile_features(bitoscope_pack_pool PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_pack_pool)
+
+add_library(bitoscope_run_segment STATIC
+    run_segment.cpp
+    run_window_assembler.cpp
+)
+
+target_include_directories(bitoscope_run_segment PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+target_compile_features(bitoscope_run_segment PUBLIC cxx_std_23)
+bitoscope_enable_warnings(bitoscope_run_segment)
 
 add_library(bitoscope_history_ring_floor STATIC
     history_ring_floor.cpp
@@ -134,7 +146,8 @@ target_include_directories(bitoscope_capture_session PUBLIC
     ${CMAKE_SOURCE_DIR}/libs/sample_chunks
 )
 
-target_link_libraries(bitoscope_capture_session PUBLIC bitoscope_pack_pool)
+target_link_libraries(bitoscope_capture_session PUBLIC bitoscope_pack_pool bitoscope_run_segment
+    PRIVATE bitoscope_plugin_ring bitoscope_checksum)
 
 target_compile_features(bitoscope_capture_session PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_capture_session)

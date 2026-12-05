@@ -230,6 +230,11 @@ class UartWalk {
         emitBreak(line, at);
       } else if (line.phase == Phase::awaitStart && !line.idle) {
         begin(line, at);
+      } else if (line.phase == Phase::frame && line.point == lastPoint_ && !line.idle) {
+        // WHY: Sender's clock may run fast: next start edge can come before nominal frame end; start there, not at end.
+        line.frame.stopEnd = at;
+        completed(line);
+        begin(line, at);
       }
     }
   }

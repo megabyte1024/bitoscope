@@ -12,6 +12,7 @@
 
 #include "crc32c.h"
 #include "lz4_block.h"
+#include "run_segment.h"
 
 namespace bitoscope::capture {
 
@@ -511,6 +512,13 @@ std::expected<void, std::string> RawCaptureBuffer::decodeSegmentInto(size_t wind
           "segment for channel {} at sample {} failed to decompress: {}", channel,
           describeSample(live_records_[window_index].first_sample_index), r.error()));
     }
+  } else if (seg.codec() == SegmentCodec::Runs) {
+    auto r = decodeRunSegment(stored, decoded);
+    if (!r) {
+      return std::unexpected(std::format(
+          "segment for channel {} at sample {} failed to decode: {}", channel,
+          describeSample(live_records_[window_index].first_sample_index), r.error()));
+    }
   } else {
     std::memcpy(decoded.data(), stored.data(), stored.size());
   }
@@ -645,7 +653,7 @@ std::expected<void, std::string> RawCaptureBuffer::checkPacked(const PackedWindo
   const uint64_t need = (uint64_t{info.num_samples} + 7) / 8;
   for (uint32_t c = 0; c < plan.channels(); ++c) {
     const PackedSegment& segment = packed.segments[c];
-    const bool size_ok = segment.codec == SegmentCodec::Lz4 ? segment.bytes.size() < need
+    const bool size_ok = segment.codec != SegmentCodec::None ? segment.bytes.size() < need
                                                              : segment.bytes.size() == need;
     if (!size_ok) {
       return std::unexpected(std::format(

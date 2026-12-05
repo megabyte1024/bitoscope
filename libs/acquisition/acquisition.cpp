@@ -15,6 +15,7 @@
 
 #include "arena_growth.h"
 #include "block_supply_ahead.h"
+#include "bulk_ring.h"
 #include "capture_planning.h"
 #include "heap_trim.h"
 #include "la_pipe_client.h"
@@ -856,7 +857,14 @@ std::expected<SessionResult, std::string> runSessionBody(std::span<const Session
         if (const auto said = run->dev->capture_ended(run->request.capture_id);
             said && said->reason != ipc::la::EndReason::sampleLimitReached && !said->message.empty() &&
             error.message.find(said->message) == std::string::npos) {
-          error.message += " (driver reported: " + said->message + ")";
+          const std::string cut_by_ring = said->message.substr(0, ::bitoscope::bulk_ring::kReasonBytes - 1);
+          const size_t at = said->message.size() >= ::bitoscope::bulk_ring::kReasonBytes ? error.message.find(cut_by_ring)
+                                                                            : std::string::npos;
+          if (at != std::string::npos) {
+            error.message.replace(at, cut_by_ring.size(), said->message);
+          } else {
+            error.message += " (driver reported: " + said->message + ")";
+          }
         }
       }
       if (!error.isRetryable()) return failSession(ctx, runs, named(*run, error.message + where));

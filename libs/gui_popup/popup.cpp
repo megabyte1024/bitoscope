@@ -87,4 +87,19 @@ bool rightAlignedButton(const char* label) {
   return ImGui::Button(label);
 }
 
+bool combo(const char* id, const char* preview, const ImVec4* previewTextColor, const std::function<void()>& items) {
+  const ImVec4 itemTextColor = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+  if (previewTextColor != nullptr) ImGui::PushStyleColor(ImGuiCol_Text, *previewTextColor);
+  const bool opened = ImGui::BeginCombo(id, preview);
+  if (opened) {
+    // WHY: Restored inside the popup, not popped there: Dear ImGui checks push/pop balance per window.
+    if (previewTextColor != nullptr) ImGui::PushStyleColor(ImGuiCol_Text, itemTextColor);
+    items();
+    if (previewTextColor != nullptr) ImGui::PopStyleColor();
+    ImGui::EndCombo();
+  }
+  if (previewTextColor != nullptr) ImGui::PopStyleColor();
+  return opened;
+}
+
 }

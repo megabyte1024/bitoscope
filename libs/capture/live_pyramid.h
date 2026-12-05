@@ -34,6 +34,9 @@ uint64_t pyramidHistoryScratchBytes(uint32_t channels, uint32_t samples_per_wind
 uint32_t windowBucketBits(uint64_t first_sample, uint32_t num_samples, std::span<const uint8_t> raw,
                           std::span<uint8_t> out);
 
+std::expected<uint32_t, std::string> runWindowBucketBits(uint64_t first_sample, uint32_t num_samples,
+                                                         std::span<const uint8_t> stored, std::span<uint8_t> out);
+
 uint64_t pyramidSamplesBound(uint32_t channels, uint64_t arena_bytes);
 uint64_t pyramidCapacity(uint32_t channels, uint64_t total_samples, uint64_t arena_bytes);
 uint64_t pyramidPlaneBytes(uint32_t channels, uint64_t total_samples, uint64_t arena_bytes);

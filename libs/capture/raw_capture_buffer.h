@@ -28,7 +28,8 @@ namespace bitoscope::capture {
 inline constexpr uint32_t kLz4AcceptPercent = 95;
 
 struct ChannelSegment {
-  static constexpr uint32_t kLz4Bit = uint32_t{1} << 31;
+  static constexpr unsigned kCodecShift = 30;
+  static constexpr uint32_t kCodecBits = uint32_t{3} << kCodecShift;
 
   uint64_t storage_offset = 0;
   uint32_t bytes_and_codec = 0;
@@ -37,14 +38,15 @@ struct ChannelSegment {
   ChannelSegment() = default;
   ChannelSegment(SegmentCodec codec, uint64_t offset, uint32_t stored_bytes, uint32_t crc)
       : storage_offset(offset),
-        bytes_and_codec(stored_bytes | (codec == SegmentCodec::Lz4 ? kLz4Bit : 0)),
+        bytes_and_codec(stored_bytes | (static_cast<uint32_t>(codec) << kCodecShift)),
         payload_crc32c(crc) {}
 
-  SegmentCodec codec() const { return (bytes_and_codec & kLz4Bit) != 0 ? SegmentCodec::Lz4 : SegmentCodec::None; }
-  uint32_t storedBytes() const { return bytes_and_codec & ~kLz4Bit; }
+  SegmentCodec codec() const { return static_cast<SegmentCodec>(bytes_and_codec >> kCodecShift); }
+  uint32_t storedBytes() const { return bytes_and_codec & ~kCodecBits; }
 };
 static_assert(sizeof(ChannelSegment) == 16);
-static_assert((uint64_t{(std::numeric_limits<uint32_t>::max)()} + 7) / 8 < ChannelSegment::kLz4Bit,
+static_assert((uint64_t{(std::numeric_limits<uint32_t>::max)()} + 7) / 8 <
+                  (uint64_t{1} << ChannelSegment::kCodecShift),
               "no window's segment reaches the codec bit");
 
 enum class AppendOutcome {

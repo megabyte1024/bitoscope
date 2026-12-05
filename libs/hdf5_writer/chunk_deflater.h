@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <array>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -51,6 +52,7 @@ class ChunkDeflater {
 
   void workerLoop();
   void deflateSlot(uint64_t chunk, Slot& slot);
+  bool deflateConstant(uint64_t chunk, Slot& slot);
   std::expected<void, std::string> drainOldest(const Sink& sink);
 
   uint32_t level_;
@@ -65,6 +67,8 @@ class ChunkDeflater {
   uint64_t taken_ = 0;
   uint64_t consumed_ = 0;
   bool stopping_ = false;
+  std::mutex constant_mutex_;
+  std::array<std::vector<uint8_t>, 256> constant_streams_;
 };
 
 }

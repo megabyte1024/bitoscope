@@ -20,6 +20,7 @@ std::size_t LogView::update(const LogRing& ring) {
   }
   while (records_.size() > capacity_) {
     records_.pop_front();
+    ++firstNumber_;
   }
   return taken;
 }

@@ -35,6 +35,7 @@
 #include "cli_save.h"
 #include "hdf5_capture_writer.h"
 #include "pipe_driver_host.h"
+#include "poll_waker.h"
 #include "system_memory_probe.h"
 
 namespace bitoscope::cli {
@@ -267,6 +268,7 @@ int runCli(std::span<const std::string_view> args, const CliEnvironment& environ
   // WHY: Declared first so destroyed last: driver shutdown lines must come after CLI's own last lines.
   CaptureEvents events;
   FirmwareEvents firmware_events;
+  PollWaker poll_waker;
   std::optional<host::PipeDriverHost> drivers;
   std::osyncstream out(raw_out);
   std::osyncstream err(raw_err);
@@ -383,9 +385,11 @@ int runCli(std::span<const std::string_view> args, const CliEnvironment& environ
   host_options.onOpenProgress = [&raw_out](std::string_view driver_device_id, const ipc::OpenProgress& progress) {
     printLine(raw_out, describeOpenProgress(driver_device_id, progress));
   };
-  host_options.onFacetEvent = [&events, &firmware_events](std::string_view, const ipc::FacetEvent& event) {
+  host_options.onFacetEvent = [&events, &firmware_events, &poll_waker](std::string_view,
+                                                                      const ipc::FacetEvent& event) {
     events.onFacetEvent(event);
     firmware_events.onFacetEvent(event);
+    poll_waker.wake();
   };
   host::PipeDriverHost& driver_host = drivers.emplace(std::move(host_options));
 
@@ -419,7 +423,7 @@ int runCli(std::span<const std::string_view> args, const CliEnvironment& environ
     seams.samples_per_window = samples_per_window;
     seams.create_ring = acquisition::createHostRing;
     seams.now_ms = steadyMs;
-    seams.sleep_ms = [](uint64_t ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
+    seams.sleep_ms = [&poll_waker](uint64_t ms) { poll_waker.sleepFor(ms); };
     seams.abandon_requested = interrupted;
     seams.err = &err;
     seams.stderr_columns = environment.stderr_columns;

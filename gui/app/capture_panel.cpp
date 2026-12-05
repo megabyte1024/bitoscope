@@ -14,6 +14,7 @@
 #include <fixed_time.h>
 #include <length_text.h>
 #include <pipe_device_host.h>
+#include <popup.h>
 #include <text_field.h>
 
 #include <algorithm>
@@ -496,10 +497,8 @@ void GuiApp::rateCombo(SessionUi& ui, const char* id) {
   const std::optional<std::uint64_t> ceiling = gc::rateCeiling(*ui.capabilities, selected);
   const std::string preview = gui_format::formatFrequency(settings.sampleRateMilliHz);
   const bool tooFast = ceiling && settings.sampleRateMilliHz > *ceiling;
-  if (tooFast) {
-    ImGui::PushStyleColor(ImGuiCol_Text, errorTextColor(darkInUse()));
-  }
-  if (ImGui::BeginCombo(id, preview.c_str())) {
+  const ImVec4 warning = errorTextColor(darkInUse());
+  gui_popup::combo(id, preview.c_str(), tooFast ? &warning : nullptr, [&] {
     for (const gc::RateChoice& choice : choices) {
       const std::string label = gui_format::formatFrequency(choice.milliHz);
       const bool isSelected = choice.milliHz == settings.sampleRateMilliHz;
@@ -515,10 +514,8 @@ void GuiApp::rateCombo(SessionUi& ui, const char* id) {
         ImGui::SetItemDefaultFocus();
       }
     }
-    ImGui::EndCombo();
-  }
+  });
   if (tooFast) {
-    ImGui::PopStyleColor();
     tooltipAnyway(trfn("With {} channel this device samples at most at {}", "With {} channels this device samples at "
                                                                            "most at {}",
                        selected, selected, gui_format::formatFrequency(*ceiling))

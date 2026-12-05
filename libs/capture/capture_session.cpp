@@ -13,6 +13,9 @@
 #include <system_error>
 
 #include "arena_growth.h"
+#include "crc32c.h"
+#include "ring_encoding.h"
+#include "run_segment.h"
 
 namespace bitoscope::capture {
 
@@ -196,15 +199,23 @@ std::expected<void, std::string> CaptureSession::submit(const bitoscope::host::C
   }
 
   window_failure_.clear();
-  auto accepted = assembler_.submit(chunk, on_window_);
-  if (!accepted) {
-    if (const auto ended = assembler_.waitEnded()) {
-      if (*ended == bitoscope::host::WaitEnd::TimedOut && !failure_) {
-        return recordStall(next_expected_, accepted.error());
+  if (chunk.encoding == bitoscope::host::SampleEncoding::ChannelRuns) {
+    if (canonical_seen_) return reject(chunk, "channel-runs chunk cannot join capture that began with unpacked chunks");
+    runs_seen_ = true;
+    if (auto taken = submitRuns(chunk); !taken) return reject(chunk, taken.error());
+  } else {
+    if (runs_seen_) return reject(chunk, "unpacked chunk cannot join capture that began with channel-runs chunks");
+    canonical_seen_ = true;
+    auto accepted = assembler_.submit(chunk, on_window_);
+    if (!accepted) {
+      if (const auto ended = assembler_.waitEnded()) {
+        if (*ended == bitoscope::host::WaitEnd::TimedOut && !failure_) {
+          return recordStall(next_expected_, accepted.error());
+        }
+        return std::unexpected(failure_ ? failure_->message : accepted.error());
       }
-      return std::unexpected(failure_ ? failure_->message : accepted.error());
+      return reject(chunk, accepted.error());
     }
-    return reject(chunk, accepted.error());
   }
 
   seen_chunk_ = true;
@@ -220,6 +231,7 @@ std::expected<void, std::string> CaptureSession::submit(const bitoscope::host::C
   if (reached_end) {
     reached_ = true;
     assembler_.flush(on_window_);
+    flushRunsLocked();
   }
   if (!window_failure_.empty()) {
     return std::unexpected(std::exchange(window_failure_, std::string{}));
@@ -281,7 +293,10 @@ std::expected<CaptureSummary, std::string> CaptureSession::finish() {
   if (finished_) return finish_result_;
   {
     const bool armed_unfired = triggered() && !trigger_fired_;
-    if (!reached_ && !armed_unfired) assembler_.flush(on_window_);
+    if (!reached_ && !armed_unfired) {
+      assembler_.flush(on_window_);
+      flushRunsLocked();
+    }
     if (pack_pool_) {
       if (auto drained = pack_pool_->drain(wait_limit_); !drained) {
         if (drained.error() == bitoscope::host::WaitEnd::TimedOut) {
@@ -374,6 +389,195 @@ CaptureSession::CaptureSession(RawCaptureBuffer&& buffer,
       clipAndAppend(lease, buffer_.plan().totalSamples());
     }
   };
+}
+
+std::expected<void, std::string> CaptureSession::submitRuns(const bitoscope::host::ChunkView& chunk) {
+  const CapturePlan& plan = buffer_.plan();
+  if (chunk.num_channels != plan.channels()) {
+    return std::unexpected(std::format("chunk has {} channels, capture has {}", chunk.num_channels, plan.channels()));
+  }
+  if (!run_assembler_) {
+    auto made = RunWindowAssembler::create(plan.channels(), plan.samplesPerWindow());
+    if (!made) return std::unexpected(made.error());
+    run_assembler_.emplace(std::move(*made));
+  }
+  try {
+    run_segments_.resize(plan.channels());
+  } catch (const std::bad_alloc&) {
+    return std::unexpected(std::format("no memory for {} channel segments", plan.channels()));
+  }
+  if (auto split = bitoscope::plugin_ring::splitChannelRuns(chunk.payload, chunk.num_channels, run_segments_);
+      !split) {
+    return std::unexpected(split.error());
+  }
+  return run_assembler_->add(chunk.first_sample_index, chunk.num_samples, run_segments_,
+                             [this](const RunWindow& window) { return appendRunWindow(window); });
+}
+
+std::expected<void, std::string> CaptureSession::appendRunWindow(const RunWindow& window) {
+  if (!triggered()) return storeRunWindow(window, 0, buffer_.plan().totalSamples());
+  if (failure_ || abandon_waits_.load(std::memory_order_acquire)) return {};
+  if (store_origin_) return storeRunWindow(window, *store_origin_, store_end_);
+  return armRunWindow(window);
+}
+
+std::expected<PackedWindow, std::string> CaptureSession::packRunWindow(const RunWindow& window, uint64_t first,
+    uint32_t samples) {
+  const CapturePlan& plan = buffer_.plan();
+  const uint64_t window_bytes = window.num_samples / 8;
+  const uint64_t need = (uint64_t{samples} + 7) / 8;
+  try {
+    run_packed_.resize(plan.channels());
+    if (samples != window.num_samples) run_raw_.resize(static_cast<size_t>(window_bytes * plan.channels()));
+  } catch (const std::bad_alloc&) {
+    return std::unexpected(std::format("no memory to store window at sample {}", window.first_sample));
+  }
+  for (uint32_t c = 0; c < plan.channels(); ++c) {
+    const RunChannel& channel = window.channels[c];
+    std::span<const uint8_t> bytes = channel.bytes;
+    SegmentCodec codec = channel.codec;
+    if (samples != window.num_samples) {
+      const std::span<uint8_t> raw(run_raw_.data() + c * window_bytes, static_cast<size_t>(window_bytes));
+      if (codec == SegmentCodec::Runs) {
+        if (auto decoded = decodeRunSegment(bytes, raw); !decoded) return std::unexpected(decoded.error());
+      } else {
+        std::copy(bytes.begin(), bytes.end(), raw.begin());
+      }
+      bytes = raw.first(static_cast<size_t>(need));
+      codec = SegmentCodec::None;
+    }
+    run_packed_[c] = PackedSegment{codec, bitoscope::host::crc32c(bytes), bytes};
+  }
+  PackedWindow packed;
+  packed.info.first_sample_index = first;
+  packed.info.sample_rate_milli_hz = plan.sampleRateMilliHz();
+  packed.info.num_channels = plan.channels();
+  packed.info.num_samples = samples;
+  packed.segments = run_packed_;
+  if (buffer_.hasPyramid() && buffer_.storeMode() != StoreMode::Armed) {
+    auto buckets = runWindowBuckets(first, samples);
+    if (!buckets) return std::unexpected(buckets.error());
+    packed.buckets = *buckets;
+  }
+  return packed;
+}
+
+std::expected<WindowBuckets, std::string> CaptureSession::runWindowBuckets(uint64_t first, uint32_t samples) {
+  const CapturePlan& plan = buffer_.plan();
+  const uint32_t stride = maxWindowBuckets(static_cast<uint32_t>(plan.samplesPerWindow()));
+  const uint64_t need = (uint64_t{samples} + 7) / 8;
+  try {
+    run_buckets_.resize(size_t{stride} * plan.channels());
+  } catch (const std::bad_alloc&) {
+    return std::unexpected(std::format("no memory for overview of window at sample {}", first));
+  }
+  uint32_t count = 0;
+  for (uint32_t c = 0; c < plan.channels(); ++c) {
+    const std::span<uint8_t> out(run_buckets_.data() + size_t{c} * stride, stride);
+    const PackedSegment& segment = run_packed_[c];
+    if (segment.codec != SegmentCodec::Runs) {
+      count = windowBucketBits(first, samples, segment.bytes, out);
+      continue;
+    }
+    if (first % Pyramid::kBaseBucketSamples == 0 && samples % 8 == 0) {
+      auto made = runWindowBucketBits(first, samples, segment.bytes, out);
+      if (!made) return std::unexpected(made.error());
+      count = *made;
+      continue;
+    }
+    try {
+      run_raw_.resize(static_cast<size_t>(need));
+    } catch (const std::bad_alloc&) {
+      return std::unexpected(std::format("no memory for overview of window at sample {}", first));
+    }
+    if (auto decoded = decodeRunSegment(segment.bytes, run_raw_); !decoded) return std::unexpected(decoded.error());
+    count = windowBucketBits(first, samples, run_raw_, out);
+  }
+  return WindowBuckets{first / Pyramid::kBaseBucketSamples, count, stride, run_buckets_};
+}
+
+std::expected<void, std::string> CaptureSession::storeRunWindow(const RunWindow& window, uint64_t origin,
+    uint64_t end) {
+  if (window.first_sample < origin) {
+    return std::unexpected(std::format("window at sample {} begins before kept range at sample {}",
+                                       window.first_sample, origin));
+  }
+  const uint64_t first = window.first_sample - origin;
+  if (first >= end) return {};
+  const uint32_t samples =
+      window.num_samples > end - first ? static_cast<uint32_t>(end - first) : window.num_samples;
+  auto packed = packRunWindow(window, first, samples);
+  if (!packed) return std::unexpected(packed.error());
+  if (buffer_.overflowSamples() != 0) {
+    skipped_samples_ += samples;
+    return {};
+  }
+  if (commit_failed_) return {};
+  recordOutcome(packed->info, buffer_.appendPacked(*packed, config_.block_supply.get()));
+  publishSnapshotLocked();
+  return {};
+}
+
+std::expected<bitoscope::host::WindowLease, std::string> CaptureSession::triggerChannelsOf(const RunWindow& window) {
+  const CapturePlan& plan = buffer_.plan();
+  if (!trigger_scan_pool_) {
+    try {
+      trigger_scan_pool_ = std::make_unique<bitoscope::host::WindowPool>(
+          1, plan.channels(), static_cast<uint32_t>(plan.samplesPerWindow()));
+    } catch (const std::bad_alloc&) {
+      return std::unexpected(
+          std::format("no memory to look for trigger in window at sample {}", window.first_sample));
+    }
+  }
+  std::optional<bitoscope::host::WindowLease> lease = trigger_scan_pool_->acquire();
+  if (!lease) return std::unexpected("buffer for looking for trigger is still in use");
+  const size_t bytes = (static_cast<size_t>(window.num_samples) + 7) / 8;
+  for (const bitoscope::trigger::ChannelMatch& match : config_.trigger->matches) {
+    const RunChannel& channel = window.channels[match.channel];
+    const std::span<uint8_t> raw = lease->channel(match.channel).first(bytes);
+    if (channel.codec == SegmentCodec::Runs) {
+      if (auto decoded = decodeRunSegment(channel.bytes, raw); !decoded) return std::unexpected(decoded.error());
+    } else if (channel.bytes.size() == bytes) {
+      std::copy(channel.bytes.begin(), channel.bytes.end(), raw.begin());
+    } else {
+      return std::unexpected(std::format("channel {} of window at sample {} holds {} bytes, not {}", match.channel,
+                                         window.first_sample, channel.bytes.size(), bytes));
+    }
+  }
+  bitoscope::host::WindowInfo& info = lease->info();
+  info.first_sample_index = window.first_sample;
+  info.sample_rate_milli_hz = plan.sampleRateMilliHz();
+  info.num_channels = plan.channels();
+  info.num_samples = window.num_samples;
+  return std::move(*lease);
+}
+
+std::expected<void, std::string> CaptureSession::armRunWindow(const RunWindow& window) {
+  std::optional<uint64_t> hit;
+  {
+    auto lease = triggerChannelsOf(window);
+    if (!lease) return std::unexpected(lease.error());
+    hit = evaluator_->scan(*lease);
+  }
+  auto packed = packRunWindow(window, window.first_sample, window.num_samples);
+  if (!packed) return std::unexpected(packed.error());
+  if (buffer_.overflowSamples() != 0) {
+    skipped_samples_ += window.num_samples;
+  } else if (!commit_failed_) {
+    recordOutcome(packed->info, buffer_.appendArmed(*packed));
+    publishSnapshotLocked();
+    if (commit_failed_) adoptCommitFailureLocked();
+  }
+  if (!hit) return {};
+  trigger_fired_ = true;
+  settleOnHit(*hit);
+  return {};
+}
+
+void CaptureSession::flushRunsLocked() {
+  if (!run_assembler_) return;
+  auto flushed = run_assembler_->flush([this](const RunWindow& window) { return appendRunWindow(window); });
+  if (!flushed && window_failure_.empty()) window_failure_ = flushed.error();
 }
 
 void CaptureSession::clipAndAppend(bitoscope::host::WindowLease& lease, uint64_t end) {

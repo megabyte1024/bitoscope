@@ -15,7 +15,7 @@ namespace bitoscope::capture {
 
 class RawCaptureBuffer;
 
-enum class SegmentCodec : uint8_t { None = 0, Lz4 = 1 };
+enum class SegmentCodec : uint8_t { None = 0, Lz4 = 1, Runs = 2 };
 
 struct PackedSegment {
   SegmentCodec codec = SegmentCodec::None;

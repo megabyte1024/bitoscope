@@ -48,6 +48,32 @@ ChunkDeflater::~ChunkDeflater() {
   for (std::thread& thread : threads_) thread.join();
 }
 
+bool ChunkDeflater::deflateConstant(uint64_t chunk, Slot& slot) {
+  const uint8_t value = slot.raw[0];
+  const auto end = slot.raw.begin() + static_cast<std::ptrdiff_t>(chunk_bytes_);
+  if (std::find_if(slot.raw.begin(), end, [value](uint8_t b) { return b != value; }) != end) return false;
+  std::vector<uint8_t>& stream = constant_streams_[value];
+  {
+    const std::lock_guard<std::mutex> lock(constant_mutex_);
+    if (!stream.empty()) {
+      std::copy(stream.begin(), stream.end(), slot.deflated.begin());
+      slot.deflated_size = stream.size();
+      return true;
+    }
+  }
+  uLongf size = static_cast<uLongf>(slot.deflated.size());
+  const int status = compress2(slot.deflated.data(), &size, slot.raw.data(), static_cast<uLong>(chunk_bytes_),
+                               static_cast<int>(level_));
+  if (status != Z_OK) {
+    slot.error = std::format("deflate of chunk {} failed with zlib status {}", chunk, status);
+    return true;
+  }
+  slot.deflated_size = size;
+  const std::lock_guard<std::mutex> lock(constant_mutex_);
+  if (stream.empty()) stream.assign(slot.deflated.begin(), slot.deflated.begin() + static_cast<std::ptrdiff_t>(size));
+  return true;
+}
+
 void ChunkDeflater::deflateSlot(uint64_t chunk, Slot& slot) {
   try {
     if (before_deflate_) {
@@ -56,6 +82,7 @@ void ChunkDeflater::deflateSlot(uint64_t chunk, Slot& slot) {
         return;
       }
     }
+    if (chunk_bytes_ != 0 && deflateConstant(chunk, slot)) return;
     uLongf size = static_cast<uLongf>(slot.deflated.size());
     const int status = compress2(slot.deflated.data(), &size, slot.raw.data(), static_cast<uLong>(chunk_bytes_),
                                  static_cast<int>(level_));

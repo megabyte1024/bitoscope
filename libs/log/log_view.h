@@ -24,6 +24,8 @@ class LogView {
 
   std::uint64_t missed() const { return missed_; }
 
+  std::uint64_t firstNumber() const { return firstNumber_; }
+
   static bool shown(const LogRecord& record, LogLevel minimum);
   std::size_t shownCount(LogLevel minimum) const;
 
@@ -32,6 +34,7 @@ class LogView {
   std::deque<LogRecord> records_;
   std::uint64_t lastSeq_ = 0;
   std::uint64_t missed_ = 0;
+  std::uint64_t firstNumber_ = 0;
 };
 
 }

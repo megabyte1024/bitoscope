@@ -31,10 +31,11 @@ bool listed(const LaCapabilities& capabilities, uint64_t rate) {
 }
 
 uint64_t defaultRate(const LaCapabilities& capabilities, uint32_t selectedChannels) {
-  if (capabilities.default_sample_rate_milli_hz != 0) return capabilities.default_sample_rate_milli_hz;
+  const std::optional<uint64_t> ceiling = rateCeiling(capabilities, selectedChannels);
+  const uint64_t preferred = capabilities.default_sample_rate_milli_hz;
+  if (preferred != 0 && (!ceiling || preferred <= *ceiling)) return preferred;
   const std::vector<uint64_t> rates = sortedRates(capabilities);
   if (rates.empty()) return 0;
-  const std::optional<uint64_t> ceiling = rateCeiling(capabilities, selectedChannels);
   uint64_t best = rates.front();
   for (uint64_t rate : rates) {
     if (!ceiling || rate <= *ceiling) best = rate;

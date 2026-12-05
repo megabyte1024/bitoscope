@@ -19,6 +19,7 @@
 #include <driver_watch_mark.h>
 #include <icon_size.h>
 #include <lane_name_fit.h>
+#include <log_copy.h>
 #include <log_scroll.h>
 #include <new_session_wizard.h>
 #include <popup.h>
@@ -205,6 +206,28 @@ const char* levelLabel(log::LogLevel level) {
     break;
   }
   return tr("info");
+}
+
+std::string selectedLogText(const std::vector<const log::LogRecord*>& shown,
+                            const std::vector<ImGuiID>& ids, const ImGuiSelectionBasicStorage& selection) {
+  std::vector<std::size_t> picked;
+  for (std::size_t i = 0; i < shown.size(); ++i) {
+    if (selection.Contains(ids[i])) {
+      picked.push_back(i);
+    }
+  }
+  std::vector<std::string> times;
+  times.reserve(picked.size());
+  for (std::size_t i : picked) {
+    times.push_back(timeOfDay(shown[i]->timestamp));
+  }
+  std::vector<gui_format::LogCopyLine> lines;
+  lines.reserve(picked.size());
+  for (std::size_t k = 0; k < picked.size(); ++k) {
+    const log::LogRecord& record = *shown[picked[k]];
+    lines.push_back({times[k], levelLabel(record.level), record.source, record.message});
+  }
+  return gui_format::logCopyText(lines);
 }
 
 ImVec4 selectedButtonFill() {
@@ -1910,20 +1933,40 @@ void GuiApp::drawLog() {
   const ImGuiTableFlags flags = ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX |
                                 ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersOuter |
                                 ImGuiTableFlags_SizingFixedFit;
+  // WHY: Menu belongs to Log window, not table: box selection treats table's popups as table, closes them.
+  const ImGuiID menuId = ImGui::GetID("log menu");
+  bool copy = false;
+  std::vector<const log::LogRecord*> shown;
+  std::vector<ImGuiID> shownIds;
   if (ImGui::BeginTable("lines", 4, flags)) {
     ImGui::TableSetupScrollFreeze(0, 0);
     ImGui::TableSetupColumn("time");
     ImGui::TableSetupColumn("level");
     ImGui::TableSetupColumn("source");
     ImGui::TableSetupColumn("message");
-    std::vector<const log::LogRecord*> shown;
+    std::uint64_t number = logView_.firstNumber();
     for (const log::LogRecord& record : logView_.records()) {
       if (log::LogView::shown(record, minimum)) {
         shown.push_back(&record);
+        shownIds.push_back(static_cast<ImGuiID>(number));
       }
+      ++number;
     }
+    logSelection_.UserData = &shownIds;
+    logSelection_.AdapterIndexToStorageId = [](ImGuiSelectionBasicStorage* self, int index) {
+      return (*static_cast<const std::vector<ImGuiID>*>(self->UserData))[static_cast<std::size_t>(index)];
+    };
+    const ImGuiMultiSelectFlags selectFlags = ImGuiMultiSelectFlags_ClearOnEscape |
+                                              ImGuiMultiSelectFlags_ClearOnClickVoid |
+                                              ImGuiMultiSelectFlags_BoxSelect1d;
+    ImGuiMultiSelectIO* selectIo =
+      ImGui::BeginMultiSelect(selectFlags, logSelection_.Size, static_cast<int>(shown.size()));
+    logSelection_.ApplyRequests(selectIo);
     ImGuiListClipper clipper;
     clipper.Begin(static_cast<int>(shown.size()));
+    if (selectIo->RangeSrcItem != -1) {
+      clipper.IncludeItemByIndex(static_cast<int>(selectIo->RangeSrcItem));
+    }
     while (clipper.Step()) {
       for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
         const log::LogRecord& record = *shown[static_cast<std::size_t>(i)];
@@ -1934,7 +1977,12 @@ void GuiApp::drawLog() {
         }
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
-        ImGui::TextUnformatted(timeOfDay(record.timestamp).c_str());
+        const ImGuiID id = shownIds[static_cast<std::size_t>(i)];
+        ImGui::PushID(static_cast<int>(id));
+        ImGui::SetNextItemSelectionUserData(i);
+        ImGui::Selectable(timeOfDay(record.timestamp).c_str(), logSelection_.Contains(id),
+                          ImGuiSelectableFlags_SpanAllColumns);
+        ImGui::PopID();
         ImGui::TableNextColumn();
         ImGui::TextUnformatted(levelLabel(record.level));
         ImGui::TableNextColumn();
@@ -1949,7 +1997,27 @@ void GuiApp::drawLog() {
     if (gui_format::logShouldScrollToNewest(logAutoScroll_, logGrew_, justShown)) {
       ImGui::SetScrollHereY(1.0f);
     }
+    selectIo = ImGui::EndMultiSelect();
+    logSelection_.ApplyRequests(selectIo);
+    copy = ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_C);
+    if (ImGui::IsWindowHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+      ImGui::OpenPopup(menuId);
+    }
     ImGui::EndTable();
+  }
+  if (ImGui::BeginPopup("log menu")) {
+    copy |= ImGui::MenuItem(tr("Copy"), ImGui::GetKeyChordName(ImGuiMod_Ctrl | ImGuiKey_C), false,
+                            logSelection_.Size > 0);
+    if (ImGui::MenuItem(tr("Select all"), ImGui::GetKeyChordName(ImGuiMod_Ctrl | ImGuiKey_A), false,
+                        !shownIds.empty())) {
+      for (ImGuiID id : shownIds) {
+        logSelection_.SetItemSelected(id, true);
+      }
+    }
+    ImGui::EndPopup();
+  }
+  if (copy && logSelection_.Size > 0) {
+    ImGui::SetClipboardText(selectedLogText(shown, shownIds, logSelection_).c_str());
   }
   ImGui::End();
 }

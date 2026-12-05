@@ -5,6 +5,8 @@ add_library(bitoscope_gui_format STATIC
     channel_grid_layout.h
     display_format.cpp
     display_format.h
+    log_copy.cpp
+    log_copy.h
     log_scroll.cpp
     log_scroll.h
     property_tree_layout.cpp
