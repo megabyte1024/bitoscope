@@ -13,7 +13,6 @@
 #include <functional>
 #include <memory>
 #include <ostream>
-#include <stop_token>
 #include <string>
 #include <syncstream>
 #include <thread>
@@ -21,6 +20,7 @@
 #include <vector>
 
 #include "capture_allocator.h"
+#include "cancel_watcher.h"
 #include "capture_plan.h"
 #include "cli_acquire.h"
 #include "cli_args.h"
@@ -457,16 +457,7 @@ int runCli(std::span<const std::string_view> args, const CliEnvironment& environ
     }
     std::expected<void, std::string> saved;
     {
-      // WHY: jthread: destructor requests stop before joining, so watcher always ends whatever finishAcquisition does.
-      std::jthread cancel_watcher([&](std::stop_token stop) {
-        while (!stop.stop_requested()) {
-          if (interrupted()) {
-            decode_cancel.store(true, std::memory_order_relaxed);
-            return;
-          }
-          std::this_thread::sleep_for(50ms);
-        }
-      });
+      CancelWatcher cancel_watcher(interrupted, decode_cancel, 50ms);
       saved = finishAcquisition(opts, *acquired, *device, writer, out, decoders, &decode_cancel,
                                 environment.before_annotation_collect_for_test);
     }
