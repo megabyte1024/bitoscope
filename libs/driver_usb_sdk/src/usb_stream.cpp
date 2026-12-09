@@ -5,6 +5,7 @@
 #include "usb_stream.h"
 
 #include <algorithm>
+#include <format>
 #include <array>
 #include <cstring>
 #include <deque>
@@ -80,10 +81,6 @@ std::expected<Settings, std::string> settingsFor(bitoscope_sink* sink, const Sin
     return std::unexpected("endpoint " + hexByte(stream.endpoint) +
                            " is OUT endpoint: samples arrive on IN endpoint (0x80 set)");
   }
-  if (stream.transfers != 0 && (stream.transfers < kMinUsbTransfers || stream.transfers > kMaxUsbTransfers)) {
-    return std::unexpected("transfers " + std::to_string(stream.transfers) + ": " + std::to_string(kMinUsbTransfers) +
-                           " to " + std::to_string(kMaxUsbTransfers) + " can be in flight");
-  }
   if (stream.transfer_bytes % kUsbTransferGranuleBytes != 0) {
     return std::unexpected("transfer_bytes " + std::to_string(stream.transfer_bytes) + " is not multiple of " +
                            std::to_string(kUsbTransferGranuleBytes));
@@ -145,6 +142,10 @@ std::expected<Settings, std::string> settingsFor(bitoscope_sink* sink, const Sin
     transfers = choice->transfers;
     transferBytes = uint64_t{choice->transferKib} * kUsbTransferGranuleBytes;
   }
+  if (transfers != 0 && (transfers < kMinUsbTransfers || transfers > kMaxUsbTransfers)) {
+    return std::unexpected(std::format("transfers {}: {} to {} can be in flight", transfers, kMinUsbTransfers,
+                                       kMaxUsbTransfers));
+  }
   s.transfers = transfers != 0 ? transfers : kDefaultUsbTransfers;
   if (transferBytes != 0) {
     s.transferBytes = static_cast<uint32_t>(transferBytes);
@@ -152,6 +153,7 @@ std::expected<Settings, std::string> settingsFor(bitoscope_sink* sink, const Sin
     s.transferBytes = linkTransferBytes(stream.link_bytes_per_second);
   } else {
     s.transferBytes = defaultTransferBytes(facts.rateMilliHz, s.unitBytes, s.unitSamples);
+    if (transfers == 0) s.transfers = defaultTransferCount(s.bytesPerSecond, s.transferBytes);
   }
   if (facts.buffered || facts.silenceLimitMs == BITOSCOPE_NO_SILENCE_LIMIT) {
     s.silenceLimitMs.reset();
@@ -837,7 +839,14 @@ uint32_t defaultTransferBytes(uint64_t rateMilliHz, uint64_t unitBytes, uint64_t
 uint32_t linkTransferBytes(uint64_t linkBytesPerSecond) {
   const uint64_t bytes = ceilDiv(saturatingMul(linkBytesPerSecond, kLinkTransferFillMs), 1000);
   const uint64_t rounded = saturatingMul(ceilDiv(bytes, kUsbTransferGranuleBytes), kUsbTransferGranuleBytes);
-  return static_cast<uint32_t>(std::clamp<uint64_t>(rounded, kUsbTransferGranuleBytes, kMaxDefaultTransferBytes));
+  return static_cast<uint32_t>(std::clamp<uint64_t>(rounded, kUsbTransferGranuleBytes, kMaxLinkTransferBytes));
+}
+
+uint32_t defaultTransferCount(uint64_t bytesPerSecond, uint32_t transferBytes) {
+  if (transferBytes == 0) return kDefaultUsbTransfers;
+  const uint64_t perInFlight = uint64_t{transferBytes} * 1000 / kDefaultInFlightMs;
+  const uint64_t count = bytesPerSecond / perInFlight + (bytesPerSecond % perInFlight != 0 ? 1 : 0);
+  return static_cast<uint32_t>(std::clamp<uint64_t>(count, kDefaultUsbTransfers, kMaxUsbTransfers));
 }
 
 uint64_t defaultSilenceLimitMs(uint64_t transferBytes, uint64_t rateMilliHz, uint64_t unitBytes, uint64_t unitSamples) {

@@ -141,11 +141,13 @@ typedef struct bitoscope_usb_stream {
    * units: unit_samples with convert, else 8 samples in BITOSCOPE_CHANNEL_MAJOR and 1 in BITOSCOPE_SAMPLE_MAJOR. */
   uint64_t preroll_samples;
   /* IMPLEMENT: Bytes of each transfer, a multiple of 1024 up to 16 MiB. 0: about 0.1 s of your device's data,
-   * rounded up to whole KiB, at most 1 MiB, so the first data arrives within about 0.2 s at any rate. Leave this and
+   * rounded up to whole KiB, at most 2 MiB, so the first data arrives within about 0.2 s at any rate. Leave this and
    * transfers 0 when your logic analyzer lists bitoscope_usb_stream_properties() after its own properties (in
    * "Diagnostics"): the user then sets both, and a size of 0 is the SDK's own sizing. */
   uint32_t transfer_bytes;
-  uint32_t transfers; /* IMPLEMENT: transfers kept in flight, 2 to 64; 0: 8 */
+  /* IMPLEMENT: transfers kept in flight, 2 to 64; 0: 8, or with transfer_bytes 0 and no link_bytes_per_second
+   * about 0.5 s of your device's data, 8 to 64. */
+  uint32_t transfers;
   /* IMPLEMENT: Delivery that falls this many of your device's bytes behind its sample clock fails the capture:
    * about what your device can hold before it drops data. 0: not checked; never in a buffered capture. */
   uint64_t lag_limit_bytes;

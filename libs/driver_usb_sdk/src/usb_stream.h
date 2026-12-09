@@ -18,10 +18,12 @@ inline constexpr uint32_t kDefaultUsbTransfers = 8;
 inline constexpr uint32_t kMinUsbTransfers = 2;
 inline constexpr uint32_t kMaxUsbTransfers = 64;
 inline constexpr uint32_t kUsbTransferGranuleBytes = 1024;
-inline constexpr uint32_t kMaxDefaultTransferBytes = 1024 * 1024;
+inline constexpr uint32_t kMaxDefaultTransferBytes = 2 * 1024 * 1024;
+inline constexpr uint32_t kMaxLinkTransferBytes = 1024 * 1024;
 inline constexpr uint32_t kMaxUsbTransferBytes = 16 * 1024 * 1024;
 inline constexpr uint64_t kDefaultTransferFillMs = 100;
 inline constexpr uint64_t kLinkTransferFillMs = 1;
+inline constexpr uint64_t kDefaultInFlightMs = 500;
 inline constexpr uint64_t kSilenceFloorMs = 1000;
 inline constexpr uint64_t kSilenceTransferPeriods = 3;
 inline constexpr uint64_t kDrainLimitMs = 1000;
@@ -36,6 +38,7 @@ uint64_t streamBytesPerSecond(uint64_t rateMilliHz, uint64_t unitBytes, uint64_t
 
 uint32_t defaultTransferBytes(uint64_t rateMilliHz, uint64_t unitBytes, uint64_t unitSamples);
 uint32_t linkTransferBytes(uint64_t linkBytesPerSecond);
+uint32_t defaultTransferCount(uint64_t bytesPerSecond, uint32_t transferBytes);
 
 uint64_t defaultSilenceLimitMs(uint64_t transferBytes, uint64_t rateMilliHz, uint64_t unitBytes, uint64_t unitSamples);
 
