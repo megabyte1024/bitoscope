@@ -223,6 +223,7 @@ class GuiApp {
   void setShowBits(bool show);
   void setShowByteValues(bool show);
   void setShowPointerLine(bool show);
+  void setSwapWheelZoomAndScroll(bool swap);
   void setReduceIdleFrameRate(bool reduce);
 
   void zoomIn();
@@ -449,6 +450,7 @@ class GuiApp {
   bool showDerivedRows_ = true;
   bool showByteValues_ = true;
   bool showPointerLine_ = true;
+  bool swapWheelZoomAndScroll_ = false;
   waveform_view::PinSide lanePinSide_ = waveform_view::PinSide::Bottom;
 
   std::int32_t zoomPercent_ = gui_prefs::kZoomDefaultPercent;

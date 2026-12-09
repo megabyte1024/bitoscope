@@ -85,6 +85,7 @@ GuiApp::GuiApp(PlatformServices& platform, gui_prefs::StartupPreferences startup
   showDerivedRows_ = prefs_.showBits;
   showByteValues_ = prefs_.showByteValues;
   showPointerLine_ = prefs_.showPointerLine;
+  swapWheelZoomAndScroll_ = prefs_.swapWheelZoomAndScroll;
   lanePinSide_ = prefs_.lanePinSide;
   reduceIdleFrameRate_ = prefs_.reduceIdleFrameRate;
   zoomPercent_ = prefs_.zoomPercent;
@@ -510,6 +511,14 @@ void GuiApp::setShowPointerLine(bool show) {
   savePreferencesNow();
 }
 
+void GuiApp::setSwapWheelZoomAndScroll(bool swap) {
+  if (swap == swapWheelZoomAndScroll_) {
+    return;
+  }
+  swapWheelZoomAndScroll_ = swap;
+  savePreferencesNow();
+}
+
 float GuiApp::zoomFactor() const {
   return gui_prefs::zoomFactor(zoomPercent_);
 }
@@ -761,6 +770,7 @@ gui_prefs::Preferences GuiApp::currentPreferences() {
   prefs.showBits = showDerivedRows_;
   prefs.showByteValues = showByteValues_;
   prefs.showPointerLine = showPointerLine_;
+  prefs.swapWheelZoomAndScroll = swapWheelZoomAndScroll_;
   prefs.lanePinSide = lanePinSide_;
   prefs.reduceIdleFrameRate = reduceIdleFrameRate_;
   prefs.zoomPercent = zoomPercent_;

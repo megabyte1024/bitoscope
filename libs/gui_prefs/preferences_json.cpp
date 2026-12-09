@@ -405,6 +405,15 @@ std::expected<Preferences, std::string> parsePreferences(std::string_view json,
       warnings->push_back(std::format("showPointerLine: must be boolean, got {}, using true instead", v.dump()));
     }
   }
+  if (root.contains("swapWheelZoomAndScroll")) {
+    const auto& v = root.at("swapWheelZoomAndScroll");
+    if (v.is_boolean()) {
+      prefs.swapWheelZoomAndScroll = v.get<bool>();
+    } else if (warnings != nullptr) {
+      warnings->push_back(
+        std::format("swapWheelZoomAndScroll: must be boolean, got {}, using false instead", v.dump()));
+    }
+  }
 
   if (root.contains("lanePinSide")) {
     const auto& v = root.at("lanePinSide");
@@ -688,6 +697,7 @@ std::string serializePreferences(const Preferences& preferences) {
   root["showBits"] = preferences.showBits;
   root["showByteValues"] = preferences.showByteValues;
   root["showPointerLine"] = preferences.showPointerLine;
+  root["swapWheelZoomAndScroll"] = preferences.swapWheelZoomAndScroll;
   root["lanePinSide"] = std::string(pinSideName(preferences.lanePinSide));
   root["unsavedCapture"] = preferences.unsavedCapture == UnsavedCapturePolicy::DontSave ? "dontSave" : "ask";
   root["recentFiles"] = preferences.recentFiles;

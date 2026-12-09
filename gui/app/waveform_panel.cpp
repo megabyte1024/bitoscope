@@ -1507,7 +1507,9 @@ void GuiApp::drawWaveform(gui_session::SessionId sessionId, SessionUi& ui, float
                                    regions.maxScroll, nowMs);
     }
     if ((tracesHovered || rulerHovered) && (io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f)) {
-      const wv::WheelAction wheel = wv::wheelAction(io.MouseWheel, io.MouseWheelH, modifiers(io));
+      const wv::WheelMapping mapping =
+        swapWheelZoomAndScroll_ ? wv::WheelMapping::CtrlWheelZooms : wv::WheelMapping::WheelZooms;
+      const wv::WheelAction wheel = wv::wheelAction(io.MouseWheel, io.MouseWheelH, modifiers(io), mapping);
       wv::applyWheel(viewport, wheel, mouseX, viewTotal);
       if (wheel.laneScrollLanes != 0.0 && lanesScroll) {
         waveform->laneGlide.addLanes(shownScroll, wheel.laneScrollLanes, static_cast<double>(pitch), regions.maxScroll,

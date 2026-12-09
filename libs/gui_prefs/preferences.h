@@ -120,6 +120,8 @@ struct Preferences {
 
   bool showPointerLine = true;
 
+  bool swapWheelZoomAndScroll = false;
+
   waveform_view::PinSide lanePinSide = waveform_view::PinSide::Bottom;
 
   UnsavedCapturePolicy unsavedCapture = UnsavedCapturePolicy::Ask;

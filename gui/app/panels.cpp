@@ -468,6 +468,10 @@ void GuiApp::drawMenuBar() {
     if (ImGui::MenuItem(tr("Show pointer line"), nullptr, showPointerLine_)) {
       setShowPointerLine(!showPointerLine_);
     }
+    if (ImGui::MenuItem(tr("Swap wheel zoom and scroll"), nullptr, swapWheelZoomAndScroll_)) {
+      setSwapWheelZoomAndScroll(!swapWheelZoomAndScroll_);
+    }
+    tooltip(tr("Wheel scrolls lanes and Ctrl+wheel zooms; suits touchpads, where pinch sends Ctrl+wheel"));
     if (ImGui::BeginMenu(withId(tr("Properties position"), "menu/properties_position").c_str())) {
       using gui_prefs::PropertiesSide;
       if (ImGui::MenuItem(trc("properties_position", "Left"), nullptr,

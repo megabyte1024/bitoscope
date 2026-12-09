@@ -825,6 +825,14 @@ msgid "Show pointer line"
 msgstr ""
 
 #: gui/app/panels.cpp
+msgid "Swap wheel zoom and scroll"
+msgstr ""
+
+#: gui/app/panels.cpp
+msgid "Wheel scrolls lanes and Ctrl+wheel zooms; suits touchpads, where pinch sends Ctrl+wheel"
+msgstr ""
+
+#: gui/app/panels.cpp
 msgid "Properties position"
 msgstr ""
 

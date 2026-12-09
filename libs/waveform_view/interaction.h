@@ -64,7 +64,10 @@ struct WheelAction {
   double laneScrollLanes = 0.0;
 };
 
-WheelAction wheelAction(double verticalNotches, double horizontalNotches, KeyModifiers modifiers);
+enum class WheelMapping : uint8_t { WheelZooms, CtrlWheelZooms };
+
+WheelAction wheelAction(double verticalNotches, double horizontalNotches, KeyModifiers modifiers,
+                        WheelMapping mapping = WheelMapping::WheelZooms);
 
 void applyWheel(Viewport& viewport, const WheelAction& action, double mouseX, uint64_t totalSamples);
 

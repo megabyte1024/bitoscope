@@ -72,19 +72,21 @@ void applyCommand(Viewport& viewport, ViewCommand command, double anchorPixelX, 
   }
 }
 
-WheelAction wheelAction(double verticalNotches, double horizontalNotches, KeyModifiers modifiers) {
+WheelAction wheelAction(double verticalNotches, double horizontalNotches, KeyModifiers modifiers,
+                        WheelMapping mapping) {
   WheelAction action;
   if (reservedWheelModifier(modifiers)) return action;
-  if (modifiers.ctrl) {
-    action.laneScrollLanes = -verticalNotches;
-    return action;
-  }
-  if (modifiers.shift) {
+  if (!modifiers.ctrl && modifiers.shift) {
     action.panPixels = (horizontalNotches - verticalNotches) * kWheelPanPixels;
     return action;
   }
-  action.zoomFactor = std::pow(kZoomStep, -verticalNotches);
-  action.panPixels = horizontalNotches * kWheelPanPixels;
+  if (!modifiers.ctrl) action.panPixels = horizontalNotches * kWheelPanPixels;
+  const bool zooms = modifiers.ctrl == (mapping == WheelMapping::CtrlWheelZooms);
+  if (zooms) {
+    action.zoomFactor = std::pow(kZoomStep, -verticalNotches);
+  } else {
+    action.laneScrollLanes = -verticalNotches;
+  }
   return action;
 }
 
