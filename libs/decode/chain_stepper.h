@@ -4,7 +4,6 @@
 
 #pragma once
 
-
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -16,7 +15,7 @@
 
 #include "decoder.h"
 #include "decoder_chain.h"
-#include "stream.h"
+#include "held_items.h"
 
 namespace bitoscope::decode {
 
@@ -34,8 +33,10 @@ struct ChainStep {
 
 class ChainStepper {
  public:
-  ChainStepper(std::span<ChainInstance> instances, const SignalView& view,
-               std::function<AnnotationSink&(std::size_t)> sink_for, ChainRunHooks hooks = {});
+  ChainStepper(std::span<ChainInstance> instances, std::function<const CaptureSamples&(std::size_t)> samples_for,
+               SinkOfInstance sink_for, MemoryOfInstance memory_for, ChainRunHooks hooks = {});
+  ChainStepper(std::span<ChainInstance> instances, const CaptureSamples& samples, SinkOfInstance sink_for,
+               MemoryOfInstance memory_for, ChainRunHooks hooks = {});
   ChainStepper(const ChainStepper&) = delete;
   ChainStepper& operator=(const ChainStepper&) = delete;
 
@@ -57,13 +58,15 @@ class ChainStepper {
   bool inputsEndedLocked(std::size_t instance) const;
   const ChainBinding* failedInputLocked(std::size_t instance) const;
   ChainOutcome decode(std::size_t instance);
+  bool endReading(const ChainBinding& input);
 
   const std::span<ChainInstance> instances_;
-  const SignalView& view_;
-  const std::function<AnnotationSink&(std::size_t)> sink_for_;
+  const std::function<const CaptureSamples&(std::size_t)> samples_for_;
+  const SinkOfInstance sink_for_;
+  const MemoryOfInstance memory_for_;
   const ChainRunHooks hooks_;
 
-  std::vector<std::vector<std::vector<StreamItem>>> streams_;
+  std::vector<std::vector<HeldItems>> streams_;
 
   mutable std::mutex mutex_;
   std::vector<Phase> phase_;

@@ -4,9 +4,6 @@
 
 #pragma once
 
-// WHY: Decide the window system before glfwInit(): XCURSOR_* would change X11 cursors too, so apply them
-// only on Wayland.
-
 #include <optional>
 #include <string_view>
 

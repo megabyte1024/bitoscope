@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT
 
 add_library(bitoscope_gui_text_field STATIC
+    checked_field.cpp
+    checked_field.h
     text_field.cpp
     text_field.h
 )

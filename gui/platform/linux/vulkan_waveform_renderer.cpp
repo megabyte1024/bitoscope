@@ -19,7 +19,6 @@ namespace bitoscope::gui::linux_platform {
 
 namespace {
 
-// WHY: Push constant blocks follow std430: vec4 on 16 bytes, vec2 on 8, scalars on 4.
 struct LaneConstants {
   float band[4];
   float highColor[4];
@@ -51,9 +50,11 @@ std::string failure(const char* what, VkResult result) {
 
 VulkanWaveformRenderer::VulkanWaveformRenderer(VulkanPassHost& vulkan) : vulkan_(vulkan) {}
 
-VulkanWaveformRenderer::~VulkanWaveformRenderer() {
-  for (auto& [id, view] : views_) {
-    releaseSlots(view);
+VulkanWaveformRenderer::~VulkanWaveformRenderer() { forgetDevice(); }
+
+void VulkanWaveformRenderer::forgetDevice() {
+  while (!views_.empty()) {
+    release(views_.begin()->first);
   }
   VkDevice device = vulkan_.device();
   const VkPipeline pipeline = pipeline_;
@@ -70,6 +71,11 @@ VulkanWaveformRenderer::~VulkanWaveformRenderer() {
       vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
     }
   });
+  pipeline_ = VK_NULL_HANDLE;
+  pipelineLayout_ = VK_NULL_HANDLE;
+  setLayout_ = VK_NULL_HANDLE;
+  pipelineTried_ = false;
+  pipelineReady_ = false;
 }
 
 std::vector<std::string> VulkanWaveformRenderer::takeProblems() { return table_.takeProblems(); }
@@ -153,7 +159,6 @@ bool VulkanWaveformRenderer::ensurePipeline() {
   VkPipelineMultisampleStateCreateInfo multisample{};
   multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
   multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-  // WHY: Standard alpha blending: the high-level fill has a real alpha, every other colour is written with alpha 1.0.
   VkPipelineColorBlendAttachmentState attachment{};
   attachment.blendEnable = VK_TRUE;
   attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;

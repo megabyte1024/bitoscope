@@ -50,6 +50,8 @@ class WindowAssembler {
   uint64_t fillingFirstSample() const { return window_first_sample_; }
   uint32_t filledSamples() const { return filled_; }
 
+  uint64_t usedBufferBytes() const { return pool_->usedBytes(); }
+
   uint32_t poolCapacityForTest() const { return pool_->capacity(); }
   uint64_t poolStorageBytesForTest() const { return pool_->storageBytes(); }
 
@@ -63,7 +65,6 @@ class WindowAssembler {
   }
 
  private:
-  // WHY: Pool held by pointer: it owns atomics and every WindowLease points at it, so it must not move.
   WindowAssembler(AssemblerConfig config, uint32_t num_channels)
       : config_(config),
         num_channels_(num_channels),

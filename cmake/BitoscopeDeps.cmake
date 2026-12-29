@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: MIT
 
-# WHY: Each configuration of a build folder needs its own deps: MSVC cannot link Debug against Release.
-
 set(BITOSCOPE_DEPS_DIR "${CMAKE_SOURCE_DIR}/deps" CACHE PATH
     "Install prefix of the third-party libraries built by third_party/CMakeLists.txt (the deps build)")
 
@@ -31,7 +29,6 @@ list(PREPEND CMAKE_PREFIX_PATH "${BITOSCOPE_DEPS_PREFIX}")
 
 include("${BITOSCOPE_DEPS_PREFIX}/bitoscope_deps.cmake")
 
-# WHY: HDF5 target is un-namespaced: misspelt name would silently become linker input, so TARGET check matters.
 set(_bitoscope_deps_packages hdf5 CapnProto nlohmann_json)
 set(_bitoscope_deps_submodules hdf5 zlib capnproto nlohmann_json)
 set(_bitoscope_deps_targets hdf5-static CapnProto::kj CapnProto::capnp)
@@ -40,7 +37,6 @@ list(APPEND _bitoscope_deps_packages luajit)
 list(APPEND _bitoscope_deps_submodules luajit)
 list(APPEND _bitoscope_deps_targets bitoscope::luajit)
 if(BITOSCOPE_GUI_BUILT)
-  # WHY: Both plutovg and plutosvg are listed so both are checked, though plutosvg finds plutovg itself.
   list(APPEND _bitoscope_deps_packages plutovg plutosvg)
   list(APPEND _bitoscope_deps_submodules plutovg plutosvg)
   list(APPEND _bitoscope_deps_targets plutovg::plutovg plutosvg::plutosvg)
@@ -83,7 +79,6 @@ function(bitoscope_check_deps_commits source_root)
 endfunction()
 bitoscope_check_deps_commits("${CMAKE_SOURCE_DIR}/third_party" ${BITOSCOPE_DEPS_SUBMODULES})
 
-# WHY: Map RelWithDebInfo and MinSizeRel to Release: otherwise CMake may pick Debug libraries.
 set(CMAKE_MAP_IMPORTED_CONFIG_RELWITHDEBINFO Release)
 set(CMAKE_MAP_IMPORTED_CONFIG_MINSIZEREL Release)
 
@@ -104,7 +99,6 @@ else()
   set(_needed RELEASE)
 endif()
 
-# WHY: A macro, not a function: a package's config file sets variables (CMAKE_MODULE_PATH) its caller needs.
 macro(bitoscope_require_deps)
   cmake_parse_arguments(_bitoscope_require "" "" "PACKAGES;SUBMODULES;TARGETS" ${ARGN})
 

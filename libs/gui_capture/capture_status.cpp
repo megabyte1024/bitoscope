@@ -38,16 +38,17 @@ CaptureStatus captureStatusOf(const PanelCapture& capture) {
     }
     return status;
   }
+  if (const auto& error = capture.lastError(); error && !(capture.endedEmpty() && capture.kept())) {
+    status.state = CaptureState::Failed;
+    status.reason = *error;
+    return status;
+  }
   if (const auto& kept = capture.kept()) {
     status.state = CaptureState::Done;
     status.storedSamples = kept->storedSamples;
     status.requestedSamples = kept->requestedSamples;
     status.reason = std::string(shortReason(kept->kind));
     return status;
-  }
-  if (const auto& error = capture.lastError()) {
-    status.state = CaptureState::Failed;
-    status.reason = *error;
   }
   return status;
 }

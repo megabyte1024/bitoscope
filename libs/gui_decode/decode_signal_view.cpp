@@ -11,9 +11,8 @@ namespace bitoscope::gui_decode {
 
 namespace {
 
-// WHY: ViewOverBuffer keeps the buffer beside the view: the view reads it through a plain pointer.
 struct ViewOverBuffer {
-  std::shared_ptr<const bitoscope::capture::RawCaptureBuffer> buffer;
+  std::shared_ptr<const bitoscope::capture::RawCaptureBuffer> bufferThatViewReads;
   bitoscope::capture::RawBufferSignalView view;
 };
 
@@ -49,12 +48,6 @@ std::expected<SignalViewSource, std::string> signalViewSourceForOutcome(
       auto made = std::make_shared<const ViewOverBuffer>(ViewOverBuffer{buffer, std::move(*view)});
       return std::shared_ptr<const bitoscope::decode::SignalView>(made, &made->view);
     });
-}
-
-std::expected<RunCapture, std::string> runCaptureForOutcome(const bitoscope::gui_capture::CaptureOutcome& outcome) {
-  if (auto refused = signalViewForOutcome(outcome); !refused) return std::unexpected(refused.error());
-  const bitoscope::capture::ExtentTail tail = extentTailOf(outcome);
-  return RunCapture{outcome.buffer, outcome.extent, tail};
 }
 
 }

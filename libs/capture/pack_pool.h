@@ -4,15 +4,16 @@
 
 #pragma once
 
-// WHY: Lock order: caller's mutex first, then pool's commit mutex; a worker never takes a caller's mutex.
-
 #include <condition_variable>
 #include <cstdint>
+#include <exception>
 #include <expected>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -20,6 +21,8 @@
 #include "sample_window.h"
 
 namespace bitoscope::capture {
+
+std::string describeThrown(const std::exception_ptr& thrown, std::string_view doing) noexcept;
 
 struct PackPoolHooks {
   std::function<void(uint64_t seq)> before_pack;
@@ -49,9 +52,10 @@ class PackPool {
   PackPool(const PackPool&) = delete;
   PackPool& operator=(const PackPool&) = delete;
 
-  void drain();
-
   std::expected<uint64_t, bitoscope::host::WaitEnd> dispatch(bitoscope::host::WindowLease lease,
+                                                             const bitoscope::host::WaitLimit& limit);
+  std::expected<void, std::string> reserveForRuns();
+  std::expected<uint64_t, bitoscope::host::WaitEnd> dispatch(const RunWindow& window, RunPacking packing,
                                                              const bitoscope::host::WaitLimit& limit);
   std::expected<void, bitoscope::host::WaitEnd> drain(const bitoscope::host::WaitLimit& limit);
 
@@ -69,6 +73,7 @@ class PackPool {
   uint32_t depth() const { return static_cast<uint32_t>(slots_.size()); }
   uint64_t dispatched() const;
   uint64_t scratchBytes() const;
+  uint64_t usedScratchBytes() const;
   uint64_t committed() const;
 
  private:
@@ -79,11 +84,21 @@ class PackPool {
     uint64_t seq = 0;
     bitoscope::host::WindowInfo info;
     bitoscope::host::WindowLease lease;
+    RunPacking run_packing = RunPacking::AsPulses;
+    HeldRunWindow runs;
+    std::optional<std::expected<void, std::string>> runs_held;
     PackScratch scratch;
     std::expected<PackedWindow, std::string> result;
   };
 
   PackPool(const RawCaptureBuffer& buffer, PackPoolHooks hooks, PackPrepareFn prepare, CommitFn commit);
+
+  template <typename Fill>
+  std::expected<uint64_t, bitoscope::host::WaitEnd> dispatchFilled(const bitoscope::host::WaitLimit& limit,
+                                                                   const Fill& fill);
+
+  std::expected<PackedWindow, std::string> packRuns(Slot& slot) const;
+  std::expected<PackedWindow, std::string> packLease(uint64_t seq, Slot& slot) const;
 
   void run();
   void commitReady();

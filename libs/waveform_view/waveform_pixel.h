@@ -4,8 +4,6 @@
 
 #pragma once
 
-// WHY: Mirrored line for line by waveform.frag and d3d11 ps_main: change all three together.
-
 #include <cstdint>
 
 namespace bitoscope::waveform_view {

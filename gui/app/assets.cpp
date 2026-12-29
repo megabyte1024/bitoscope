@@ -9,7 +9,11 @@
 #include <iterator>
 #include <new>
 
+#include "path_text.h"
+
 namespace bitoscope::gui {
+
+using display_text::pathText;
 
 namespace {
 
@@ -17,15 +21,15 @@ template <typename Container>
 std::optional<std::string> readWholeFile(const std::filesystem::path& path, Container& out) {
   std::ifstream in(path, std::ios::binary);
   if (!in) {
-    return std::format("cannot open {}", path.string());
+    return std::format("cannot open {}", pathText(path));
   }
   try {
     out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
   } catch (const std::bad_alloc&) {
-    return std::format("out of memory reading {}", path.string());
+    return std::format("out of memory reading {}", pathText(path));
   }
   if (in.bad()) {
-    return std::format("cannot read {}", path.string());
+    return std::format("cannot read {}", pathText(path));
   }
   return std::nullopt;
 }
@@ -69,6 +73,8 @@ std::string_view iconFileName(Icon icon) {
     return "pin.svg";
   case Icon::Properties:
     return "properties.svg";
+  case Icon::Repeat:
+    return "repeat.svg";
   case Icon::Save:
     return "save.svg";
   case Icon::Signal:
@@ -79,6 +85,8 @@ std::string_view iconFileName(Icon icon) {
     return "stop.svg";
   case Icon::Theme:
     return "theme.svg";
+  case Icon::Trigger:
+    return "trigger.svg";
   case Icon::TriggerRising:
     return "trigger_rising.svg";
   case Icon::TriggerHigh:
@@ -118,7 +126,7 @@ IconAssets loadIcons(const std::filesystem::path& assetDir, std::uint32_t iconPi
     }
     auto image = svg_raster::rasterize(svg, iconPixelSize, iconColor);
     if (!image) {
-      assets.problems.push_back(std::format("Icon not drawn: {}: {}", path.string(),
+      assets.problems.push_back(std::format("Icon not drawn: {}: {}", pathText(path),
                                             svg_raster::describe(image.error())));
       svg.clear();
       continue;
@@ -137,7 +145,7 @@ FontAsset loadFontFile(const std::filesystem::path& fontPath, std::string_view l
   }
   if (!looksLikeFont(asset.bytes)) {
     asset.problem =
-      std::format("Font not loaded: {} is not TrueType or OpenType font", fontPath.string());
+      std::format("Font not loaded: {} is not TrueType or OpenType font", pathText(fontPath));
     asset.bytes.clear();
     return asset;
   }

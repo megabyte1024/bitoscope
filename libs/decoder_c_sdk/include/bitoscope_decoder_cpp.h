@@ -71,8 +71,6 @@ inline uint64_t edgeMask(uint64_t w, uint64_t carry, int kind) {
   return changed;
 }
 
-// WHY: planeNextEdge(): prev is the carry of r0's word and is right only when r0 % 64 == 0;
-// otherwise the edge it makes is before r0 and is masked off.
 inline uint64_t planeNextEdge(const bitoscope_span& s, uint32_t channel, uint64_t r0, bool prev, int kind) {
   const uint64_t n = s.num_samples;
   if (r0 >= n) return kNoSample;
@@ -140,15 +138,19 @@ inline uint64_t scannedWordsOf(uint64_t n, uint64_t r0, uint64_t found) {
 template <typename Get>
 int nextEdgeAcross(Get& get, uint32_t channel, uint64_t from, int kind, uint64_t limit, uint64_t* at) {
   bitoscope_span s{};
-  if (from >= limit || !get(from, s)) return BITOSCOPE_NONE;
+  if (from >= limit) return BITOSCOPE_NONE;
+  get.reached(from);
+  if (!get(from, s)) return BITOSCOPE_NONE;
   bool prev = spanLevel(s, channel, from - s.first_sample);
   uint64_t pos = from + 1;
   for (;;) {
     if (pos >= limit) return BITOSCOPE_NONE;
-    if (pos - s.first_sample >= s.num_samples && !get(pos, s)) return BITOSCOPE_NONE;
+    if (pos - s.first_sample >= s.num_samples) {
+      get.reached(pos);
+      if (!get(pos, s)) return BITOSCOPE_NONE;
+    }
     const uint64_t r0 = pos - s.first_sample;
     if (s.planes != nullptr) {
-      // WHY: Search only up to limit: reading on to the next edge first makes limit-sized steps rescan an idle stretch.
       bitoscope_span cut;
       const bitoscope_span* view = &s;
       if (limit - s.first_sample < s.num_samples) {
@@ -179,13 +181,18 @@ template <typename Get>
 int nextChange2Across(Get& get, uint32_t a, uint32_t b, uint64_t from, uint64_t limit, uint64_t* at,
                       uint32_t* which) {
   bitoscope_span s{};
-  if (from >= limit || !get(from, s)) return BITOSCOPE_NONE;
+  if (from >= limit) return BITOSCOPE_NONE;
+  get.reached(from);
+  if (!get(from, s)) return BITOSCOPE_NONE;
   bool prev_a = spanLevel(s, a, from - s.first_sample);
   bool prev_b = spanLevel(s, b, from - s.first_sample);
   uint64_t pos = from + 1;
   for (;;) {
     if (pos >= limit) return BITOSCOPE_NONE;
-    if (pos - s.first_sample >= s.num_samples && !get(pos, s)) return BITOSCOPE_NONE;
+    if (pos - s.first_sample >= s.num_samples) {
+      get.reached(pos);
+      if (!get(pos, s)) return BITOSCOPE_NONE;
+    }
     const uint64_t r0 = pos - s.first_sample;
     if (s.planes != nullptr) {
       bitoscope_span cut;
@@ -252,7 +259,10 @@ struct InputAccess {
 class DecodeInput {
  public:
   explicit DecodeInput(bitoscope_decode_input* in, bitoscope_annotations* out = nullptr)
-      : in_(in), out_(out), scanned_(bitoscope_test_scan_counter(in)) {}
+      : in_(in), out_(out), scanned_(bitoscope_test_scan_counter(in)), telling_(bitoscope_is_telling(in) != 0) {}
+  ~DecodeInput() {
+    if (ask_ != nullptr) bitoscope_ask_oldest_open(out_, nullptr, nullptr);
+  }
   DecodeInput(const DecodeInput&) = delete;
   DecodeInput& operator=(const DecodeInput&) = delete;
 
@@ -276,6 +286,9 @@ class DecodeInput {
   bool stopped() const { return stopped_; }
   void noteScanned(uint64_t words) {
     if (scanned_ != nullptr) *scanned_ += words;
+  }
+  void reached(uint64_t sample) {
+    if (telling_) bitoscope_reached(in_, sample);
   }
   bool* stopFlag() { return &stopped_; }
   std::expected<StreamReader, std::string> input(const DecodeJob& job, std::string_view name);
@@ -307,6 +320,7 @@ class DecodeInput {
   bitoscope_annotations* out_ = nullptr;
   bool stopped_ = false;
   uint64_t* scanned_ = nullptr;
+  bool telling_ = false;
   uint64_t (*ask_)(void*, uint64_t) = nullptr;
   void* askUser_ = nullptr;
   uint64_t viewSamples_ = 0;
@@ -369,6 +383,7 @@ class Cursor {
       return true;
     }
     void noteWords(uint64_t words) const { self->input_->noteScanned(words); }
+    void reached(uint64_t sample) const { self->input_->reached(sample); }
   };
 
   bool usable(uint32_t channel) {
@@ -436,6 +451,10 @@ struct CApiWalk {
   }
   uint32_t numChannels() const { return bitoscope_input_channels(in); }
   bool stopped() const { return false; }
+  bool goesOn(uint64_t end, uint32_t) {
+    bitoscope_reached(in, end);
+    return true;
+  }
   int spanAt(uint64_t sample, bitoscope_span& s) const { return bitoscope_span_at(in, sample, &s); }
   int release(uint64_t end) const { return bitoscope_release_before(in, end); }
   void badChannel(uint32_t channel) const {
@@ -449,6 +468,10 @@ struct InputWalk {
   uint32_t numChannels() const { return input.numChannels(); }
   bool stopped() const { return input.stopped(); }
   void noteWords(uint64_t words) const { input.noteScanned(words); }
+  bool goesOn(uint64_t end, uint32_t) {
+    input.reached(end);
+    return true;
+  }
   int spanAt(uint64_t sample, bitoscope_span& s) const { return InputAccess::spanAt(input, sample, s); }
   int release(uint64_t end) const { return bitoscope_release_before(input.get(), end); }
   void badChannel(uint32_t channel) const {
@@ -568,6 +591,7 @@ std::optional<uint64_t> walkChanges(Env& env, const std::array<WatchedLine, MaxW
       levels = carried;
     }
     end = base + n;
+    if (!env.goesOn(end, levels)) return std::nullopt;
     if (env.release(end) != BITOSCOPE_OK) return std::nullopt;
     const int got = env.spanAt(end, s);
     if (got == BITOSCOPE_NONE) break;
@@ -739,11 +763,13 @@ struct AnnotationClass {
   uint32_t hexDigits = 0;
   std::string hexDigitsOption{};  // IMPLEMENT: an integer option's name: (its value + 3) / 4 digits; empty: hexDigits
   AnnotationRole role = AnnotationRole::none;
+  std::vector<uint32_t> rows{};  // IMPLEMENT: every row this class is emitted in; empty: not said, any row
 };
 
 struct AnnotationRow {
   uint32_t id = 0;
   std::string name{};
+  std::string requiresChannel{};  // IMPLEMENT: channel without which nothing comes in this row; empty: none
 };
 
 enum class RowRule : int {
@@ -795,6 +821,7 @@ struct DecoderDeclaration {
   // {"spi", "qspi"} for a flash decoder. Empty: any. A name no decoder of the host has is no error.
   std::vector<std::string> protocols{};
   std::vector<RowSource> rowSources{};
+  std::vector<uint32_t> toldLateRows{};  // IMPLEMENT: rows with results that come any time after their end
 };
 
 struct DecodeJob {
@@ -855,6 +882,12 @@ class ProtocolDecoder {
   // (bitoscope_reply_look_ahead_samples()). The host sizes the job's decode ring from it, or refuses the job before
   // the capture starts. Same thread rules as check(). The default, 0, leaves the host's default ring.
   virtual uint64_t lookAheadSamples(const DecodeJob& job) const;
+
+  // IMPLEMENT: Optional: the most samples, after the end of a result, that decode()'s searches (Cursor::nextEdge(),
+  // forEachChange() and the others) may have gone on before decode() emits it, as bitoscope_reply_late_samples() says:
+  // one frame for a UART that emits a frame's parts once it is complete. Same thread rules as check(). The default, 0:
+  // each result is emitted when the sample it ends at has been searched, or before the item behind its last one is read.
+  virtual uint64_t lateSamples(const DecodeJob& job) const;
 
   // IMPLEMENT: Decodes the job's input into `out`. An error fails the job with it as the reason; so does an
   // exception, with its what(). A job the input or an emit failed has failed whatever this returns. For progress

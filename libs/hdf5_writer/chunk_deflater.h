@@ -48,10 +48,12 @@ class ChunkDeflater {
     std::string error;
   };
 
+  class RunsOnlyPacker;
+
   ChunkDeflater(uint32_t level, size_t chunk_bytes, BeforeDeflate before_deflate);
 
   void workerLoop();
-  void deflateSlot(uint64_t chunk, Slot& slot);
+  void deflateSlot(uint64_t chunk, Slot& slot, RunsOnlyPacker& runs_only);
   bool deflateConstant(uint64_t chunk, Slot& slot);
   std::expected<void, std::string> drainOldest(const Sink& sink);
 

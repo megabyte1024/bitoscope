@@ -26,7 +26,8 @@ Rgb8 defaultAnnotationColor(decode::AnnotationRole role, bool dark, Rgb8 neutral
 
 Rgb8 annotationTextColor(bool dark);
 
-std::size_t annotationColorVariant(std::span<const decode::AnnotationRow> rows, std::span<const RowClass> rowClasses,
+std::size_t annotationColorVariant(std::span<const decode::AnnotationRow> rows,
+                                   std::span<const annotation_groups::RowClass> rowClasses,
                                    std::span<const decode::AnnotationClass> classes, std::uint32_t row,
                                    decode::AnnotationRole role);
 

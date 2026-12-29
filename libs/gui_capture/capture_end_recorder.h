@@ -5,12 +5,12 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <utility>
 
 #include "ipc_la_acquisition.h"
 #include "ipc_messages.h"
@@ -24,7 +24,7 @@ class CaptureEndRecorder {
 
  private:
   mutable std::mutex mutex_;
-  std::map<std::pair<std::string, uint64_t>, bitoscope::ipc::la::CaptureEnded> ended_;
+  std::map<std::string, bitoscope::ipc::la::CaptureEnded, std::less<>> last_end_of_;
 };
 
 }

@@ -5,6 +5,7 @@
 #include "serial_ports.h"
 
 #include <cstdint>
+#include <format>
 #include <string_view>
 
 namespace bitoscope::gui_linux {
@@ -39,8 +40,8 @@ bool isPort(const TtyEntry& entry) {
   if (!entry.hasDevice || !entry.deviceNodeExists) {
     return false;
   }
-  // WHY: Type 0 is PORT_UNKNOWN: a serial-core placeholder with no UART behind it.
-  return !(entry.uartType && parseType(*entry.uartType) == std::uint64_t{0});
+  constexpr std::uint64_t kPlaceholderWithoutUart = 0;
+  return !(entry.uartType && parseType(*entry.uartType) == kPlaceholderWithoutUart);
 }
 
 }
@@ -49,7 +50,7 @@ std::vector<std::string> serialPortsFromSysfs(std::span<const TtyEntry> entries)
   std::vector<std::string> ports;
   for (const TtyEntry& entry : entries) {
     if (isPort(entry)) {
-      ports.push_back("/dev/" + entry.name);
+      ports.push_back(std::format("/dev/{}", entry.name));
     }
   }
   return ports;

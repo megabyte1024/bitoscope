@@ -6,6 +6,7 @@
 
 #include <imgui.h>
 
+#include <chosen_file.h>
 #include <preferences.h>
 
 #include <cstdint>
@@ -27,6 +28,12 @@ class PlatformServices {
 
   virtual bool systemUsesDarkTheme() = 0;
 
+  struct SystemCursor {
+    std::string theme;
+    std::uint32_t size = 0;
+  };
+  virtual std::optional<SystemCursor> systemCursor() { return std::nullopt; }
+
   virtual std::vector<std::string> preferredUiLanguages() = 0;
 
   virtual std::vector<std::string> serialPorts() = 0;
@@ -35,12 +42,11 @@ class PlatformServices {
 
   virtual std::filesystem::path executableDirectory() = 0;
 
-  virtual std::filesystem::path configDirectory() = 0;
+  std::filesystem::path configDirectory();
 
-  virtual std::filesystem::path preferencesFile() {
-    const std::filesystem::path dir = configDirectory();
-    return dir.empty() ? dir : dir / "preferences.json";
-  }
+  std::filesystem::path preferencesFile();
+
+  void setPreferencesFile(std::filesystem::path file);
 
   virtual std::optional<gui_prefs::WindowPlacement> windowPlacement() = 0;
 
@@ -63,6 +69,11 @@ class PlatformServices {
 
   virtual std::optional<std::filesystem::path> systemFontFile() = 0;
 
+  virtual std::expected<void, std::string> openFolder(const std::filesystem::path& folder) {
+    (void)folder;
+    return std::unexpected(std::string("this platform cannot open folder yet"));
+  }
+
   struct FileDialog {
     std::string title;
     std::string fileTypeName;
@@ -72,21 +83,20 @@ class PlatformServices {
     std::string extension = "h5";
   };
 
-  // WHY: Modal dialog: call between frames, never inside one; the Linux layer draws drawFrame() frames while it waits.
-  virtual std::expected<std::optional<std::filesystem::path>, std::string> askSavePath(const FileDialog& dialog) {
+  virtual std::expected<std::optional<gui_file_work::ChosenFile>, std::string> askSavePath(const FileDialog& dialog) {
     (void)dialog;
     return std::unexpected(std::string("this platform has no file dialog yet"));
-  }
-
-  virtual bool saveNeedsReplaceQuestion(const std::filesystem::path& path) {
-    (void)path;
-    return false;
   }
 
   virtual std::expected<std::optional<std::filesystem::path>, std::string> askOpenPath(const FileDialog& dialog) {
     (void)dialog;
     return std::unexpected(std::string("this platform has no file dialog yet"));
   }
+
+ private:
+  virtual std::filesystem::path systemConfigDirectory() = 0;
+
+  std::optional<std::filesystem::path> ownPreferencesFile_;
 };
 
 }

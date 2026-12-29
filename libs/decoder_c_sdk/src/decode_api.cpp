@@ -3,6 +3,7 @@
  */
 
 #include <cstdint>
+#include <format>
 #include <vector>
 #include <utility>
 #include <optional>
@@ -24,6 +25,7 @@
 #include "bitoscope_decoder_layers.h"
 #include "bitoscope_decoder_testing.h"
 #include "decode_input.h"
+#include "numbers_as_text.h"
 
 namespace detail = bitoscope::plugin::detail;
 namespace plugin = bitoscope::plugin;
@@ -37,6 +39,7 @@ int noneOrError(const bitoscope_decode_input* in) { return in->failed() ? BITOSC
 struct SpanGetter {
   bitoscope_decode_input* in;
   void noteWords(uint64_t words) const { in->noteScanned(words); }
+  void reached(uint64_t sample) const { in->reached(sample); }
   bool operator()(uint64_t sample, bitoscope_span& out) const {
     const bitoscope_span* s = in->spanAt(sample);
     if (s == nullptr) return false;
@@ -52,14 +55,14 @@ int thrown(bitoscope_decode_input* in) noexcept {
 
 bool validKind(bitoscope_decode_input* in, int kind, const char* what) {
   if (kind == BITOSCOPE_EDGE_RISING || kind == BITOSCOPE_EDGE_FALLING || kind == BITOSCOPE_EDGE_ANY) return true;
-  in->fail(std::string(what) + ": edge kind " + std::to_string(kind) +
-           " is not BITOSCOPE_EDGE_RISING, BITOSCOPE_EDGE_FALLING or BITOSCOPE_EDGE_ANY");
+  in->fail(std::format("{}: edge kind {} is not BITOSCOPE_EDGE_RISING, BITOSCOPE_EDGE_FALLING or BITOSCOPE_EDGE_ANY",
+                       what, kind));
   return false;
 }
 
 bool atMost64(bitoscope_decode_input* in, uint32_t n, const char* what) {
   if (n <= 64) return true;
-  in->fail(std::string(what) + ": " + std::to_string(n) + " bits asked for; at most 64 fit value");
+  in->fail(std::format("{}: {} bits asked for; at most 64 fit value", what, n));
   return false;
 }
 
@@ -87,17 +90,18 @@ bool mulDiv(uint64_t a, uint64_t b, uint64_t c, uint64_t* q) {
 
 class MemoryItems final : public bitoscope::plugin_c_sdk::ItemSource {
  public:
-  explicit MemoryItems(std::vector<std::vector<bitoscope_stream_item>> items)
-      : items_(std::move(items)), at_(items_.size(), 0), arrived_(items_.size()) {}
+  MemoryItems(std::vector<std::vector<bitoscope_stream_item>> items, uint64_t total_samples)
+      : items_(std::move(items)), at_(items_.size(), 0), arrived_(items_.size()), total_samples_(total_samples) {}
 
   std::expected<void, std::string> request(uint32_t input) override {
     std::vector<bitoscope_stream_item>& all = items_[input];
-    const size_t n = (std::min)(bitoscope::plugin_c_sdk::kMemoryItemBatch, all.size() - at_[input]);
+    const size_t n = (std::min)(one_by_one_ ? size_t{1} : bitoscope::plugin_c_sdk::kMemoryItemBatch, all.size() - at_[input]);
     bitoscope::plugin_c_sdk::ItemBatchIn batch;
     batch.items.assign(all.begin() + static_cast<std::ptrdiff_t>(at_[input]),
                        all.begin() + static_cast<std::ptrdiff_t>(at_[input] + n));
     at_[input] += n;
     batch.last = at_[input] == all.size();
+    if (one_by_one_) batch.told = batch.last ? total_samples_ : earliest_end_[input][at_[input]] - 1;
     arrived_[input] = std::move(batch);
     return {};
   }
@@ -105,18 +109,30 @@ class MemoryItems final : public bitoscope::plugin_c_sdk::ItemSource {
                                                                                          uint64_t) override {
     return std::exchange(arrived_[input], std::nullopt);
   }
+  void awaitAny(std::span<const uint32_t>, uint64_t) override {}
+  void giveOneByOne() override {
+    if (std::exchange(one_by_one_, true)) return;
+    for (const std::vector<bitoscope_stream_item>& all : items_) {
+      std::vector<uint64_t>& ends = earliest_end_.emplace_back(all.size());
+      uint64_t earliest = UINT64_MAX;
+      for (size_t i = all.size(); i-- > 0;) ends[i] = earliest = (std::min)(earliest, all[i].end);
+    }
+  }
 
  private:
   std::vector<std::vector<bitoscope_stream_item>> items_;
   std::vector<size_t> at_;
   std::vector<std::optional<bitoscope::plugin_c_sdk::ItemBatchIn>> arrived_;
+  uint64_t total_samples_;
+  bool one_by_one_ = false;
+  std::vector<std::vector<uint64_t>> earliest_end_;
 };
 
 }
 
 std::unique_ptr<bitoscope::plugin_c_sdk::ItemSource> bitoscope::plugin_c_sdk::memoryItems(
-    std::vector<std::vector<bitoscope_stream_item>> items) {
-  return std::make_unique<MemoryItems>(std::move(items));
+    std::vector<std::vector<bitoscope_stream_item>> items, uint64_t total_samples) {
+  return std::make_unique<MemoryItems>(std::move(items), total_samples);
 }
 
 extern "C" {
@@ -211,12 +227,12 @@ int bitoscope_for_each_change(bitoscope_decode_input* in, const bitoscope_watche
     in->tick();
     constexpr const char* name = "bitoscope_for_each_change";
     if (num_watched < 1 || num_watched > kMaxWalked || num_sampled > kMaxWalked) {
-      in->fail(std::string(name) + ": " + std::to_string(num_watched) + " lines watched and " +
-               std::to_string(num_sampled) + " sampled; 1 to 32 watched and at most 32 sampled are walked");
+      in->fail(std::format("{}: {} lines watched and {} sampled; 1 to 32 watched and at most 32 sampled are walked",
+                           name, num_watched, num_sampled));
       return BITOSCOPE_ERROR;
     }
     if (watched == nullptr || (num_sampled != 0 && sampled == nullptr) || on_change == nullptr) {
-      in->fail(std::string(name) + ": no lines, sampled channels or callback were given");
+      in->fail(std::format("{}: no lines, sampled channels or callback were given", name));
       return BITOSCOPE_ERROR;
     }
     std::array<plugin::WatchedLine, kMaxWalked> lines{};
@@ -269,7 +285,7 @@ int bitoscope_sample_at(bitoscope_decode_input* in, uint32_t channel, uint64_t s
     in->tick();
     if (!in->checkChannel(channel) || !atMost64(in, n, "bitoscope_sample_at")) return BITOSCOPE_ERROR;
     if (den == 0 || den > UINT64_MAX / 2) {
-      in->fail("bitoscope_sample_at: " + std::to_string(den) + " is not usable divisor (samples per bit num / den)");
+      in->fail(std::format("bitoscope_sample_at: {} is not usable divisor (samples per bit num / den)", den));
       return BITOSCOPE_ERROR;
     }
     uint64_t v = 0;
@@ -278,9 +294,8 @@ int bitoscope_sample_at(bitoscope_decode_input* in, uint32_t channel, uint64_t s
       uint64_t offset = 0;
       if (k < k0 || k > (UINT64_MAX - 1) / 2 || !mulDiv(2 * k + 1, num, 2 * den, &offset) ||
           offset > UINT64_MAX - start) {
-        in->fail("bitoscope_sample_at: centre of bit " + std::to_string(k) + " from sample " +
-                 std::to_string(start) + " at " + std::to_string(num) + " / " + std::to_string(den) +
-                 " samples per bit does not fit 64 bits");
+        in->fail(std::format("bitoscope_sample_at: centre of bit {} from sample {} at {} / {} samples per bit does "
+                             "not fit 64 bits", k, bitoscope::display_text::withThousands(start), num, den));
         return BITOSCOPE_ERROR;
       }
       const uint64_t at = start + offset;
@@ -438,6 +453,38 @@ uint64_t bitoscope_progress_step(const bitoscope_annotations* out) {
   return out == nullptr ? 0 : out->input()->effectiveProgressStep();
 }
 
+void bitoscope_ask_oldest_open(bitoscope_annotations* out, uint64_t (*ask)(void* user, uint64_t reached), void* user) {
+  if (out != nullptr) out->askOldestOpen(ask, user);
+}
+
+int bitoscope_is_telling(const bitoscope_decode_input* in) { return in != nullptr && in->telling() ? 1 : 0; }
+
+void bitoscope_reached(bitoscope_decode_input* in, uint64_t sample) {
+  if (in == nullptr) return;
+  try {
+    in->reached(sample);
+  } catch (...) {
+    (void)thrown(in);
+  }
+}
+
+int bitoscope_would_wait(const bitoscope_decode_input* in, uint64_t sample) {
+  return in != nullptr && in->wouldWait(sample) ? 1 : 0;
+}
+
+int bitoscope_tell_annotations(bitoscope_annotations* out, uint64_t late_samples) {
+  if (out == nullptr) return BITOSCOPE_ERROR;
+  out->startTelling(late_samples);
+  return BITOSCOPE_OK;
+}
+
+size_t bitoscope_told_count(const bitoscope_annotations* out) { return out == nullptr ? 0 : out->tolds().size(); }
+
+const bitoscope_settled* bitoscope_told_at(const bitoscope_annotations* out, size_t index) {
+  if (out == nullptr || index >= out->tolds().size()) return nullptr;
+  return &out->tolds()[index];
+}
+
 int bitoscope_memory_set_progress_step(bitoscope_decode_input* in, uint64_t step) {
   if (in == nullptr) return BITOSCOPE_ERROR;
   in->setProgressStep(step);
@@ -542,15 +589,15 @@ bitoscope_decode_input* bitoscope_memory_item_input(uint64_t total_samples, cons
     std::vector<std::vector<bitoscope_stream_item>> items;
     std::string refused;
     if (inputs == nullptr && num_inputs != 0) {
-      refused = "no inputs were given but count of " + std::to_string(num_inputs);
+      refused = std::format("no inputs were given but count of {}", num_inputs);
     }
     for (size_t i = 0; refused.empty() && i < num_inputs; ++i) {
       const bitoscope_memory_items& in = inputs[i];
       if (in.items == nullptr && in.num_items != 0) {
-        refused = "input " + std::to_string(i) + " has no items but count of " + std::to_string(in.num_items);
+        refused = std::format("input {} has no items but count of {}", i, in.num_items);
         break;
       }
-      specs.push_back({"input " + std::to_string(i), true});
+      specs.push_back({std::format("input {}", i), true});
       if (in.items == nullptr) {
         items.emplace_back();
       } else {
@@ -558,8 +605,8 @@ bitoscope_decode_input* bitoscope_memory_item_input(uint64_t total_samples, cons
       }
     }
     auto input = bitoscope_decode_input::fromItems(total_samples, std::move(specs),
-                                                   std::make_unique<MemoryItems>(std::move(items)));
-    if (!refused.empty()) input->fail("in-memory item input cannot be made: " + refused);
+                                                   std::make_unique<MemoryItems>(std::move(items), total_samples));
+    if (!refused.empty()) input->fail(std::format("in-memory item input cannot be made: {}", refused));
     return input.release();
   } catch (const std::bad_alloc&) {
     return nullptr;
@@ -571,28 +618,28 @@ int bitoscope_memory_add_items(bitoscope_decode_input* in, const bitoscope_memor
   if (in == nullptr) return BITOSCOPE_ERROR;
   try {
     const auto refuse = [in](const std::string& why) {
-      in->fail("items cannot be added: " + why);
+      in->fail(std::format("items cannot be added: {}", why));
       return BITOSCOPE_ERROR;
     };
     if (in->readsRing()) return refuse("input is decode job's own, not bitoscope_memory_input()'s");
     if (inputs == nullptr && num_inputs != 0) {
-      return refuse("no inputs were given but count of " + std::to_string(num_inputs));
+      return refuse(std::format("no inputs were given but count of {}", num_inputs));
     }
     std::vector<sdk::ItemInputSpec> specs;
     std::vector<std::vector<bitoscope_stream_item>> items;
     for (size_t i = 0; i < num_inputs; ++i) {
       const bitoscope_memory_items& one = inputs[i];
       if (one.items == nullptr && one.num_items != 0) {
-        return refuse("input " + std::to_string(i) + " has no items but count of " + std::to_string(one.num_items));
+        return refuse(std::format("input {} has no items but count of {}", i, one.num_items));
       }
-      specs.push_back({"input " + std::to_string(i), true});
+      specs.push_back({std::format("input {}", i), true});
       if (one.items == nullptr) {
         items.emplace_back();
       } else {
         items.emplace_back(one.items, one.items + one.num_items);
       }
     }
-    auto added = in->addItems(std::move(specs), std::make_unique<MemoryItems>(std::move(items)));
+    auto added = in->addItems(std::move(specs), std::make_unique<MemoryItems>(std::move(items), in->arrived()));
     if (!added) return refuse(added.error());
     return BITOSCOPE_OK;
   } catch (...) {

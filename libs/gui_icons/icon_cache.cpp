@@ -63,7 +63,6 @@ TextureHandle IconCache::get(std::size_t icon, std::uint32_t pixelSize, svg_rast
   if (auto it = entries_.find(key); it != entries_.end()) {
     return it->second;
   }
-  // WHY: Cache nothing when the source is missing: a cached failure here once hid the icon after its source arrived.
   if (!sourcesArrived_ || svg_[icon].empty()) {
     return kNoTexture;
   }

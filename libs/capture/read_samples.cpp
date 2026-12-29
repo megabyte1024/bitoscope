@@ -36,8 +36,6 @@ std::expected<void, std::string> readSamples(const RawCaptureBuffer& buffer, uin
     }
     const uint64_t last_sample = first_sample + count - 1;
     const uint64_t last_byte = last_sample / 8;
-    // WHY: Read only bytes holding a requested sample: the byte after the last one may not exist in the buffer.
-    // Shift in place in `out` (no scratch, so no bad_alloc); out[i] must read out[i + 1] before it is rewritten.
     const uint64_t in_count = last_byte - first_byte + 1;
 
     auto r = buffer.read(channel, first_byte, out);

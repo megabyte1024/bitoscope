@@ -110,14 +110,17 @@ struct TestJob {
   std::vector<std::string> outputs{};
   uint64_t progressStep = 0;
   bool asEmitted = false;
+  bool tell = false;
 };
 
 struct TestDecode {
   std::vector<bitoscope_annotation> annotations;
   std::map<std::string, std::vector<StreamItem>, std::less<>> items;
   std::vector<bitoscope_settled> settles;
+  std::vector<bitoscope_settled> tolds;
   std::vector<std::vector<uint8_t>> bytes;
   uint64_t lookAheadSamples = 0;
+  uint64_t lateSamples = 0;
 };
 
 class TestPlugin {

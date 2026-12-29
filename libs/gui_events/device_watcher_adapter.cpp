@@ -14,6 +14,12 @@ bitoscope::host::DeviceWatcherEvents makePostingDeviceWatcherEvents(GuiEventQueu
   const std::string name = std::move(driver);
   bitoscope::host::DeviceWatcherEvents events;
 
+  events.onListed = [&queue, name](const bitoscope::ipc::DeviceList& list) {
+    queue.post([name, list](const GuiEventHandlers& handlers) {
+      if (handlers.onDevicesListed) handlers.onDevicesListed(name, list);
+    });
+  };
+
   events.onDeviceAppeared = [&queue, name](const bitoscope::ipc::DeviceInfo& device) {
     queue.post([name, device](const GuiEventHandlers& handlers) {
       if (handlers.onDeviceAppeared) handlers.onDeviceAppeared(name, device);

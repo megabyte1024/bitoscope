@@ -15,6 +15,9 @@
 #include <vector>
 
 #include "capture_writer.h"
+#include "edits_in_file.h"
+#include "hdf5_file.h"
+#include "whole_file.h"
 
 namespace bitoscope::hdf5 {
 
@@ -22,6 +25,7 @@ struct Hdf5WriterOptions {
   uint32_t gzip_level = 6;
   uint64_t chunk_bytes = 128 * 1024;
   uint32_t deflate_workers = 0;
+  whole_file::Existing existing = whole_file::Existing::Keep;
   std::function<std::expected<void, std::string>(uint32_t channel)> after_channel;
   std::function<std::expected<void, std::string>(uint64_t chunk)> before_deflate;
 };
@@ -44,33 +48,49 @@ class Hdf5CaptureWriter final : public bitoscope::capture::CaptureWriter {
   std::expected<void, std::string> write(const bitoscope::capture::RawCaptureBuffer& buffer,
                                          const bitoscope::capture::CaptureMetadata& metadata) override;
 
-  std::expected<void, std::string> writeSession(std::span<const SessionDeviceCapture> devices,
-                                                const SessionInfo& session);
+  using EditsOfDevices = std::vector<bitoscope::capture::EditsInFile>;
+  std::expected<EditsOfDevices, whole_file::NotWritten> writeSession(std::span<const SessionDeviceCapture> devices,
+                                                                     const SessionInfo& session);
 
   const std::filesystem::path& path() const { return path_; }
 
  private:
+  std::expected<NewFile, whole_file::NotWritten> writeBeside(std::span<const SessionDeviceCapture> devices,
+                                                             const SessionInfo& session, EditsOfDevices& edits) const;
+
   std::filesystem::path path_;
   Hdf5WriterOptions options_;
 };
 
-std::expected<void, std::string> updateSessionView(const std::filesystem::path& path,
-                                                    uint32_t device_index,
-                                                    const bitoscope::capture::ViewState& view);
+struct CaptureInFile {
+  uint64_t capture_id = 0;
+  uint64_t stored_samples = 0;
+  bool operator==(const CaptureInFile&) const = default;
+};
 
-std::expected<void, std::string> updateSessionDecoders(
-    const std::filesystem::path& path, uint32_t device_index,
-    std::span<const std::pair<std::string, std::string>> decoder_setup, const Hdf5WriterOptions& options = {});
+struct KnownDevice {
+  CaptureInFile capture;
+  std::optional<bitoscope::capture::EditsInFile> edits;
+};
 
-std::expected<void, std::string> updateSessionDecoders(
-    const std::filesystem::path& path, uint32_t device_index,
-    std::span<const std::pair<std::string, std::string>> decoder_setup,
-    std::span<const std::string> decoder_presentation, const Hdf5WriterOptions& options = {});
+struct SessionUpdate {
+  struct Decoders {
+    std::span<const std::pair<std::string, std::string>> setup;
+    std::span<const std::string> presentation;
+    std::span<const bitoscope::capture::DecoderVersions> versions;
+  };
+  const bitoscope::capture::ViewState* view = nullptr;
+  std::optional<Decoders> decoders;
+};
 
-std::expected<void, std::string> updateSessionDecoders(
-    const std::filesystem::path& path, uint32_t device_index,
-    std::span<const std::pair<std::string, std::string>> decoder_setup,
-    std::span<const std::string> decoder_presentation,
-    std::span<const bitoscope::capture::DecoderVersions> decoder_versions, const Hdf5WriterOptions& options = {});
+struct NotUpdated {
+  enum class Reason { Failed, HoldsOther, ChangedMeanwhile };
+  std::string why;
+  Reason reason = Reason::Failed;
+};
+
+std::expected<bitoscope::capture::EditsInFile, NotUpdated> updateSession(
+    const std::filesystem::path& path, uint32_t device_index, const SessionUpdate& update,
+    const std::optional<KnownDevice>& known = std::nullopt);
 
 }

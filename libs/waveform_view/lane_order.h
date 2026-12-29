@@ -77,7 +77,6 @@ std::string toText(const LaneOrder& order);
 
 std::expected<LaneOrder, std::string> parse(std::string_view text);
 
-// WHY: Decoder lanes are saved by key, not list index: an index shifts when a build skips an unknown decoder.
 struct KeyedLaneOrder {
   LaneOrder order;
   std::vector<std::string> droppedKeys;

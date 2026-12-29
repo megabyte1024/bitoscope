@@ -16,6 +16,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -24,9 +25,11 @@
 #include "decode_ring_producer.h"
 #include "ipc_decoder.h"
 #include "item_feed.h"
+#include "job_watch.h"
 #include "pacing_policy.h"
 #include "plugin_connection.h"
 #include "plugin_link.h"
+#include "program_config.h"
 #include "stream.h"
 #include "work_placement.h"
 
@@ -41,12 +44,15 @@ enum class AllocationSite {
 };
 
 enum class JobEvent {
+  FeedStarts,
   FeedDone,
   Ended,
+  HeldBack,
 };
 
 enum class JobFailure {
   Refused,
+  NoAnswer,
   Failed,
   Cancelled,
   PluginGone,
@@ -66,6 +72,7 @@ struct JobResult {
   uint64_t samples_delivered = 0;
   uint64_t items_read = 0;
   uint64_t items_fed = 0;
+  std::optional<std::string> told_after_end;
 };
 
 using StopFlag = std::atomic<bool>;
@@ -92,13 +99,16 @@ using ByteValuesHandler = std::function<void(std::span<const std::vector<uint8_t
 
 using ItemHandler = std::function<void(std::string_view output, std::span<const ipc::decoder::StreamItem> batch)>;
 
-using ItemInputs = std::map<std::string, decode::StreamInput*>;
+using ItemInputs = std::map<std::string, ItemInput>;
 
 inline constexpr uint64_t kMaxRingBytesPerChannel = uint64_t{64} << 20;
 inline constexpr uint32_t kRingSlackSlots = 4;
+inline constexpr std::chrono::milliseconds kUnreadLimit{400};
 
 struct DecodeJobOptions {
-  uint32_t slot_count = 64;
+  static constexpr uint32_t kDefaultSlotCount = 64;
+  static_assert(kDefaultSlotCount * bulk_ring::kDefaultFlushAfterMs > bulk_ring::kWakeUpOfHostOnBusyComputerMs);
+  uint32_t slot_count = kDefaultSlotCount;
   uint64_t slot_bytes_per_channel = 16 * 1024;
   uint64_t max_ring_bytes_per_channel = kMaxRingBytesPerChannel;
   uint32_t flush_after_ms = bitoscope::bulk_ring::kDefaultFlushAfterMs;
@@ -106,9 +116,13 @@ struct DecodeJobOptions {
   PacingPolicy pacing = defaultPacingPolicy();
   bool fill_slots = false;
   bitoscope::bulk_ring::Timing timing = {};
-  const std::atomic<bool>* cancel = nullptr;
+  std::stop_token cancel;
   uint32_t item_feed_batch = kItemFeedBatch;
+  uint64_t most_waiting_bytes = decode::kMostWaitingBytes;
   ByteValuesHandler on_byte_values;
+  std::function<void(uint64_t told)> on_told;
+  std::vector<uint32_t> told_rows;
+  std::function<bool()> hold_items_while;
   std::function<void(std::string_view input)> before_item_feed;
   std::chrono::milliseconds cancel_grace{2000};
   std::function<void(AllocationSite site, uint64_t bytes)> before_allocate;
@@ -132,18 +146,23 @@ SizedJob sizedFor(const DecodeJobOptions& base, uint64_t look_ahead_samples);
 
 struct ClientOptions {
   std::chrono::milliseconds request_timeout = host::kDefaultRequestTimeout;
-  std::optional<std::chrono::milliseconds> check_timeout;
   std::function<void(std::string_view line)> on_log;
+  std::function<void(std::string_view program)> on_ended_by_host;
   std::vector<std::string> arguments;
   cpu::WorkPlacement placement;
+  uint64_t memory_limit_mib = program_config::kDefaultDecoderMemoryLimitMib;
 };
+
+struct DecodeJob;
 
 class DecoderPluginClient {
  public:
   static std::expected<std::shared_ptr<DecoderPluginClient>, std::string> connect(std::unique_ptr<host::PluginLink> link,
-                                                                                  ClientOptions options = {});
+                                                                                  ClientOptions options = {},
+                                                                                  std::stop_token end_program = {});
   static std::expected<std::shared_ptr<DecoderPluginClient>, std::string> start(const std::filesystem::path& executable,
-                                                                                ClientOptions options = {});
+                                                                                ClientOptions options = {},
+                                                                                std::stop_token end_program = {});
 
   ~DecoderPluginClient();
   DecoderPluginClient(const DecoderPluginClient&) = delete;
@@ -155,8 +174,9 @@ class DecoderPluginClient {
   std::optional<std::string> closedReason() const;
   uint64_t processId() const { return process_id_; }
 
-  std::expected<void, std::string> check(const ipc::decoder::JobSetup& setup);
-  std::expected<ipc::decoder::CheckAnswer, std::string> checkJob(const ipc::decoder::JobSetup& setup);
+  void endProgram();
+
+  std::expected<ipc::decoder::CheckAnswer, JobError> checkJob(const ipc::decoder::JobSetup& setup);
 
   std::expected<JobResult, JobError> decode(const ipc::decoder::JobSetup& setup, FeedFunction feed,
                                             const DecodeJobOptions& options = {}, AnnotationHandler on_annotations = {},
@@ -172,18 +192,20 @@ class DecoderPluginClient {
                                                  SettledHandler on_settled = {});
 
  private:
-  struct Job;
+  friend class DecodeJobRun;
 
   explicit DecoderPluginClient(ClientOptions options);
   void onFacetEvent(const ipc::FacetEvent& event);
-  void onClosed(std::string_view reason);
+  void onClosed(std::string_view program, std::string_view words);
+  void waitForRoom(std::unique_lock<std::mutex>& lock, uint64_t job_id, uint64_t arriving);
   void log(std::string_view line) const;
   uint64_t nextJobId();
-  std::expected<void, host::RequestError> send(const ipc::decoder::DecoderCommand& command);
-  std::expected<JobResult, JobError> runJob(const ipc::decoder::JobSetup& setup, FeedFunction feed,
-                                            const ItemInputs* inputs, const DecodeJobOptions& options,
-                                            AnnotationHandler on_annotations, ItemHandler on_items,
-                                            SettledHandler on_settled);
+  std::expected<ipc::Bytes, host::RequestError> ask(std::span<const uint8_t> payload,
+                                                    std::chrono::milliseconds timeout);
+  std::expected<void, host::RequestError> send(const ipc::decoder::DecoderCommand& command,
+                                               std::chrono::milliseconds timeout);
+
+  void joinReaderThread();
 
   ClientOptions options_;
   std::unique_ptr<host::PluginConnection> connection_;
@@ -191,10 +213,14 @@ class DecoderPluginClient {
   uint64_t process_id_ = 0;
 
   mutable std::mutex mutex_;
-  std::condition_variable cv_;
-  std::map<uint64_t, Job*> jobs_;
+  std::condition_variable_any cv_;
+  std::map<uint64_t, DecodeJob*> jobs_;
   std::optional<std::string> closed_;
   uint64_t next_job_id_ = 1;
+  uint64_t news_ = 0;
+  int answers_awaited_ = 0;
+  bool reader_waits_ = false;
+  uint64_t reader_waits_over_ = 0;
 };
 
 }

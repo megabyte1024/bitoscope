@@ -6,10 +6,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <format>
 #include <limits>
 
 #include "decoder_labels.h"
 #include "display_text.h"
+#include "numbers_as_text.h"
 #include "option_text.h"
 
 namespace bitoscope::gui_decode {
@@ -54,7 +56,6 @@ OptionWidget widgetFor(const decode::OptionSpec& spec) {
       widget.kind = WidgetKind::Checkbox;
       return widget;
     }
-    // WHY: A String option's numbers are names, not slider steps (UART stop bits 1, 1.5, 2).
     const bool steps = spec.type == decode::OptionType::Integer && widget.choices.size() >= 2 &&
                        widget.choices.size() <= kSliderMaxSteps &&
                        std::all_of(widget.choices.begin(), widget.choices.end(), isNumeric);
@@ -100,29 +101,28 @@ std::optional<bool> checkboxState(std::string_view text) {
 
 std::string checkboxText(bool checked) { return checked ? "yes" : "no"; }
 
+std::string groupedIntegerText(std::string_view text) {
+  const auto number = display_text::readWholeNumber(text, "value");
+  if (!number || !number->magnitude) return std::string(text);
+  return std::format("{}{}", number->negative ? "-" : "", display_text::withThousands(*number->magnitude));
+}
+
 std::expected<std::string, std::string> clampedIntegerText(const decode::OptionSpec& spec, std::string_view text) {
-  std::string_view s = trimmed(text);
-  bool negative = false;
-  if (!s.empty() && (s.front() == '+' || s.front() == '-')) {
-    negative = s.front() == '-';
-    s.remove_prefix(1);
-  }
-  if (!isDigits(s)) return std::unexpected("whole number expected");
+  std::string_view typed = trimmed(text);
+  if (typed.starts_with('+')) typed.remove_prefix(1);
+  const auto number = display_text::readWholeNumber(typed, "value");
+  if (!number) return std::unexpected(number.error());
 
   constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
   constexpr int64_t kMin = std::numeric_limits<int64_t>::min();
-  int64_t value = 0;
-  bool saturated = false;
-  for (const char c : s) {
-    const int digit = c - '0';
-    if (value > (kMax - digit) / 10) {
-      saturated = true;
-      break;
-    }
-    value = value * 10 + digit;
+  constexpr uint64_t kTooLarge = uint64_t{kMax} + 1;
+  const uint64_t magnitude = (std::min)(number->magnitude.value_or(kTooLarge), kTooLarge);
+  int64_t value = kMin;
+  if (magnitude != kTooLarge) {
+    value = number->negative ? -static_cast<int64_t>(magnitude) : static_cast<int64_t>(magnitude);
+  } else if (!number->negative) {
+    value = kMax;
   }
-  if (saturated) value = negative ? kMin : kMax;
-  else if (negative) value = -value;
 
   if (spec.min && spec.max && *spec.min > *spec.max) return std::to_string(value);
   if (spec.min && value < *spec.min) value = *spec.min;

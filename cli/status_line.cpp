@@ -44,52 +44,42 @@ std::string formatStatusLine(const StatusFigures& f) {
   std::string line;
   if (f.armed.has_value()) {
     const StatusFigures::Armed& a = *f.armed;
-    line = "trigger armed " + seconds(a.waited_ms);
+    line = std::format("trigger armed {}", seconds(a.waited_ms));
     if (a.timeout_s != 0) line += std::format(" of {} s", a.timeout_s);
     line += a.history_complete ? ", pre-trigger ready" : ", pre-trigger filling";
   } else {
     line = std::format("{}captured {} of {} ({}%)", f.triggered ? "triggered, " : "",
-                       pd::withThousands(f.stored_samples), pd::withThousands(f.requested_samples),
-                       percentOf(f.stored_samples, f.requested_samples));
+                       pd::withThousands(f.arrived_samples), pd::withThousands(f.requested_samples),
+                       percentOf(f.arrived_samples, f.requested_samples));
   }
-  line += " | memory " + pd::formatSize(f.memory_used_bytes) + " of " +
-          pd::formatSize(f.memory_bytes);
+  line += std::format(" | memory {} of {}", pd::formatSize(f.memory_used_bytes), pd::formatSize(f.memory_bytes));
   line += std::format(" | ring {}/{}", f.ring_slots_in_use, f.ring_slots);
   return line;
 }
 
-StatusLine::StatusLine(std::ostream* out, std::optional<uint32_t> columns, uint64_t interval_ms)
-    : out_(columns.has_value() ? out : nullptr),
+StatusLine::StatusLine(TerminalLine* terminal, std::optional<uint32_t> columns, uint64_t interval_ms)
+    : terminal_(columns.has_value() ? terminal : nullptr),
       columns_(columns.value_or(0)),
       interval_ms_(interval_ms) {}
 
 StatusLine::~StatusLine() { clear(); }
 
 bool StatusLine::due(uint64_t now_ms) const {
-  if (out_ == nullptr) return false;
+  if (terminal_ == nullptr) return false;
   return !drawn_ || now_ms - last_draw_ms_ >= interval_ms_;
 }
 
 void StatusLine::draw(uint64_t now_ms, std::string_view text) {
-  if (out_ == nullptr) return;
+  if (terminal_ == nullptr) return;
   const size_t width = columns_ > 1 ? columns_ - 1 : 1;
-  if (text.size() > width) text = text.substr(0, width);
-  std::string line = "\r";
-  line += text;
-  if (shown_ > text.size()) line.append(shown_ - text.size(), ' ');
-  *out_ << line << std::flush;
-  shown_ = text.size() > shown_ ? text.size() : shown_;
+  terminal_->draw(text.substr(0, width));
   drawn_ = true;
   last_draw_ms_ = now_ms;
 }
 
 void StatusLine::clear() {
-  if (out_ == nullptr || !drawn_) return;
-  std::string blank = "\r";
-  blank.append(shown_, ' ');
-  blank += '\r';
-  *out_ << blank << std::flush;
-  shown_ = 0;
+  if (terminal_ == nullptr || !drawn_) return;
+  terminal_->clear();
   drawn_ = false;
 }
 
@@ -98,7 +88,6 @@ std::optional<uint32_t> stderrTerminalColumns() {
   const HANDLE handle = GetStdHandle(STD_ERROR_HANDLE);
   if (handle == INVALID_HANDLE_VALUE || handle == nullptr) return std::nullopt;
   DWORD mode = 0;
-  // WHY: GetConsoleMode fails for file, pipe and NUL: _isatty says yes for NUL, so it is not used.
   if (GetConsoleMode(handle, &mode) == 0) return std::nullopt;
   CONSOLE_SCREEN_BUFFER_INFO info{};
   if (GetConsoleScreenBufferInfo(handle, &info) != 0) {

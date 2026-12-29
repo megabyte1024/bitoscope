@@ -40,9 +40,7 @@ std::string chooseLanguage(std::span<const std::string> preferred_tags,
     normalized_catalogs.push_back(normalize(catalog));
   }
 
-  // WHY: For each preferred tag in order: exact match, then language-only, before the next tag (owner decision).
   for (const auto& tag : preferred_tags) {
-    // WHY: normalized_tag must be a named string: languagePart() returns a view that would dangle on a temporary.
     std::string normalized_tag = normalize(tag);
     for (std::size_t i = 0; i < available_catalogs.size(); ++i) {
       if (normalized_catalogs[i] == normalized_tag) {

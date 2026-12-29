@@ -77,11 +77,10 @@ int bitoscope_fail_decode(bitoscope_decode_input* in, const char* reason);
 
 const char* bitoscope_decode_error(const bitoscope_decode_input* in);
 
-// WHY: Bits of a span's last plane word past num_samples are NOT samples and may hold anything.
 typedef struct bitoscope_span {
   uint64_t first_sample;
   uint64_t num_samples;
-  const uint8_t* planes;
+  const uint8_t* planes; /* IMPLEMENT: bits of the last word past num_samples are no samples: mask them off */
   uint64_t plane_stride;
   const uint8_t* levels;
   const uint64_t* released_mark;
@@ -255,15 +254,23 @@ typedef struct bitoscope_annotation_class {
   uint32_t id;       /* IMPLEMENT: unique in the decoder */
   const char* name;  /* IMPLEMENT: "Start", "Data", "Address write" ... ("" with a value: the value alone) */
   int format;        /* IMPLEMENT: BITOSCOPE_VALUE_... */
-  uint32_t hex_digits;           /* IMPLEMENT: BITOSCOPE_VALUE_HEX: at least this many digits */
+  uint32_t hex_digits;           /* IMPLEMENT: BITOSCOPE_VALUE_HEX: at least this many digits, 0 to 16 */
   const char* hex_digits_option; // IMPLEMENT: BITOSCOPE_VALUE_HEX, optional: INTEGER option with a bit count; digits are (value + 3) / 4; NULL: hex_digits
   int role;          /* IMPLEMENT: BITOSCOPE_ROLE_...; 0: none */
+  /* IMPLEMENT: Ids of the rows that annotations of this class are emitted in, all of them, rows that are made from
+   * another row's words included: a trigger on an item that its row can never have is refused by them. NULL and 0:
+   * not said, any row. The test run fails on an annotation in a row that is not listed. */
+  const uint32_t* rows;
+  size_t num_rows;
 } bitoscope_annotation_class;
 
 /* IMPLEMENT: One row annotations are drawn in (what bitoscope_emit()'s `row` names). Never grows. */
 typedef struct bitoscope_annotation_row {
   uint32_t id;      /* IMPLEMENT: unique in the decoder */
   const char* name; /* IMPLEMENT: "RX", "Bits" ... */
+  /* IMPLEMENT: Name of the channel without which nothing comes in this row ("miso"); NULL or "": none. A trigger on
+   * such a row is refused while the channel is not connected. The test run fails on an annotation in the row then. */
+  const char* requires_channel;
 } bitoscope_annotation_row;
 
 /* IMPLEMENT: How a row's content comes from another row's annotations, its WORDS. 0 is not a rule: a
@@ -363,10 +370,20 @@ typedef struct bitoscope_decode_job {
  * bitoscope_reply_message(reply, ...), which the host shows as it is. Called for the host's CHECK and
  * again before a DECODE is started. A decoder that reads back further than the input's window holds says how many
  * samples of one channel it needs at once with bitoscope_reply_look_ahead_samples(reply, samples) before it returns
- * BITOSCOPE_OK; the host sizes the job's ring from it, or refuses the job. */
+ * BITOSCOPE_OK; the host sizes the job's ring from it, or refuses the job.
+ * A decoder that emits a result later than when its searches (bitoscope_next_edge() and the others, the walk of
+ * changes) have come to the result's end says the most samples that lie between with
+ * bitoscope_reply_late_samples(reply, samples). Example: a UART decoder that emits start bit, data and stop bit once
+ * the frame is complete says one frame. A decoder that reads items is done with an item when it asks for the next one
+ * (bitoscope_next_item()): it counts from the end of that item. Silence means 0. From it, your searches and your items
+ * the SDK tells the host, while a capture still runs, up to where every result has come: what a trigger on your results
+ * needs. A result that comes
+ * later than you said ends such a job. */
 typedef int (*bitoscope_check_fn)(void* user, const bitoscope_decode_job* job, bitoscope_reply* reply);
 
 int bitoscope_reply_look_ahead_samples(bitoscope_reply* reply, uint64_t samples);
+
+int bitoscope_reply_late_samples(bitoscope_reply* reply, uint64_t samples);
 
 /* IMPLEMENT: Decodes one job: reads `in` (above), emits into `out`, and returns BITOSCOPE_OK when the capture is
  * decoded. Anything else fails the job - say why with bitoscope_fail_decode(in, reason) first, or the
@@ -379,7 +396,9 @@ typedef int (*bitoscope_decode_fn)(void* user, const bitoscope_decode_job* job, 
                                    bitoscope_annotations* out);
 
 /* IMPLEMENT: One decoder. Fill it in (start from all zeros) and pass it to bitoscope_add_decoder(); the SDK copies
- * it and every text and array it points to, so it can live on the stack. */
+ * it and every text and array it points to, so it can live on the stack. The user writes its name, the names of its
+ * channels, inputs, outputs and options, and the allowed values in one text ("uart:rx=3:parity=odd"): none of them may
+ * have a space, a comma or a colon, nor the name of a channel, an input or an option a '='. */
 typedef struct bitoscope_decoder {
   const char* name; /* IMPLEMENT: required, unique in the plugin: what the user names ("uart") */
   bitoscope_decode_fn decode;
@@ -421,6 +440,12 @@ typedef struct bitoscope_decoder {
    * NULL, or 0 of them: none. */
   const bitoscope_row_source* row_sources;
   size_t num_row_sources;
+  /* IMPLEMENT: Rows (ids of `rows`) with results that come any time after the sample they end at, because only what
+   * follows them makes them certain: "packet cut off" over a packet, emitted when the next item has come. Such a row
+   * cannot be a trigger; the host says so before it starts. A row whose results are late by a known number of samples
+   * is not one of them: say the number with bitoscope_reply_late_samples(). NULL, or 0 of them: none. */
+  const uint32_t* told_late_rows;
+  size_t num_told_late_rows;
 } bitoscope_decoder;
 
 #define bitoscope_add_decoder(decoders, decoder) bitoscope_add_decoder_sized((decoders), (decoder), sizeof(*(decoder)))

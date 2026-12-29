@@ -19,6 +19,8 @@ add_library(bitoscope_gui_decode STATIC
     decode_placement.h
     decode_progress.cpp
     decode_progress.h
+    decode_run.cpp
+    decode_run.h
     decode_signal_view.cpp
     decode_signal_view.h
     derivation_context.cpp
@@ -32,6 +34,8 @@ add_library(bitoscope_gui_decode STATIC
     find_pattern.cpp
     find_pattern.h
     find_search.cpp
+    lane_decoding.cpp
+    lane_items.cpp
     find_search.h
     decoder_chain_config.cpp
     decoder_chain_config.h
@@ -51,12 +55,16 @@ add_library(bitoscope_gui_decode STATIC
     decoder_versions.h
     decoder_presentation.cpp
     decoder_presentation.h
+    decoder_programs.cpp
+    decoder_programs.h
     decoder_runner.cpp
     decoder_runner.h
     decoder_save.cpp
     decoder_save.h
     decoder_settings.cpp
     decoder_settings.h
+    decoder_worker.cpp
+    decoder_worker.h
     gui_decoders.cpp
     gui_decoders.h
     lane_derivation.cpp
@@ -66,6 +74,10 @@ add_library(bitoscope_gui_decode STATIC
     lane_derivation.h
     live_run_capture.cpp
     live_run_capture.h
+    loaded_decoders.cpp
+    loaded_decoders.h
+    next_shown.cpp
+    next_shown.h
     option_text_buffers.cpp
     option_text_buffers.h
     option_widget.cpp
@@ -84,9 +96,9 @@ target_include_directories(bitoscope_gui_decode PUBLIC ${CMAKE_CURRENT_SOURCE_DI
 find_package(Threads REQUIRED)
 target_link_libraries(bitoscope_gui_decode
     PUBLIC bitoscope_decode bitoscope_decoder_host bitoscope_cpu_placement bitoscope_capture bitoscope_gui_capture bitoscope_gui_events bitoscope_waveform_view
+           bitoscope_free_worker bitoscope_trigger_row
     PRIVATE Threads::Threads
             bitoscope_display_text
-            bitoscope_cli_decoder_plugins
 )
 
 target_compile_features(bitoscope_gui_decode PUBLIC cxx_std_23)

@@ -15,7 +15,6 @@ Theme resolveTheme(ThemeMode mode, bool systemIsDark) {
     case ThemeMode::System:
       return systemIsDark ? Theme::Dark : Theme::Light;
   }
-  // WHY: Unreachable for a valid ThemeMode; keeps MSVC /W4 quiet about a missing return.
   return Theme::Light;
 }
 

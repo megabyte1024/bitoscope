@@ -7,11 +7,13 @@
 #include <chrono>
 #include <filesystem>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "device_watcher.h"
+#include "ipc_time_limits.h"
 #include "plugin_connection.h"
 #include "plugin_process.h"
 
@@ -38,10 +40,11 @@ struct RuleResult {
 struct ConformanceOptions {
   std::filesystem::path driver;
   host::DriverConnection connection;
-  std::chrono::milliseconds timeout = host::kDefaultRequestTimeout;
+  std::chrono::milliseconds timeout = ipc::kStartLimit;
   std::chrono::milliseconds listAgainWait{2000};
   std::chrono::milliseconds exitWait = host::kExitWait;
   host::StderrLineFn onDriverStderr;
+  std::stop_token end{};
 };
 
 std::vector<RuleResult> runConformance(const ConformanceOptions& options);

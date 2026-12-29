@@ -23,7 +23,6 @@ FindSearch::FindSearch(FindScanStep scan, std::function<void()> resultPosted, st
       parsed_(std::unexpected(FindPatternError::Empty)) {}
 
 FindSearch::~FindSearch() {
-  // WHY: Stop the job before joining: a scan watches only its job's stop token, not the thread's.
   jobStop_.request_stop();
   if (worker_.joinable()) {
     worker_.request_stop();
@@ -41,7 +40,6 @@ void FindSearch::update(const FindInput& input) {
     showNoSearch(parsed_.error(), input.now);
   } else {
     const bool caseSensitive = input.caseSensitive || mode_ == FindMode::Hex;
-    // WHY: Submit a changed key before collecting: an outcome of the replaced key must be dropped, never shown.
     if (!wanted_ || !sameKey(caseSensitive, input.sources)) submit(caseSensitive, input.sources, input.now);
     collect(input.anchor);
   }
@@ -51,6 +49,10 @@ void FindSearch::update(const FindInput& input) {
 void FindSearch::next() { stepCurrent(true); }
 
 void FindSearch::prev() { stepCurrent(false); }
+
+std::uint64_t FindSearch::memoryBytes() const {
+  return matches_.memoryBytes() + (kept_ ? kept_->matches.memoryBytes() : 0);
+}
 
 std::optional<FindMatch> FindSearch::takeReveal() { return std::exchange(reveal_, std::nullopt); }
 
@@ -63,7 +65,7 @@ bool FindSearch::sameKey(bool caseSensitive, std::span<const FindSource> sources
     if (k == wanted_->sources.size()) return false;
     const SourceKey& key = wanted_->sources[k++];
     if (key.decoder != source.decoder || key.serial != annotations->serial() || key.laneRank != source.laneRank ||
-        !std::ranges::equal(key.rowRanks, source.rowRanks)) {
+        !std::ranges::equal(key.shownRows, source.shownRows)) {
       return false;
     }
   }
@@ -87,10 +89,10 @@ void FindSearch::submit(bool caseSensitive, std::span<const FindSource> sources,
   for (const FindSource& source : sources) {
     const DecodedAnnotations* annotations = annotationsOf(source);
     if (annotations == nullptr) continue;
-    std::vector<std::uint32_t> rowRanks(source.rowRanks.begin(), source.rowRanks.end());
-    key.sources.push_back({source.decoder, annotations->serial(), source.laneRank, rowRanks});
+    std::vector<std::uint32_t> shownRows(source.shownRows.begin(), source.shownRows.end());
+    key.sources.push_back({source.decoder, annotations->serial(), source.laneRank, shownRows});
     job.sources.push_back(
-      {source.decoder, source.laneRank, std::move(rowRanks), source.shown->annotations, byteRows(*source.shown)});
+      {source.decoder, source.laneRank, std::move(shownRows), source.shown->annotations, byteRows(*source.shown)});
   }
   wanted_ = std::move(key);
   state_ = FindState::Searching;
@@ -179,11 +181,11 @@ void FindSearch::work(std::stop_token threadStop) {
     }
     std::optional<Outcome> outcome = run(job);
     if (!outcome) continue;
+    std::optional<Outcome> freedAfterUnlock;
     {
       std::lock_guard lock(mutex_);
-      outcome_ = std::move(outcome);
+      freedAfterUnlock = std::exchange(outcome_, std::move(outcome));
     }
-    // WHY: Wake outside the lock: a wake that waits for the UI thread would deadlock with update().
     if (resultPosted_) resultPosted_();
   }
 }
@@ -203,7 +205,7 @@ std::optional<FindSearch::Outcome> FindSearch::run(const Job& job) const {
     std::vector<FindMatchSource> sources;
     sources.reserve(job.sources.size());
     for (std::size_t k = 0; k < job.sources.size(); ++k) {
-      sources.push_back({job.sources[k].decoder, job.sources[k].laneRank, found[k], job.sources[k].rowRanks});
+      sources.push_back({job.sources[k].decoder, job.sources[k].laneRank, found[k], job.sources[k].shownRows});
     }
     std::optional<FindMatches> built = FindMatches::build(sources, job.stop);
     if (!built) return std::nullopt;

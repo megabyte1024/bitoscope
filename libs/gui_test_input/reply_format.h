@@ -64,6 +64,8 @@ std::string errorReply(std::string_view reason);
 
 std::string windowsReply(const std::vector<WindowInfo>& windows);
 std::string captureReply(const std::vector<SessionCapture>& captures);
+
+std::string triggerReply(const std::vector<SessionTrigger>& triggers);
 std::string mouseCursorName(std::int32_t cursor);
 
 std::string hoverReply(const HoverInfo& hover);

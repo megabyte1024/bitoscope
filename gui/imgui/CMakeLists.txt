@@ -25,10 +25,8 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   )
   target_link_libraries(bitoscope_imgui PUBLIC glfw Vulkan::Vulkan)
   target_compile_definitions(bitoscope_imgui PUBLIC GLFW_INCLUDE_NONE)
-  # WHY: The backend's own TU only: our code includes the backend header and needs the Vulkan prototypes.
   set_source_files_properties(${_imgui}/backends/imgui_impl_vulkan.cpp PROPERTIES
       COMPILE_DEFINITIONS IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
-  # WHY: Real Vulkan types in the GLFW backend: its stand-in VkResult breaks the One Definition Rule under LTO.
   set_source_files_properties(${_imgui}/backends/imgui_impl_glfw.cpp PROPERTIES
       COMPILE_DEFINITIONS GLFW_INCLUDE_VULKAN)
 else()
@@ -43,6 +41,3 @@ target_include_directories(bitoscope_imgui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(bitoscope_imgui PUBLIC IMGUI_USER_CONFIG="bitoscope_imconfig.h")
 
 target_compile_features(bitoscope_imgui PUBLIC cxx_std_23)
-
-# WHY: Windows backends link d3dcompiler, gdi32 and dwmapi through #pragma comment;
-# d3d11 is linked by whoever makes the device.

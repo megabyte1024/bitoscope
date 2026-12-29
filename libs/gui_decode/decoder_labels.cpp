@@ -16,7 +16,7 @@ namespace decode = bitoscope::decode;
 
 namespace {
 
-std::string starredIf(std::string label, bool required) { return required ? label + " *" : label; }
+std::string starredIf(std::string label, bool required) { return required ? std::format("{} *", label) : label; }
 
 bool isOwnIdRest(std::string_view rest) {
   if (rest.empty()) return true;
@@ -38,12 +38,6 @@ std::string decoderDisplay(const decode::DecoderRegistry& registry, std::string_
   return decode::displayOf(**decoder);
 }
 
-std::vector<std::string> decoderChoiceLabels(const decode::DecoderRegistry& registry) {
-  std::vector<std::string> out;
-  for (const std::string& name : registry.names()) out.push_back(decoderDisplay(registry, name));
-  return out;
-}
-
 std::string decoderListName(std::span<const DecoderConfig> configs, std::size_t index,
                             const decode::DecoderRegistry& registry) {
   const DecoderConfig& config = configs[index];
@@ -56,7 +50,7 @@ std::string displayInstanceName(std::string_view id, std::string_view decoderNam
   if (decoderName.empty() || !id.starts_with(decoderName) || !isOwnIdRest(id.substr(decoderName.size()))) {
     return std::string(id);
   }
-  return ownDisplayName(decoderName) + std::string(id.substr(decoderName.size()));
+  return std::format("{}{}", ownDisplayName(decoderName), id.substr(decoderName.size()));
 }
 
 std::string storedInstanceId(std::string_view typed, std::string_view decoderName) {
@@ -64,7 +58,7 @@ std::string storedInstanceId(std::string_view typed, std::string_view decoderNam
   if (decoderName.empty() || !typed.starts_with(shown) || !isOwnIdRest(typed.substr(shown.size()))) {
     return std::string(typed);
   }
-  return std::string(decoderName) + std::string(typed.substr(shown.size()));
+  return std::format("{}{}", decoderName, typed.substr(shown.size()));
 }
 
 std::string decoderBarName(std::span<const DecoderConfig> configs, std::size_t index,
@@ -84,9 +78,6 @@ std::string humanLabel(std::string_view id, std::string_view display) {
   return label;
 }
 
-std::string channelLabel(const decode::ChannelSpec& spec) {
-  return starredIf(humanLabel(spec.name, spec.display), spec.required);
-}
 std::string inputLabel(const decode::InputSpec& spec) {
   return starredIf(humanLabel(spec.name, spec.display), spec.required);
 }

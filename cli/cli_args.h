@@ -18,7 +18,8 @@
 
 #include "cli_units.h"
 #include "ring_config.h"
-#include "trigger_spec.h"
+#include "channel_match.h"
+#include "row_spec.h"
 
 namespace bitoscope::cli {
 
@@ -35,22 +36,26 @@ enum class Action {
   ListDevices,
   WatchDevices,
   ListProperties,
-  CheckDriver
+  CheckDriver,
+  TriggerSchema,
+  Open
 };
 
 enum class MemoryStrategy { Chunked, Whole };
 
 enum class OnMemoryFull { Keep, Discard };
 
-// WHY: device_matches and capture_matches differ in type on purpose: device numbers must not act as capture indices.
 struct TriggerOptions {
-  std::vector<DeviceChannelMatch> device_matches;
-  std::vector<bitoscope::trigger::ChannelMatch> capture_matches;
-  bitoscope::trigger::Combine combine = bitoscope::trigger::Combine::kAnd;
+  std::vector<bitoscope::trigger::ChannelMatch> matches;
   uint32_t capture_ratio_percent = 0;
   uint64_t timeout_s = 0;
   std::optional<uint64_t> pre_samples;
   std::optional<uint64_t> pre_time_ms;
+  std::optional<trigger_row::RowSpec> row;
+  std::vector<trigger_items::Vocabulary> vocabularies;
+  std::string name;
+  std::string note;
+  std::string spec;
 };
 
 PreTriggerRequest preTriggerRequest(const TriggerOptions& trigger);
@@ -61,7 +66,7 @@ struct CliOptions {
   std::string device;
   std::string driver_dir;
   std::string check_driver;
-  std::chrono::seconds wait{30};
+  std::optional<std::chrono::seconds> wait{};
 
   uint64_t rate_hz = 0;
   uint32_t channel_mask = 0;
@@ -73,9 +78,9 @@ struct CliOptions {
   uint64_t sample_rate_milli_hz = 0;
   uint64_t total_samples = 0;
   std::optional<uint64_t> time_ms;
+  std::optional<uint64_t> repeat;
   std::vector<Channel> channels;
   std::string output_file;
-  std::string output_format = "hdf5";
   std::optional<uint32_t> gzip_level;
   std::vector<std::string> decoders;
   std::vector<std::string> annotation_classes;
@@ -88,6 +93,11 @@ struct CliOptions {
   uint32_t start_retries = 2;
   OnMemoryFull on_memory_full = OnMemoryFull::Keep;
   std::optional<TriggerOptions> trigger;
+  std::string trigger_file;
+  std::vector<TriggerLine> trigger_lines;
+  std::string open_file;
+  std::string matches_to;
+  std::optional<uint64_t> open_device;
   uint64_t ring_mib = acquisition::kDefaultRingMiB;
   uint32_t pack_workers = 0;
   uint32_t clearing_workers = 1;
@@ -106,6 +116,8 @@ struct CliOptions {
 inline uint32_t windowSizeForCapture(const CliOptions& opts) {
   return windowSizeForCapture(opts.trigger.has_value(), opts.sample_rate_milli_hz);
 }
+
+std::expected<TriggerSizes, std::string> triggerSizesOf(const CliOptions& opts, uint32_t samples_per_window);
 
 std::string_view usageText();
 

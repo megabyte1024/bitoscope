@@ -8,12 +8,18 @@
 
 #include <dbus/dbus.h>
 
+#include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <format>
+#include <functional>
+#include <iterator>
+#include <memory>
+#include <mutex>
 #include <random>
-#include <system_error>
+#include <thread>
 #include <utility>
 
 namespace bitoscope::gui::linux_platform {
@@ -176,8 +182,37 @@ std::optional<Response> readResponse(DBusMessage* message) {
   return response;
 }
 
+struct Dialog {
+  std::mutex mutex;
+  std::condition_variable changed;
+  bool opened = false;
+  bool givenUp = false;
+  std::vector<std::string> notes;
+  std::optional<gui_linux::FileChooserAnswer> answer;
+
+  void note(std::string line) {
+    const std::lock_guard lock(mutex);
+    notes.push_back(std::move(line));
+  }
+  bool isGivenUp() {
+    const std::lock_guard lock(mutex);
+    return givenUp;
+  }
+  void open() {
+    const std::lock_guard lock(mutex);
+    opened = true;
+  }
+  void finish(gui_linux::FileChooserAnswer result) {
+    {
+      const std::lock_guard lock(mutex);
+      answer = std::move(result);
+    }
+    changed.notify_one();
+  }
+};
+
 void deliver(DBusConnection* connection, DBusMessage* message, dbus_uint32_t callSerial,
-             gui_linux::FileChooserExchange& exchange, std::vector<std::string>& notes) {
+             gui_linux::FileChooserExchange& exchange, Dialog& dialog) {
   const int type = dbus_message_get_type(message);
   if (type == DBUS_MESSAGE_TYPE_METHOD_RETURN && dbus_message_get_reply_serial(message) == callSerial) {
     const char* handle = nullptr;
@@ -188,7 +223,7 @@ void deliver(DBusConnection* connection, DBusMessage* message, dbus_uint32_t cal
       return;
     }
     if (const std::optional<std::string> other = exchange.callReturned(handle)) {
-      notes.push_back(std::format("File dialog: portal's request is {} (not expected path)", *other));
+      dialog.note(std::format("File dialog: portal's request is {} (not expected path)", *other));
       BusError matchError;
       dbus_bus_add_match(connection, gui_linux::responseMatchRule(*other).c_str(), &matchError.error);
       if (matchError.set()) {
@@ -226,9 +261,27 @@ void closeRequest(DBusConnection* connection, const std::string& path) {
   }
 }
 
-gui_linux::FileChooserAnswer askOnce(gui_linux::FileChooserKind kind, const gui_linux::FileChooserTexts& texts,
-                                     const std::string& parentWindow, const DialogPump& pump,
-                                     std::vector<std::string>& notes) {
+struct Question {
+  gui_linux::FileChooserKind kind;
+  std::string title;
+  std::string fileTypeName;
+  std::string allFilesName;
+  std::string folder;
+  std::string fileName;
+  std::string extension;
+  std::string parentWindow;
+
+  gui_linux::FileChooserTexts texts() const {
+    return {.title = title,
+            .fileTypeName = fileTypeName,
+            .allFilesName = allFilesName,
+            .folder = folder,
+            .fileName = fileName,
+            .extension = extension};
+  }
+};
+
+gui_linux::FileChooserAnswer askPortal(const Question& question, Dialog& dialog) {
   Connection connection;
   {
     BusError error;
@@ -237,8 +290,10 @@ gui_linux::FileChooserAnswer askOnce(gui_linux::FileChooserKind kind, const gui_
       return std::unexpected(gui_linux::noSessionBusError(error.text()));
     }
   }
-  // WHY: libdbus exits the process when the bus goes away unless told otherwise.
   dbus_connection_set_exit_on_disconnect(connection.handle, FALSE);
+  if (dialog.isGivenUp()) {
+    return std::optional<std::string>();
+  }
 
   std::random_device random;
   const std::uint64_t unique = (static_cast<std::uint64_t>(random()) << 32) | random();
@@ -251,7 +306,6 @@ gui_linux::FileChooserAnswer askOnce(gui_linux::FileChooserKind kind, const gui_
                                        uniqueName != nullptr ? uniqueName : ""));
   }
 
-  // WHY: Subscribe to the Response BEFORE the call, so it cannot arrive unseen.
   {
     BusError error;
     dbus_bus_add_match(connection.handle, gui_linux::responseMatchRule(*requestPath).c_str(), &error.error);
@@ -261,46 +315,87 @@ gui_linux::FileChooserAnswer askOnce(gui_linux::FileChooserKind kind, const gui_
     }
   }
 
-  const gui_linux::FileChooserRequest request = gui_linux::fileChooserRequest(kind, texts, token);
-  const Message call(buildCall(request, parentWindow));
+  const gui_linux::FileChooserRequest request = gui_linux::fileChooserRequest(question.kind, question.texts(), token);
+  const Message call(buildCall(request, question.parentWindow));
   dbus_uint32_t serial = 0;
   if (call.handle == nullptr || !dbus_connection_send(connection.handle, call.handle, &serial)) {
     return std::unexpected(std::string("out of memory building file dialog request"));
   }
   dbus_connection_flush(connection.handle);
-  notes.push_back(std::format("File dialog: {} asked of desktop portal, request {}", request.method, *requestPath));
+  dialog.note(std::format("File dialog: {} asked of desktop portal, request {}", request.method, *requestPath));
 
   gui_linux::FileChooserExchange exchange(*requestPath);
-  const auto sent = std::chrono::steady_clock::now();
   while (!exchange.done()) {
-    dbus_connection_read_write(connection.handle, kFileChooserPollMilliseconds);
+    dbus_connection_read_write(connection.handle, static_cast<int>(kFileChooserPoll.count()));
     while (!exchange.done()) {
       const Message message(dbus_connection_pop_message(connection.handle));
       if (message.handle == nullptr) {
         break;
       }
-      deliver(connection.handle, message.handle, serial, exchange, notes);
+      deliver(connection.handle, message.handle, serial, exchange, dialog);
     }
     if (!dbus_connection_get_is_connected(connection.handle)) {
       exchange.busLost();
     }
-    exchange.waited(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - sent));
-    if (!exchange.done() && pump && !pump()) {
+    if (exchange.replied()) {
+      dialog.open();
+    }
+    if (dialog.isGivenUp()) {
       if (const std::optional<std::string> open = exchange.abandon()) {
         closeRequest(connection.handle, *open);
-        notes.push_back(std::format("File dialog: given up by application; request {} closed", *open));
+        dialog.note(std::format("File dialog: given up by application; request {} closed", *open));
       }
     }
   }
   return exchange.outcome();
 }
 
+void runOnThreadThatBusMayHoldForEver(std::function<void()> work) { std::thread(std::move(work)).detach(); }
+
 }
 
 std::expected<std::optional<std::filesystem::path>, std::string> showFileChooser(
   gui_linux::FileChooserKind kind, const gui_linux::FileChooserTexts& texts, const std::string& parentWindow,
-  const DialogPump& pump, std::vector<std::string>& notes) {
-  gui_linux::FileChooserAnswer answer = askOnce(kind, texts, parentWindow, pump, notes);
+  const DialogPump& pump, std::vector<std::string>& notes, std::chrono::milliseconds replyLimit) {
+  const auto dialog = std::make_shared<Dialog>();
+  Question question{.kind = kind,
+                    .title = std::string(texts.title),
+                    .fileTypeName = std::string(texts.fileTypeName),
+                    .allFilesName = std::string(texts.allFilesName),
+                    .folder = std::string(texts.folder),
+                    .fileName = std::string(texts.fileName),
+                    .extension = std::string(texts.extension),
+                    .parentWindow = parentWindow};
+  runOnThreadThatBusMayHoldForEver(
+    [dialog, question = std::move(question)] { dialog->finish(askPortal(question, *dialog)); });
+
+  const auto asked = std::chrono::steady_clock::now();
+  gui_linux::FileChooserAnswer answer;
+  while (true) {
+    DialogStage stage;
+    {
+      std::unique_lock lock(dialog->mutex);
+      dialog->changed.wait_for(lock, kFileChooserPoll, [&] { return dialog->answer.has_value(); });
+      std::ranges::move(std::exchange(dialog->notes, {}), std::back_inserter(notes));
+      if (dialog->answer) {
+        answer = std::move(*dialog->answer);
+        break;
+      }
+      stage.open = dialog->opened;
+    }
+    stage.sinceAsked =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - asked);
+    if (!stage.open && stage.sinceAsked >= replyLimit) {
+      answer = std::unexpected(gui_linux::noFileChooserReplyError());
+    } else if (pump && !pump(stage)) {
+      answer = std::optional<std::string>();
+    } else {
+      continue;
+    }
+    const std::lock_guard lock(dialog->mutex);
+    dialog->givenUp = true;
+    break;
+  }
   if (!answer) {
     return std::unexpected(std::move(answer.error()));
   }

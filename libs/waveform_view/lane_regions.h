@@ -27,10 +27,6 @@ LaneRegions3 laneRegions3(double viewHeight, double scrollingContentHeight, doub
                           double bottomStackHeight, double minScrollAreaHeight, bool dragging = false,
                           double emptyStackDropHeight = 0.0);
 
-bool inTopStack(double y, const LaneRegions3& regions);
-bool inScrollArea(double y, const LaneRegions3& regions);
-bool inBottomStack(double y, const LaneRegions3& regions);
-
 struct DropTarget {
   LanePlacement placement = LanePlacement::Scroll;
   std::size_t index = 0;

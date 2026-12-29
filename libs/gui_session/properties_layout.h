@@ -30,6 +30,9 @@ struct SplitterDrag {
 
 float propertiesWidthAtPointer(const SplitterDrag& drag, float pointerX);
 
+float paneBelowHeight(float wanted, float available, float least);
+float paneBelowHeightAtPointer(float bodyBottom, float splitterHeight, float grabOffset, float pointerY);
+
 float centredOffset(float columnWidth, float itemWidth);
 
 }

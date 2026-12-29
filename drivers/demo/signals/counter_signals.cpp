@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <format>
 #include <vector>
 
 #include "channel_pack.h"
@@ -28,8 +29,7 @@ uint64_t CounterStream::payloadBytes(uint64_t num_samples) const {
 
 std::expected<void, std::string> CounterStream::writeNext(uint64_t num_samples, std::span<uint8_t> out) {
   if (out.size() < payloadBytes(num_samples)) {
-    return std::unexpected("counter: " + std::to_string(out.size()) + " bytes cannot hold " +
-                           std::to_string(num_samples) + " samples");
+    return std::unexpected(std::format("counter: {} bytes cannot hold {} samples", out.size(), num_samples));
   }
   std::vector<Word> words(static_cast<size_t>(num_samples));
   for (size_t i = 0; i < words.size(); ++i) words[i] = static_cast<Word>(produced_ + i);
@@ -39,7 +39,7 @@ std::expected<void, std::string> CounterStream::writeNext(uint64_t num_samples, 
     packed = packSampleMajor(selected, num_channels_);
   } else {
     auto channelMajor = packChannelMajor(selected, num_channels_);
-    if (!channelMajor) return std::unexpected("counter: " + channelMajor.error());
+    if (!channelMajor) return std::unexpected(std::format("counter: {}", channelMajor.error()));
     packed = std::move(*channelMajor);
   }
   std::copy(packed.begin(), packed.end(), out.begin());

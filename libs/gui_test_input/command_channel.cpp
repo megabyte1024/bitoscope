@@ -22,7 +22,7 @@ std::string CommandChannel::submitAndWait(Command command) {
     wake = wake_;
   }
   if (wake) {
-    wake();  // WHY: Call outside the lock: the callback may call take() or reply().
+    wake();
   }
   std::unique_lock<std::mutex> lock(mutex_);
   replied_.wait(lock, [&] { return closed_ || answers_.contains(ticket); });

@@ -24,10 +24,15 @@ std::expected<PackScratch, std::string> PackScratch::create(uint32_t channels,
   }
   PackScratch scratch;
   scratch.channels_ = channels;
-  scratch.region_bytes_ = *total / channels;
+  const size_t segment_bytes = static_cast<size_t>((uint64_t{samples_per_window} + 7) / 8);
+  scratch.pulse_bytes_ = PulseSegmentPacker::memoryBytes(segment_bytes);
+  scratch.packed_bytes_ = *total - scratch.pulse_bytes_;
+  scratch.region_bytes_ = scratch.packed_bytes_ / channels;
+  auto pulses = PulseSegmentPacker::create(segment_bytes);
+  if (!pulses) return std::unexpected(pulses.error());
+  scratch.pulses_ = std::move(*pulses);
   try {
-    scratch.packed_ = std::make_unique_for_overwrite<uint8_t[]>(static_cast<size_t>(*total));
-    scratch.packed_bytes_ = *total;
+    scratch.packed_ = std::make_unique_for_overwrite<uint8_t[]>(static_cast<size_t>(scratch.packed_bytes_));
     scratch.segments_.resize(channels);
     if (pyramid) {
       scratch.bucket_bytes_ = windowBucketBytes(channels, samples_per_window);

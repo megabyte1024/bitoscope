@@ -10,6 +10,8 @@
 
 namespace bitoscope::waveform_view {
 
+using annotation_groups::RowClass;
+
 namespace {
 
 using decode::AnnotationRole;

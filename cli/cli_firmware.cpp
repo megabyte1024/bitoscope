@@ -7,24 +7,24 @@
 #include <algorithm>
 #include <filesystem>
 #include <format>
-#include <fstream>
-#include <iterator>
 #include <thread>
 #include <tuple>
 #include <variant>
 #include <vector>
 
-#include "capture_plan.h"
 #include "cli_exit_codes.h"
 #include "facet_access.h"
+#include "firmware_file.h"
 #include "firmware_update_pipe_client.h"
+#include "numbers_as_text.h"
+#include "path_text.h"
 
 namespace bitoscope::cli {
 
 namespace {
 
 namespace fw = bitoscope::ipc::firmware;
-namespace pd = bitoscope::capture::plan_detail;
+using display_text::withThousands;
 using host::pipe::FirmwareConfirmations;
 using host::pipe::FirmwareUpdateClient;
 
@@ -45,31 +45,58 @@ void sleepFor(const FirmwareSeams& seams, std::chrono::milliseconds duration) {
   }
 }
 
+bool interrupted(const FirmwareSeams& seams) { return seams.interrupted && seams.interrupted(); }
+
 std::string percent(uint64_t sent, uint64_t total) {
   return std::to_string(total == 0 ? 0 : sent * 100 / total);
 }
 
-std::expected<std::vector<uint8_t>, std::string> readFile(const std::string& path) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) return std::unexpected(std::format("cannot read firmware file '{}'", path));
-  std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  if (bytes.empty()) return std::unexpected(std::format("firmware file '{}' is empty", path));
-  return bytes;
+std::string modelOptions(const std::vector<std::string>& models) {
+  std::string text;
+  for (size_t i = 0; i < models.size(); ++i) {
+    const std::string_view between = i == 0 ? "" : i + 1 == models.size() ? " or " : ", ";
+    const std::string_view quote = models[i].contains(' ') ? "'" : "";
+    text += std::format("{}--model {}{}{}", between, quote, models[i], quote);
+  }
+  return text;
 }
 
-std::string hintFor(fw::Verdict verdict) {
+std::string hintFor(fw::Verdict verdict, const fw::FirmwareUpdateInfo& info) {
   switch (verdict) {
     case fw::Verdict::modelUnknown:
-      return "Name it with --model 16 or --model 32.";
+      return info.modelChoices.empty() ? std::string() : std::format("Name it with {}.", modelOptions(info.modelChoices));
     case fw::Verdict::unknownFile:
       return "To install it anyway, add --confirm-unknown-file.";
     case fw::Verdict::otherModel:
       return "To install it anyway, add --confirm-other-model.";
-    case fw::Verdict::fits:
     case fw::Verdict::unreadable:
+      return info.fileDescription.empty() ? std::string() : std::format("This analyzer takes: {}", info.fileDescription);
+    case fw::Verdict::fits:
       break;
   }
   return {};
+}
+
+std::string withHint(std::string_view message, std::string_view hint) {
+  if (message.empty() || hint.empty()) return std::format("{}{}", message, hint);
+  return std::format("{}{} {}", message, message.ends_with('.') ? "" : ".", hint);
+}
+
+std::expected<std::string, std::string> namedModel(const std::optional<std::string>& named,
+                                                   const fw::FirmwareUpdateInfo& info) {
+  const std::vector<std::string>& models = info.modelChoices;
+  if (info.running == fw::Running::program) {
+    if (!named || *named == info.model) return std::string();
+    return std::unexpected(std::format("--model {} differs from model of this analyzer ({}); --model is for analyzers "
+                                       "in bootloader", *named, info.model));
+  }
+  if (models.empty() || (named && std::ranges::contains(models, *named))) return named.value_or("");
+  if (named) {
+    return std::unexpected(std::format("--model {} is no model of this analyzer: name it with {}", *named,
+                                       modelOptions(models)));
+  }
+  return std::unexpected(std::format("analyzer is in its bootloader and its model is unknown there: name it with {}",
+                                     modelOptions(models)));
 }
 
 int failed(std::ostream& err, const std::string& message) {
@@ -89,7 +116,7 @@ Outcome waitForFinish(FirmwareUpdateClient& client, FirmwareEvents& events, std:
   for (;;) {
     if (auto done = events.finished()) return Outcome{*done, {}};
     if (seams.driver_closed) {
-      if (auto why = seams.driver_closed()) return Outcome{std::nullopt, "driver ended during update: " + *why};
+      if (auto why = seams.driver_closed()) return Outcome{std::nullopt, std::format("{} during update", *why)};
     }
 
     if (const auto progress = events.progress()) {
@@ -101,7 +128,7 @@ Outcome waitForFinish(FirmwareUpdateClient& client, FirmwareEvents& events, std:
       }
     }
 
-    if (seams.interrupted && seams.interrupted()) {
+    if (interrupted(seams)) {
       if (confirming) {
         if (confirmWaited >= seams.confirm_window) {
           if (seams.clear_interrupt) seams.clear_interrupt();
@@ -121,10 +148,11 @@ Outcome waitForFinish(FirmwareUpdateClient& client, FirmwareEvents& events, std:
           confirming = true;
           confirmWaited = 0ms;
           const auto now = events.progress();
-          const std::string part = now && !now->imageName.empty() ? now->imageName : std::string("FPGA");
-          out << std::format("warning: update is inside {} image: analyzer cannot capture until update completes. "
+          const std::string inside =
+              now && !now->imageName.empty() ? std::format("update is inside {} image: ", now->imageName) : std::string();
+          out << std::format("warning: {}analyzer cannot capture until update completes. "
                              "Press Ctrl+C again within 5 s to stop anyway",
-                             part)
+                             inside)
               << std::endl;
         } else {
           if (seams.clear_interrupt) seams.clear_interrupt();
@@ -178,9 +206,10 @@ std::string describeFirmwareProgress(const fw::Progress& progress) {
     case fw::Phase::preparing:
       return std::format("update: preparing, {}", attempt);
     case fw::Phase::sending:
-      return std::format("update: sending {} image: {}% ({} of {} bytes), {}{}", progress.imageName,
-                         percent(progress.bytesSent, progress.bytesTotal), pd::withThousands(progress.bytesSent),
-                         pd::withThousands(progress.bytesTotal), attempt,
+      return std::format("update: sending {}: {}% ({} of {} bytes), {}{}",
+                         progress.imageName.empty() ? "firmware" : std::format("{} image", progress.imageName),
+                         percent(progress.bytesSent, progress.bytesTotal), withThousands(progress.bytesSent),
+                         withThousands(progress.bytesTotal), attempt,
                          progress.resends == 0 ? std::string()
                                                : std::format(", {} resend{}", progress.resends,
                                                              progress.resends == 1 ? "" : "s"));
@@ -194,60 +223,75 @@ int runFlashFirmware(const CliOptions& opts, const host::pipe::DriverDevice& ses
                      FirmwareEvents& events, std::ostream& out, std::ostream& err, const FirmwareSeams& seams) {
   auto client = acquisition::makeFirmwareUpdateClient(session, transport);
   if (!client) return failed(err, client.error());
-  auto file = readFile(opts.firmware_file);
-  if (!file) return failed(err, file.error());
+  const std::filesystem::path path = display_text::pathOf(opts.firmware_file);
+  const auto file = firmware_file::readFirmwareFile(path);
+  if (!file) return failed(err, std::format("firmware file '{}' {}", opts.firmware_file, file.error()));
 
-  const bool inBootloader = client->info().running == fw::Running::bootloader;
-  std::string model;
-  if (inBootloader) {
-    if (!opts.firmware_model) {
-      return failed(err, "analyzer is in its bootloader and its model is unknown there: name it with --model 16 or "
-                         "--model 32");
-    }
-    model = "DL" + *opts.firmware_model;
-  } else if (opts.firmware_model && "DL" + *opts.firmware_model != client->info().model) {
-    return failed(err, std::format("--model {} differs from model of this analyzer ({}); --model is for analyzers "
-                                   "in bootloader",
-                                   *opts.firmware_model, client->info().model));
-  }
+  const fw::FirmwareUpdateInfo info = client->info();
+  const auto model = namedModel(opts.firmware_model, info);
+  if (!model) return failed(err, model.error());
 
-  const std::string fileName = std::filesystem::path(opts.firmware_file).filename().string();
-  out << std::format("uploading firmware file '{}' ({} bytes)", fileName, pd::withThousands(file->size())) << std::endl;
-  const auto uploaded = client->upload(*file, fileName);
-  if (!uploaded) return failed(err, uploaded.error());
-
+  const std::string fileName = display_text::pathText(path.filename());
+  out << std::format("uploading firmware file '{}' ({} bytes)", fileName, withThousands(file->size())) << std::endl;
   const FirmwareConfirmations confirmed{opts.confirm_unknown_file, opts.confirm_other_model};
-  const auto checked = client->check(*uploaded, model, confirmed);
+  std::expected<uint32_t, std::string> uploaded;
+  std::expected<fw::CheckReply, std::string> checked;
+  const auto uploadAndCheck = [&] {
+    uploaded = client->upload(*file, fileName);
+    if (uploaded && !interrupted(seams)) checked = client->check(*uploaded, *model, confirmed);
+  };
+  if (seams.end_waits_when_stopped) {
+    seams.end_waits_when_stopped(uploadAndCheck);
+  } else {
+    uploadAndCheck();
+  }
+  if (interrupted(seams)) {
+    return failed(err, "interrupted (Ctrl+C) before update was started; analyzer is unchanged");
+  }
+  if (!uploaded) return failed(err, uploaded.error());
   if (!checked) return failed(err, checked.error());
   if (checked->verdict != fw::Verdict::fits) {
-    const std::string hint = hintFor(checked->verdict);
-    return failed(err, checked->message + (hint.empty() ? std::string() : " " + hint));
+    return failed(err, withHint(checked->message, hintFor(checked->verdict, info)));
   }
   out << checked->message << std::endl;
 
-  if (const auto started = client->start(*uploaded, model, confirmed); !started) return failed(err, started.error());
-  out << "firmware update started" << std::endl;
+  if (const auto started = client->start(*uploaded, *model, confirmed); !started) return failed(err, started.error());
+  const std::string time = info.estimatedSeconds == 0
+                               ? std::string()
+                               : std::format("; it takes up to {}", display_text::formatExpectedTime(info.estimatedSeconds));
+  out << std::format("firmware update started{}: do not unplug analyzer", time) << std::endl;
 
   const Outcome result = waitForFinish(*client, events, out, seams);
   if (!result.finished) return failed(err, result.error);
   if (result.finished->outcome != fw::Outcome::done) return failed(err, result.finished->message);
   out << result.finished->message << std::endl;
 
-  if (!result.finished->canCapture) return kExitComplete;
+  if (!result.finished->canCapture || result.finished->replugBeforeCapture) return kExitComplete;
   if (!seams.reopen || !seams.capture_check) return kExitComplete;
+  const auto notChecked = [&] {
+    out << "update is finished; capture was not checked (interrupted, Ctrl+C)" << std::endl;
+    return kExitComplete;
+  };
   out << std::format("update finished; waiting {} s for analyzer to start",
                      std::chrono::duration_cast<std::chrono::seconds>(seams.program_start_wait).count())
       << std::endl;
-  sleepFor(seams, seams.program_start_wait);
+  if (seams.wait_unless_stopped) {
+    seams.wait_unless_stopped(seams.program_start_wait);
+  } else {
+    sleepFor(seams, seams.program_start_wait);
+  }
+  if (interrupted(seams)) return notChecked();
   out << "checking that analyzer captures" << std::endl;
-  const auto reopened = seams.reopen();
+  const auto reopened = seams.reopen(result.finished->deviceId);
+  if (interrupted(seams)) return notChecked();
   if (!reopened) {
-    return failed(err, "update finished but analyzer could not be opened again: " + reopened.error());
+    return failed(err, std::format("update finished but analyzer could not be opened again: {}", reopened.error()));
   }
   const auto checkedCapture = seams.capture_check(*reopened);
+  if (interrupted(seams)) return notChecked();
   if (!checkedCapture) {
-    return failed(err, "update finished but capture check failed: " + checkedCapture.error() +
-                           "; run update again to its end");
+    return failed(err, std::format("update finished but capture check failed: {}; run update again to its end",
+                                   checkedCapture.error()));
   }
   out << *checkedCapture << std::endl;
   return kExitComplete;

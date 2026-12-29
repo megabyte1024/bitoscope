@@ -7,9 +7,12 @@
 #include <cstdint>
 #include <optional>
 
+#include "reached_text.h"
+
 namespace bitoscope::acquisition {
 
 struct Progress {
+  uint64_t arrived_samples = 0;
   uint64_t stored_samples = 0;
   uint64_t requested_samples = 0;
   uint64_t memory_used_bytes = 0;
@@ -23,6 +26,7 @@ struct Progress {
     uint64_t timeout_s = 0;
   };
   std::optional<Armed> armed;
+  trigger_row::StepCounts counts;
 };
 
 }

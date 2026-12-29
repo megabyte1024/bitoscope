@@ -76,7 +76,6 @@ std::vector<std::string> preferredLanguageTags(const LocaleEnvironment& environm
   if (!messages) {
     messages = setValue(environment.lang);
   }
-  // WHY: Locale C or POSIX ignores LANGUAGE and prefers no language, as gettext does.
   if (!messages || *messages == "C" || *messages == "POSIX") {
     return {};
   }

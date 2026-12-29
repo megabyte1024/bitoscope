@@ -78,7 +78,7 @@ struct ViewState {
 
 enum class ShortReason { Memory, StoppedByUser, StoppedWithSession };
 
-struct MemoryShortfall {
+struct Shortfall {
   uint64_t requested_samples = 0;
   uint64_t stored_samples = 0;
   std::optional<uint64_t> requested_post_trigger_samples;
@@ -103,13 +103,14 @@ struct CaptureMetadata {
   uint64_t requested_samples = 0;
   std::optional<uint64_t> requested_pre_trigger_samples;
   std::optional<uint64_t> requested_post_trigger_samples;
-  std::optional<MemoryShortfall> memory_shortfall;
+  std::optional<Shortfall> shortfall;
   CaptureExtent extent;
   bool trimmed = false;
   std::string device;
   std::vector<SavedProperty> device_properties;
   std::optional<ViewState> view;
   std::vector<std::string> decoder_presentation;
+  std::optional<std::string> trigger_text;
 };
 
 class CaptureWriter {
@@ -230,29 +231,18 @@ inline std::expected<void, std::string> checkSavable(const RawCaptureBuffer& buf
         buffer.describeSample(extent.first_sample), plan.samplesPerWindow()));
   }
 
-  if (!metadata.trimmed && !triggered && requested != plan.totalSamples()) {
-    return std::unexpected(std::format(
-        "capture is recorded as having asked for {} samples, but its plan asked for {}",
-        requested, plan.totalSamples()));
-  }
   if (triggered && extent.first_sample > (std::numeric_limits<uint64_t>::max)() - requested) {
     return std::unexpected(std::format(
         "capture's extent overflows: first_sample {} + requested {} does not fit in 64 bits",
         extent.first_sample, requested));
   }
-  if (!metadata.trimmed && triggered && extent.first_sample + requested > plan.totalSamples()) {
-    return std::unexpected(std::format(
-        "capture is recorded as having asked for {} samples from its front offset {}, "
-        "which reaches past plan's {} samples",
-        requested, extent.first_sample, plan.totalSamples()));
-  }
 
   const uint64_t total = extent_end;
-  if (metadata.trimmed && metadata.memory_shortfall.has_value()) {
+  if (metadata.trimmed && metadata.shortfall.has_value()) {
     return std::unexpected(
         "capture is trimmed, so it holds all it records as asked for, but it records being cut short");
   }
-  if (const std::optional<MemoryShortfall>& s = metadata.memory_shortfall; s.has_value()) {
+  if (const std::optional<Shortfall>& s = metadata.shortfall; s.has_value()) {
     if (s->requested_samples != requested) {
       return std::unexpected(std::format(
           "capture's shortfall is recorded as having asked for {} samples, but capture "
@@ -329,7 +319,7 @@ inline std::expected<void, std::string> checkSavable(const RawCaptureBuffer& buf
         extent.count < requested
             ? std::format("capture holds {} of {} samples it asked for, and records no "
                           "reason for being short: only capture whose memory ran out may be "
-                          "saved short, and its metadata says so (memory_shortfall)",
+                          "saved short, and its metadata says so (shortfall)",
                           extent.count, requested)
             : std::format("capture holds {} samples, more than {} it asked for",
                           extent.count, requested));

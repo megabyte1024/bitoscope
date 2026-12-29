@@ -7,7 +7,8 @@
 #include <device_label.h>
 #include <facet_access.h>
 #include <firmware_update_model.h>
-#include <pipe_device_host.h>
+#include <numbers_as_text.h>
+#include <popup.h>
 
 #include <algorithm>
 #include <cstring>
@@ -17,6 +18,7 @@
 #include <vector>
 
 #include "gui_app.h"
+#include "path_text.h"
 #include "platform_services.h"
 #include "theme.h"
 #include "tr.h"
@@ -48,7 +50,6 @@ void GuiApp::openFirmwareWindow() {
     return;
   }
   firmwareWindow_.emplace();
-  firmwareToOpen_ = true;
 }
 
 void GuiApp::beginFirmwareHold() {
@@ -84,13 +85,67 @@ void GuiApp::closeFirmwareWindow() {
   FirmwareWindow& window = *firmwareWindow_;
   window.model.reset();
   endFirmwareHold();
-  if (window.opener.joinable()) {
-    window.opener.join();
-  }
-  if (window.ownedConnection && pipeHost_ != nullptr && !window.driverDeviceId.empty()) {
-    pipeHost_->driverHost().close(window.driverDeviceId);
-  }
+  leaveFirmwareDevice();
   firmwareWindow_.reset();
+}
+
+void GuiApp::openFirmwareDevice() {
+  FirmwareWindow& window = *firmwareWindow_;
+  window.page = FirmwareWindow::Page::Opening;
+  if (deviceWorker_) {
+    ++firmwareOpensAsked_;
+    deviceWorker_->device(window.driver, window.deviceId).openForFirmware();
+  }
+}
+
+void GuiApp::leaveFirmwareDevice() {
+  if (deviceWorker_ && !firmwareWindow_->driver.empty()) {
+    deviceWorker_->device(firmwareWindow_->driver, firmwareWindow_->deviceId).giveBack();
+  }
+}
+
+void GuiApp::firmwareDeviceOpened(std::string_view driverDeviceId,
+                                  const std::expected<host::OpenedDevice, host::OpenRefusal>& opened) {
+  --firmwareOpensAsked_;
+  if (firmwareOpensAsked_ != 0 || !firmwareWindow_ || firmwareWindow_->page != FirmwareWindow::Page::Opening ||
+      driverDeviceId != std::format("{}/{}", firmwareWindow_->driver, firmwareWindow_->deviceId)) {
+    return;
+  }
+  FirmwareWindow& window = *firmwareWindow_;
+  auto info = opened ? acquisition::firmwareUpdateInfo({std::string(driverDeviceId), opened->device})
+                     : std::expected<fw::FirmwareUpdateInfo, std::string>(std::unexpected(opened.error().message));
+  if (!info) {
+    window.error = info.error();
+    window.page = FirmwareWindow::Page::ChooseDevice;
+    leaveFirmwareDevice();
+    return;
+  }
+  const auto queue = [this, driver = window.driver, deviceId = window.deviceId]() -> gui_devices::DeviceQueue& {
+    return deviceWorker_->device(driver, deviceId);
+  };
+  using Work = gf::FirmwareUpdateModel::Work;
+  using Failed = gf::FirmwareUpdateModel::Failed;
+  gf::FirmwareUpdateModel::Device device;
+  device.ask = [queue, opening = opened->opening](Work work, Failed failed) {
+    queue().work(opening, std::move(work), std::move(failed));
+  };
+  device.writeFirmware = [queue, opening = opened->opening](Work work, Failed failed) {
+    queue().writeFirmware(opening, std::move(work), std::move(failed));
+  };
+  device.changed = [&events = eventQueue_] {
+    events.post([](const gui_events::GuiEventHandlers& handlers) {
+      if (handlers.onFirmwareChanged) {
+        handlers.onFirmwareChanged();
+      }
+    });
+  };
+  window.model = std::make_unique<gf::FirmwareUpdateModel>(std::move(device), *fileWorker_, std::string(driverDeviceId),
+                                                           std::move(*info), firmwareEvents_);
+  window.seenStage = gf::Stage::Idle;
+  window.page = FirmwareWindow::Page::Update;
+  if (window.path[0] != '\0') {
+    window.model->chooseFile(window.path.data());
+  }
 }
 
 bool GuiApp::updateFirmwareWindow() {
@@ -100,44 +155,7 @@ bool GuiApp::updateFirmwareWindow() {
   FirmwareWindow& window = *firmwareWindow_;
   bool changed = false;
 
-  if (window.page == FirmwareWindow::Page::Opening && window.opening) {
-    std::optional<std::expected<host::pipe::DriverDevice, std::string>> result;
-    {
-      std::lock_guard lock(window.opening->mutex);
-      result = window.opening->result;
-    }
-    if (result) {
-      if (window.opener.joinable()) {
-        window.opener.join();
-      }
-      window.opening.reset();
-      changed = true;
-      auto client = result->has_value() && pipeHost_ != nullptr
-                      ? acquisition::makeFirmwareUpdateClient(**result, pipeHost_->driverHost())
-                      : std::expected<host::pipe::FirmwareUpdateClient, std::string>(
-                          std::unexpected(result->has_value() ? std::string("GUI has no driver host") : result->error()));
-      if (!client) {
-        window.error = client.error();
-        window.page = FirmwareWindow::Page::ChooseDevice;
-        if (window.ownedConnection && pipeHost_ != nullptr) {
-          pipeHost_->driverHost().close(window.driverDeviceId);
-        }
-        window.ownedConnection = false;
-      } else {
-        window.driverDeviceId = (*result)->driver_device_id;
-        window.model = std::make_unique<gf::FirmwareUpdateModel>(pipeHost_->driverHost(), window.driverDeviceId,
-                                                                 client->info(), firmwareEvents_);
-        window.seenStage = gf::Stage::Idle;
-        window.page = FirmwareWindow::Page::Update;
-        if (window.path[0] != '\0') {
-          window.model->chooseFile(window.path.data());
-        }
-      }
-    }
-  }
-
   if (window.model) {
-    window.model->pollStatus();
     const gf::ModelView view = window.model->view();
     if (view.stage != window.seenStage) {
       if (view.stage == gf::Stage::Refused && !view.message.empty()) {
@@ -151,7 +169,7 @@ bool GuiApp::updateFirmwareWindow() {
       }
       if (view.stage == gf::Stage::Running) {
         beginFirmwareHold();
-      } else if (window.flaggedUpdating) {
+      } else if (window.flaggedUpdating && !closeFlow_.leaving()) {
         endFirmwareHold();
       }
       window.seenStage = view.stage;
@@ -165,10 +183,7 @@ bool GuiApp::updateFirmwareWindow() {
       window.runPage = false;
       window.browse = false;
       window.model.reset();
-      if (window.ownedConnection && pipeHost_ != nullptr) {
-        pipeHost_->driverHost().close(window.driverDeviceId);
-      }
-      window.ownedConnection = false;
+      leaveFirmwareDevice();
       window.page = FirmwareWindow::Page::ChooseDevice;
       return true;
     }
@@ -183,9 +198,9 @@ bool GuiApp::updateFirmwareWindow() {
       if (!chosen) {
         window.error = trf("File dialog could not be shown: {}", chosen.error());
       } else if (*chosen) {
-        copyText(window.path, (*chosen)->string());
+        copyText(window.path, display_text::pathText(**chosen));
         window.error.clear();
-        window.model->chooseFile((*chosen)->string());
+        window.model->chooseFile(display_text::pathText(**chosen));
       }
       changed = true;
     }
@@ -193,14 +208,13 @@ bool GuiApp::updateFirmwareWindow() {
   return changed;
 }
 
-void GuiApp::drawFirmwareWindow() {
-  const std::string title = withId(tr("Update firmware"), kFirmwareId);
-  if (firmwareToOpen_) {
-    ImGui::OpenPopup(title.c_str());
-    firmwareToOpen_ = false;
-  }
+bool GuiApp::drawFirmwareWindow() {
   if (!firmwareWindow_) {
-    return;
+    return false;
+  }
+  const std::string title = withId(tr("Update firmware"), kFirmwareId);
+  if (!ImGui::IsPopupOpen(title.c_str())) {
+    ImGui::OpenPopup(title.c_str());
   }
   const float em = ImGui::GetFontSize();
   ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
@@ -208,10 +222,10 @@ void GuiApp::drawFirmwareWindow() {
   const ImGuiWindowFlags flags =
     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
   if (!ImGui::BeginPopupModal(title.c_str(), nullptr, flags)) {
-    closeFirmwareWindow();
-    return;
+    return true;
   }
   FirmwareWindow& window = *firmwareWindow_;
+  const ImGuiStyle& style = ImGui::GetStyle();
   const bool dark = darkInUse();
   const auto errorText = [&](const std::string& text) {
     ImGui::PushStyleColor(ImGuiCol_Text, errorTextColor(dark));
@@ -224,7 +238,7 @@ void GuiApp::drawFirmwareWindow() {
     view = window.model->view();
   }
   const bool running = view.stage == gf::Stage::Running || view.stage == gf::Stage::Finished;
-  const bool checking = view.stage == gf::Stage::Working;
+  const bool checking = view.stage == gf::Stage::Reading || view.stage == gf::Stage::Working;
   const bool onFirstStep = window.page != FirmwareWindow::Page::Update || !window.model;
   const bool onRunStep = !onFirstStep && (window.runPage || running);
   const int step = onFirstStep ? 1 : onRunStep ? 3 : 2;
@@ -253,29 +267,7 @@ void GuiApp::drawFirmwareWindow() {
     window.deviceName = picked.label;
     window.error.clear();
     window.lastResult.reset();
-    window.ownedConnection = !router_.isOpen(picked.driver, picked.deviceId);
-    window.driverDeviceId = picked.driver + "/" + picked.deviceId;
-    window.page = FirmwareWindow::Page::Opening;
-    window.opening = std::make_shared<FirmwareOpening>();
-    host::PipeDriverHost* driverHost = pipeHost_ != nullptr ? &pipeHost_->driverHost() : nullptr;
-    window.opener = std::jthread([opening = window.opening, driverHost, driver = picked.driver, id = picked.deviceId] {
-      std::expected<host::pipe::DriverDevice, std::string> result =
-        std::unexpected(std::string("GUI has no driver host"));
-      if (driverHost != nullptr) {
-        auto opened = driverHost->open(driver, id);
-        const auto connection = opened ? driverHost->connection(*opened) : nullptr;
-        const auto handshake = connection ? connection->device() : std::nullopt;
-        if (!opened) {
-          result = std::unexpected(opened.error().message);
-        } else if (!handshake) {
-          result = std::unexpected(std::string("driver made no handshake"));
-        } else {
-          result = host::pipe::DriverDevice{*opened, *handshake};
-        }
-      }
-      std::lock_guard lock(opening->mutex);
-      opening->result = std::move(result);
-    });
+    openFirmwareDevice();
   };
 
   if (step == 1) {
@@ -330,8 +322,8 @@ void GuiApp::drawFirmwareWindow() {
         ImGui::Spacing();
         if (candidates.empty()) {
           ImGui::PushTextWrapPos(0.0f);
-          ImGui::TextDisabled("%s", tr("No analyzer that bitoscope can update is connected. Connect FNIRSI DLA "
-                                       "analyzer: it appears here after some seconds."));
+          ImGui::TextDisabled("%s", tr("No analyzer that bitoscope can update is connected. Connect one: it appears "
+                                       "here after some seconds."));
           ImGui::PopTextWrapPos();
         }
         for (std::size_t i = 0; i < candidates.size(); ++i) {
@@ -359,23 +351,27 @@ void GuiApp::drawFirmwareWindow() {
     } else if (step == 2) {
       gf::FirmwareUpdateModel& model = *window.model;
       ImGui::TextUnformatted(trf("Analyzer: {}", window.deviceName).c_str());
+      const fw::FirmwareUpdateInfo& info = model.info();
+      const bool asksForModel = view.inBootloader && !info.modelChoices.empty();
       if (view.inBootloader) {
-        ImGui::TextWrapped("%s", tr("Analyzer is in update mode: it waits for new firmware and cannot capture. In "
-                                    "this mode it cannot report its model, so choose it below."));
+        ImGui::TextWrapped("%s", tr("Analyzer is in update mode: it waits for new firmware and cannot capture."));
+        if (asksForModel) {
+          ImGui::TextWrapped("%s", tr("In this mode it cannot report its model, so choose it below."));
+        }
         ImGui::TextWrapped("%s", tr("Not updating now? Press Leave update mode: analyzer restarts with firmware it "
                                     "already has."));
       }
       ImGui::Spacing();
       ImGui::BeginDisabled(checking);
-      if (view.inBootloader) {
-        ImGui::TextUnformatted(tr("Channels on your analyzer:"));
-        ImGui::SameLine();
-        if (ImGui::RadioButton(tr("16 channels"), view.chosenModel == "16")) {
-          model.setChosenModel("16");
-        }
-        ImGui::SameLine();
-        if (ImGui::RadioButton(tr("32 channels"), view.chosenModel == "32")) {
-          model.setChosenModel("32");
+      if (asksForModel) {
+        ImGui::TextUnformatted(tr("Model of your analyzer:"));
+        for (const std::string& choice : info.modelChoices) {
+          const float width = ImGui::GetFrameHeight() + style.ItemInnerSpacing.x + ImGui::CalcTextSize(choice.c_str()).x;
+          ImGui::SameLine();
+          if (ImGui::GetContentRegionAvail().x < width) ImGui::NewLine();
+          if (ImGui::RadioButton(withId(choice.c_str(), std::format("model_{}", choice).c_str()).c_str(), view.chosenModel == choice)) {
+            model.setChosenModel(choice);
+          }
         }
       }
       ImGui::TextUnformatted(tr("Firmware file:"));
@@ -395,12 +391,14 @@ void GuiApp::drawFirmwareWindow() {
         errorText(window.error);
       }
       if (view.stage == gf::Stage::Idle && window.error.empty()) {
-        ImGui::TextWrapped("%s", tr("Choose firmware file (.bin), then press Check file: FNIRSI firmware file, file "
-                                    "with own MCU image and FNIRSI FPGA image, or MCU or FPGA image alone."));
-      } else if (view.stage == gf::Stage::Working || view.stage == gf::Stage::Ready) {
+        ImGui::TextWrapped("%s", tr("Choose firmware file, then press Check file."));
+      } else if (checking || view.stage == gf::Stage::Ready) {
         ImGui::TextWrapped("%s", view.message.c_str());
       } else if (view.stage == gf::Stage::Refused) {
         errorText(view.message);
+      }
+      if ((view.stage == gf::Stage::Idle || view.stage == gf::Stage::Refused) && !info.fileDescription.empty()) {
+        ImGui::TextWrapped("%s", trf("This analyzer takes: {}", info.fileDescription).c_str());
       }
     } else {
       ImGui::TextUnformatted(trf("Analyzer: {}", window.deviceName).c_str());
@@ -416,7 +414,13 @@ void GuiApp::drawFirmwareWindow() {
       }
       if (view.stage != gf::Stage::Finished && !window.leavingUpdateMode) {
         ImGui::Spacing();
-        ImGui::TextWrapped("%s", tr("Update takes about 5 minutes. Do not unplug analyzer until it ends."));
+        const std::uint32_t seconds = window.model->info().estimatedSeconds;
+        if (seconds != 0) {
+          const std::string time = display_text::formatExpectedTime(seconds);
+          ImGui::TextWrapped("%s", trf("Update takes up to {}. Do not unplug analyzer until it ends.", time).c_str());
+        } else {
+          ImGui::TextWrapped("%s", tr("Do not unplug analyzer until update ends."));
+        }
       }
       if (running) {
         ImGui::Separator();
@@ -486,7 +490,6 @@ void GuiApp::drawFirmwareWindow() {
   if (confirming) {
     labels.push_back(stopAnyway);
   }
-  const ImGuiStyle& style = ImGui::GetStyle();
   float width = style.ItemSpacing.x * static_cast<float>(labels.size() - 1);
   for (const char* label : labels) {
     width += ImGui::CalcTextSize(label).x + style.FramePadding.x * 2;
@@ -503,10 +506,7 @@ void GuiApp::drawFirmwareWindow() {
     if (step == 2) {
       window.model.reset();
       endFirmwareHold();
-      if (window.ownedConnection && pipeHost_ != nullptr) {
-        pipeHost_->driverHost().close(window.driverDeviceId);
-      }
-      window.ownedConnection = false;
+      leaveFirmwareDevice();
       window.error.clear();
       window.page = FirmwareWindow::Page::ChooseDevice;
     } else {
@@ -552,10 +552,11 @@ void GuiApp::drawFirmwareWindow() {
     ImGui::SameLine();
   }
 
-  const bool busy = checking || view.stage == gf::Stage::Running;
+  const bool busy = view.stage == gf::Stage::Working || view.stage == gf::Stage::Running;
   const bool stopping = step == 3 && view.stage == gf::Stage::Running;
   ImGui::BeginDisabled((busy && !stopping) || (stopping && view.cancelRequested));
-  const bool escape = !busy && ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::IsAnyItemActive();
+  const bool escape =
+    !busy && gui_popup::onTop() && ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::IsAnyItemActive();
   if (ImGui::Button(cancel) || escape) {
     if (stopping) {
       window.model->cancel(false);
@@ -566,9 +567,14 @@ void GuiApp::drawFirmwareWindow() {
   ImGui::EndDisabled();
 
   if (close) {
+    closeFirmwareWindow();
+  }
+  drawQuestions();
+  if (!firmwareWindow_) {
     ImGui::CloseCurrentPopup();
   }
   ImGui::EndPopup();
+  return true;
 }
 
 }

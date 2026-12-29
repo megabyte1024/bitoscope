@@ -21,7 +21,6 @@ struct DecodeProgress {
   std::shared_ptr<const DecodedAnnotations> snapshot;
 };
 
-// WHY: Waiting 20 times a copy's cost keeps copies under 5% of decoder time at any prefix size.
 inline constexpr int kProgressCostFactor = 20;
 
 using ProgressClock = std::function<std::chrono::nanoseconds()>;

@@ -11,6 +11,7 @@
 #include <optional>
 #include <ostream>
 #include <string>
+#include <string_view>
 
 #include "cli_args.h"
 #include "driver_device.h"
@@ -36,13 +37,15 @@ struct FirmwareSeams {
   std::function<bool()> interrupted;
   std::function<void()> clear_interrupt;
   std::function<void(std::chrono::milliseconds)> sleep;
+  std::function<void(std::chrono::milliseconds most)> wait_unless_stopped;
+  std::function<void(const std::function<void()>& work)> end_waits_when_stopped;
   std::chrono::milliseconds poll{50};
   std::chrono::milliseconds confirm_window{5000};
   std::chrono::milliseconds status_every{2000};
   std::chrono::milliseconds report_every{10000};
   std::chrono::milliseconds program_start_wait{5000};
   std::function<std::optional<std::string>()> driver_closed;
-  std::function<std::expected<host::pipe::DriverDevice, std::string>()> reopen;
+  std::function<std::expected<host::pipe::DriverDevice, std::string>(std::string_view device_id)> reopen;
   std::function<std::expected<std::string, std::string>(const host::pipe::DriverDevice&)> capture_check;
 };
 

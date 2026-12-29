@@ -27,8 +27,9 @@ FlagRect widthLabelRect(double midpointX, double rulerLeft, double rulerRight, d
                        double rulerHeight, double textWidth, double textHeight, double em) {
   const double padX = em * 0.3;
   const double padY = em * 0.1;
-  const double centreX =
-    (std::clamp)(midpointX, rulerLeft + textWidth * 0.5 + padX, rulerRight - textWidth * 0.5 - padX);
+  const double low = rulerLeft + textWidth * 0.5 + padX;
+  const double high = (std::max)(low, rulerRight - textWidth * 0.5 - padX);
+  const double centreX = (std::clamp)(midpointX, low, high);
   const double atX = centreX - textWidth * 0.5;
   const double atY = rulerTop + rulerHeight + em * 0.15 + padY;
   return FlagRect{atX - padX, atY - padY, atX + textWidth + padX, atY + textHeight + padY};
@@ -37,7 +38,6 @@ FlagRect widthLabelRect(double midpointX, double rulerLeft, double rulerRight, d
 FlagTextPos flagTextPosition(const FlagRect& rect, double textWidth, double textHeight) {
   const double x = rect.minX + ((rect.maxX - rect.minX) - textWidth) * 0.5;
   const double y = rect.minY + ((rect.maxY - rect.minY) - textHeight) * 0.5;
-  // WHY: Round to whole units: ImGui truncates text x (IM_TRUNC), which would put the glyph left of centre.
   return FlagTextPos{std::floor(x + 0.5), std::floor(y + 0.5)};
 }
 

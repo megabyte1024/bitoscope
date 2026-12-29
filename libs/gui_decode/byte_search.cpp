@@ -16,11 +16,11 @@ namespace bitoscope::gui_decode {
 
 namespace {
 
-namespace wv = bitoscope::waveform_view;
+namespace ag = bitoscope::annotation_groups;
 
 constexpr std::uint16_t kNotAByte = 256;
 constexpr std::size_t kBytesBetweenStopChecks = 1 << 16;
-constexpr std::size_t kBlocksBetweenStopChecks = kBytesBetweenStopChecks / wv::kBlockEntries;
+constexpr std::size_t kBlocksBetweenStopChecks = kBytesBetweenStopChecks / ag::kBlockEntries;
 constexpr int kByteBits = 8;
 constexpr std::size_t kSymbolTableSize = 512;
 
@@ -60,7 +60,7 @@ class PatternMatcher {
 
   std::size_t size() const { return symbols_.size(); }
 
-  void unpack(const wv::BlockField& values, std::size_t count, std::uint16_t* out) const {
+  void unpack(const ag::BlockField& values, std::size_t count, std::uint16_t* out) const {
     const unsigned width = values.width;
     if (width == 0) {
       std::fill_n(out, count, symbolOf(values.min, caseSensitive_));
@@ -79,7 +79,7 @@ class PatternMatcher {
         default: unpackWidth<8>(values.bits, count, table, out); return;
       }
     }
-    for (std::size_t t = 0; t < count; ++t) out[t] = symbolOf(wv::fieldEntry(values, t), caseSensitive_);
+    for (std::size_t t = 0; t < count; ++t) out[t] = symbolOf(ag::fieldEntry(values, t), caseSensitive_);
   }
 
   template <class Matched>
@@ -129,17 +129,17 @@ class PatternMatcher {
   std::size_t fed_ = 0;
 };
 
-bool scanOneClass(wv::AnnotationReader& reader, std::uint32_t row, std::size_t g, PatternMatcher& matcher,
+bool scanOneClass(ag::AnnotationReader& reader, std::uint32_t row, std::size_t g, PatternMatcher& matcher,
                   std::vector<ByteMatch>& out, const std::stop_token& stop) {
   matcher.restart();
   const std::size_t n = reader.groups().groupSize(g);
   const std::size_t length = matcher.size();
-  std::array<std::uint16_t, wv::kBlockEntries> symbols{};
-  wv::BlockCursor first;
-  wv::BlockCursor last;
-  for (std::size_t k = 0, from = 0; from < n; ++k, from += wv::kBlockEntries) {
+  std::array<std::uint16_t, ag::kBlockEntries> symbols{};
+  ag::BlockCursor first;
+  ag::BlockCursor last;
+  for (std::size_t k = 0, from = 0; from < n; ++k, from += ag::kBlockEntries) {
     if (k % kBlocksBetweenStopChecks == 0 && stop.stop_requested()) return false;
-    const std::size_t count = (std::min)(wv::kBlockEntries, n - from);
+    const std::size_t count = (std::min)(ag::kBlockEntries, n - from);
     matcher.unpack(reader.blockValues(g, k), count, symbols.data());
     matcher.feed(symbols.data(), count, [&](std::size_t j) {
       const std::size_t i = from + j;
@@ -155,10 +155,10 @@ struct ClassStream {
   std::size_t size = 0;
   std::uint64_t head = 0;
   bool split = false;
-  wv::BlockCursor cursor;
+  ag::BlockCursor cursor;
 };
 
-bool scanRow(wv::AnnotationReader& reader, const ByteRow& row, PatternMatcher& matcher, std::vector<ByteMatch>& out,
+bool scanRow(ag::AnnotationReader& reader, const ByteRow& row, PatternMatcher& matcher, std::vector<ByteMatch>& out,
              const std::stop_token& stop) {
   matcher.restart();
   std::vector<ClassStream> streams;
@@ -215,7 +215,7 @@ bool holdsBytes(const decode::AnnotationClass& cls, const decode::OptionMap& opt
 std::vector<ByteRow> byteRows(const ShownResult& shown) {
   std::vector<ByteRow> rows;
   if (!shown.annotations) return rows;
-  const wv::AnnotationGroups& groups = shown.annotations->groups();
+  const ag::AnnotationGroups& groups = shown.annotations->groups();
   for (const std::uint32_t row : groups.rowIds()) {
     ByteRow found{row, {}, {}};
     bool framed = false;
@@ -229,21 +229,20 @@ std::vector<ByteRow> byteRows(const ShownResult& shown) {
       if (cls->role == decode::AnnotationRole::Stop) found.splits.push_back(g);
     }
     if (found.groups.empty()) continue;
-    // WHY: Start and Stop around every byte (UART) frame it; a lone Stop (COBS delimiter) ends a packet.
     if (framed) found.splits.clear();
     rows.push_back(std::move(found));
   }
   return rows;
 }
 
-std::expected<std::vector<ByteMatch>, ByteSearchFailure> findByteMatches(const wv::AnnotationGroups& groups,
+std::expected<std::vector<ByteMatch>, ByteSearchFailure> findByteMatches(const ag::AnnotationGroups& groups,
                                                                          std::span<const ByteRow> rows,
                                                                          std::span<const std::uint8_t> pattern,
                                                                          bool caseSensitive, std::stop_token stop) {
   std::vector<ByteMatch> found;
   if (pattern.empty()) return found;
   try {
-    wv::AnnotationReader reader(groups);
+    ag::AnnotationReader reader(groups);
     PatternMatcher matcher(pattern, caseSensitive);
     for (const ByteRow& row : rows) {
       const bool scanned = row.groups.size() == 1 && row.splits.empty()

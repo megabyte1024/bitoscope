@@ -4,8 +4,6 @@
 
 #pragma once
 
-// WHY: Token allows only ASCII letters, digits, '_' and '-': a backslash or a dot could escape the pipe namespace.
-
 #include <expected>
 #include <string>
 #include <string_view>

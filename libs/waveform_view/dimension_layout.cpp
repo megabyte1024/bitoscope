@@ -78,7 +78,6 @@ DimensionLayout layoutDimension(double x0, double x1, double labelWidth, double 
 }
 
 ArrowTriangle arrowTriangle(double tipX, double y, int direction, int lengthPx, int widthPx) {
-  // WHY: Do not snap tipX: it is already the GPU pass's per-column anchor, overlayColumnX().
   const double apexX = tipX;
   const double apexY = dimensionRowY(y) + 0.5;
   const double dir = direction < 0 ? -1.0 : 1.0;

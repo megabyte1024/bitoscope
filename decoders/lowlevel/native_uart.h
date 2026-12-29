@@ -31,6 +31,7 @@ class NativeUart final : public plugin::ProtocolDecoder {
 
   plugin::DecoderDeclaration declaration() const override;
   std::expected<void, std::string> check(const plugin::DecodeJob& job) const override;
+  uint64_t lateSamples(const plugin::DecodeJob& job) const override;
   std::expected<void, std::string> decode(const plugin::DecodeJob& job, plugin::DecodeInput& input,
                                           plugin::Annotations& out) override;
 };

@@ -35,6 +35,7 @@ enum class RingSummaryEnd {
   Failed,
   Invalid,
   Stopped,
+  ReaderFailed,
 };
 
 struct RingSummaryTotals {
@@ -68,7 +69,8 @@ class RingSummary {
   RingSummary(bitoscope::bulk_ring::BulkRing& ring, std::string driver_device_id, LineFn emit,
               RingSummaryConfig config);
 
-  void run();
+  void run() noexcept;
+  RingSummaryEnd readUntilEnd();
   void count(const bitoscope::bulk_ring::ChunkHeader& header);
   std::string countLineLocked();
   std::chrono::steady_clock::time_point now() const;
@@ -92,7 +94,7 @@ class RingSummary {
   std::atomic<bool> stop_{false};
   std::atomic<RingSummaryEnd> end_{RingSummaryEnd::Running};
   std::condition_variable ended_cv_;
-  std::thread thread_;  // WHY: Declared last: thread starts only once every member it uses exists.
+  std::thread thread_;
 };
 
 }

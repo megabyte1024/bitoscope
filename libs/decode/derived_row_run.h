@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -45,5 +46,29 @@ std::expected<void, std::string> insertDerivedRowsByRow(std::vector<Annotation>&
                                                         const OptionMap& options, const ChannelMap& channels,
                                                         const SignalView& view,
                                                         std::span<const RowSource> leave_out = {});
+
+struct HostRows {
+  std::span<const RowSource> derived;
+  std::span<const AnnotationRow> names;
+  const OptionMap& options;
+  const ChannelMap& channels;
+  const SignalView& view;
+  std::span<const RowSource> leave_out{};
+};
+
+class AnnotationCursor {
+ public:
+  virtual ~AnnotationCursor() = default;
+  virtual uint32_t row() const = 0;
+  virtual const Annotation* current() = 0;
+  virtual void advance() = 0;
+};
+
+std::expected<void, std::string> checkDerivedWords(std::span<AnnotationCursor* const> cursors, const HostRows& rows);
+
+using PutAnnotation = std::function<bool(const Annotation& annotation, const AnnotationCursor* from)>;
+
+std::expected<void, std::string> eachByBeginAndRow(std::span<AnnotationCursor* const> cursors, const HostRows& rows,
+                                                   const PutAnnotation& put);
 
 }

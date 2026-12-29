@@ -32,6 +32,10 @@ ValidatedChain validateAll(std::span<DecoderConfig> configs, const bitoscope::de
 ValidatedChain validateForRun(std::span<DecoderConfig> configs, const bitoscope::decode::DecoderRegistry& registry,
                               std::span<const CapturedChannel> captured, const bitoscope::decode::CaptureFacts& facts);
 
+std::vector<std::size_t> decoderAnswered(std::span<DecoderConfig> configs, std::size_t index,
+                                         const std::optional<std::string>& refusal,
+                                         const bitoscope::decode::DecoderRegistry& registry);
+
 struct BindingCandidate {
   std::size_t config = 0;
   std::string id;

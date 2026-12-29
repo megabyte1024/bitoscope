@@ -16,7 +16,6 @@ void WakeGate::open() {
 }
 
 void WakeGate::close() {
-  // WHY: Taking the lock waits for a wake() that is calling the wake function now.
   std::lock_guard lock(mutex_);
   open_ = false;
 }

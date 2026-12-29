@@ -4,22 +4,16 @@
 
 #include "save_command.h"
 
-#include <string_view>
 #include <system_error>
 #include <utility>
+
+#include <recent_files.h>
+
+#include "path_text.h"
 
 namespace bitoscope::gui_session_file {
 
 namespace {
-
-std::filesystem::path pathOfUtf8(std::string_view text) {
-  return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));
-}
-
-std::string utf8Of(const std::filesystem::path& path) {
-  const std::u8string text = path.u8string();
-  return std::string(reinterpret_cast<const char*>(text.data()), text.size());
-}
 
 std::filesystem::path normalised(const std::filesystem::path& path) {
   std::error_code ec;
@@ -36,25 +30,27 @@ bool saveAsksWhere(SaveCommand command, const std::optional<KnownFile>& file) {
 SaveDialogStart saveDialogStart(const std::optional<KnownFile>& file, const std::filesystem::path& lastFolder,
                                 std::string suggestedName) {
   if (file) {
-    const std::filesystem::path path = pathOfUtf8(file->path);
-    return {path.parent_path(), utf8Of(path.filename())};
+    const std::filesystem::path path = display_text::pathOf(file->path);
+    return {path.parent_path(), display_text::pathText(path.filename())};
   }
   return {lastFolder, std::move(suggestedName)};
 }
 
-KnownFileOnDisk knownFileOnDisk(const std::optional<KnownFile>& file) {
-  if (!file) {
-    return KnownFileOnDisk::Missing;
+void tellOfSavedFile(std::span<const gui_capture::CaptureOutcome* const> others, const gui_capture::CaptureOutcome& saved,
+                     const KnownFile& file, Wrote wrote) {
+  for (const gui_capture::CaptureOutcome* const other : others) {
+    gui_capture::CaptureSaving& saving = *other->saving;
+    if (other->saving == saved.saving || !saving.file()) continue;
+    const KnownFile& known = *saving.file();
+    if (!gui_prefs::sameFilePath(known.path, file.path)) continue;
+    const bool sameCapture = known.deviceIndex == file.deviceIndex && other->captureId == saved.captureId &&
+                             other->extent.count == saved.extent.count;
+    if (sameCapture) {
+      saving.fileHoldsNow(file.edits);
+    } else if (wrote == Wrote::WholeFile) {
+      saving.fileGone();
+    }
   }
-  std::error_code ec;
-  const bool present = std::filesystem::is_regular_file(pathOfUtf8(file->path), ec);
-  return present && !ec ? KnownFileOnDisk::Present : KnownFileOnDisk::Missing;
-}
-
-SaveWrite saveWriteFor(const std::optional<KnownFile>& file, const std::filesystem::path& chosen,
-                       KnownFileOnDisk onDisk) {
-  const bool ownFile = file && sameFile(pathOfUtf8(file->path), chosen);
-  return ownFile && onDisk == KnownFileOnDisk::Present ? SaveWrite::ViewOnly : SaveWrite::Full;
 }
 
 bool sameFile(const std::filesystem::path& a, const std::filesystem::path& b) {

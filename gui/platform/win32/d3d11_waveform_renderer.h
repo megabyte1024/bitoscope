@@ -30,6 +30,8 @@ class D3d11WaveformRenderer final : public WaveformRenderer {
   void release(std::uint64_t view) override;
   std::vector<std::string> takeProblems() override;
 
+  void setDevice(ID3D11Device* device, ID3D11DeviceContext* context);
+
  private:
   struct View {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;

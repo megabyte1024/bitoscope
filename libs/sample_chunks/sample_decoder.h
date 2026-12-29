@@ -21,7 +21,6 @@ std::expected<std::span<uint8_t>, std::string> materialize(const ChannelView& vi
 
 class ChannelView {
  public:
-  // WHY: create() rejects a chunk whose payload size is inconsistent, so valueAt() never needs a bounds check.
   static std::expected<ChannelView, std::string> create(
       std::span<const ChunkView> chunks, uint32_t channel_index);
 

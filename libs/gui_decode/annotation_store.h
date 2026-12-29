@@ -23,7 +23,6 @@ namespace bitoscope::gui_decode {
 
 enum class DecoderLaneState { Decoding, Ready, Failed };
 
-// WHY: ShownResult keeps the contexts of the run that decoded it, not the config's current (maybe newer) ones.
 struct ShownResult {
   std::shared_ptr<const DecodedAnnotations> annotations;
   DecoderConfig::AnnotationFormatContext format;
@@ -43,8 +42,6 @@ class AnnotationStore {
            DecoderConfig::AnnotationFormatContext format = {}, DerivationContext derivation = {});
   void set(std::size_t index, std::vector<bitoscope::decode::Annotation> annotations);
 
-  void startDecoding(std::size_t index);
-
   void fail(std::size_t index, std::string error);
 
   void clear(std::size_t index);
@@ -62,6 +59,7 @@ class AnnotationStore {
   void removeDecoder(std::size_t index);
   std::uint64_t run() const { return run_; }
   std::optional<std::size_t> runPositionOf(std::size_t index) const;
+  std::optional<std::size_t> decoderAt(std::size_t runPosition) const;
   bool resultArrived(std::uint64_t runId, std::size_t runPosition,
                      const std::expected<std::shared_ptr<const DecodedAnnotations>, std::string>& result);
   bool progressArrived(std::uint64_t runId, std::size_t runPosition, const DecodeProgress& progress);
@@ -76,6 +74,7 @@ class AnnotationStore {
   std::uint64_t heldBytes() const;
 
   DecoderLaneState state(std::size_t index) const;
+  bool anyDecoding() const;
   const std::string& error(std::size_t index) const;
 
  private:
@@ -98,11 +97,5 @@ class AnnotationStore {
   std::uint64_t run_ = 0;
   std::vector<std::size_t> runIndex_;
 };
-
-bool laneHeaderShowsDecoding(const AnnotationStore& store, std::size_t index);
-
-DecoderConfig::AnnotationFormatContext laneFormatContext(const AnnotationStore& store, std::size_t index,
-                                                         const DecoderConfig& config,
-                                                         const bitoscope::decode::DecoderRegistry& registry);
 
 }

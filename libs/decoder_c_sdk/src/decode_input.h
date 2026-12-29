@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -14,27 +15,41 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "annotation_blocks.h"
 #include "decode_ring_reader.h"
 #include "bitoscope_decoder.h"
 #include "bitoscope_decoder_testing.h"
+#include "ipc_frame.h"
 
 namespace bitoscope::plugin_c_sdk {
 
 inline constexpr uint32_t kHeartbeatEvery = 1024;
 inline constexpr size_t kAnnotationBatch = 1024;
+inline constexpr size_t kByteBatch = 512 * 1024;
+inline constexpr size_t kLongestByteValue = 1'000'000;
+
+constexpr size_t messageBytesOf(size_t value_bytes) { return 8 + (value_bytes + 7) / 8 * 8; }
+
+inline constexpr size_t kMessageFrameBytes = 4096;
+static_assert(kAnnotationBatch * messageBytesOf(0) + (std::max)(kByteBatch, messageBytesOf(kLongestByteValue)) +
+                      kMessageFrameBytes <=
+                  ipc::kDefaultMaxFrameBytes,
+              "one message holds each batch of byte values");
 inline constexpr size_t kEmitRoom = 256;
 inline constexpr uint64_t kWatermarkStride = uint64_t{1} << 16;
 inline constexpr uint64_t kDefaultProgressStep = 4096;
 inline constexpr size_t kItemBatch = 1024;
 inline constexpr uint64_t kInputWaitSliceMs = 50;
+inline constexpr uint64_t kMixedWaitSliceMs = 2;
 inline constexpr size_t kMemoryItemBatch = 1024;
 
 struct ItemBatchIn {
   std::vector<bitoscope_stream_item> items;
   bool last = false;
+  uint64_t told = 0;
 };
 
 class ItemSource {
@@ -42,6 +57,14 @@ class ItemSource {
   virtual ~ItemSource() = default;
   virtual std::expected<void, std::string> request(uint32_t input) = 0;
   virtual std::expected<std::optional<ItemBatchIn>, std::string> await(uint32_t input, uint64_t wait_ms) = 0;
+  virtual void awaitAny(std::span<const uint32_t> inputs, uint64_t wait_ms) = 0;
+  virtual void giveOneByOne() {}
+  virtual void heartbeat() {}
+};
+
+struct Marks {
+  uint64_t settled = 0;
+  uint64_t told = 0;
 };
 
 struct ItemInputSpec {
@@ -49,7 +72,7 @@ struct ItemInputSpec {
   bool bound = false;
 };
 
-std::unique_ptr<ItemSource> memoryItems(std::vector<std::vector<bitoscope_stream_item>> items);
+std::unique_ptr<ItemSource> memoryItems(std::vector<std::vector<bitoscope_stream_item>> items, uint64_t total_samples);
 
 }
 
@@ -61,7 +84,8 @@ struct bitoscope_decode_input {
   static std::unique_ptr<bitoscope_decode_input> fromRing(bitoscope::plugin_ring::DecodeRingReader reader);
   static std::unique_ptr<bitoscope_decode_input> fromItems(uint64_t total_samples,
                                                            std::vector<bitoscope::plugin_c_sdk::ItemInputSpec> inputs,
-                                                           std::unique_ptr<bitoscope::plugin_c_sdk::ItemSource> source);
+                                                           std::unique_ptr<bitoscope::plugin_c_sdk::ItemSource> source,
+                                                           bool total_is_bound = false);
   std::expected<void, std::string> addItems(std::vector<bitoscope::plugin_c_sdk::ItemInputSpec> inputs,
                                             std::unique_ptr<bitoscope::plugin_c_sdk::ItemSource> source);
 
@@ -92,13 +116,11 @@ struct bitoscope_decode_input {
   void fail(std::string reason);
   void failIntegrity(std::string reason);
   bool integrityFailed() const { return integrity_; }
+  void failOutOfMemory(std::string_view holding) noexcept;
+  bool outOfMemory() const { return out_of_memory_; }
   void failThrown() noexcept;
-  // WHY: cancel() is the only member that may be called from any thread.
   void cancel() { cancelled_.store(true, std::memory_order_relaxed); }
-  // WHY: heartbeat() may run only while no other thread uses the input.
-  void heartbeat() {
-    if (reader_) reader_->heartbeat();
-  }
+  void heartbeat();
 
   void tick() {
     if (--countdown_ == 0) beat();
@@ -127,6 +149,13 @@ struct bitoscope_decode_input {
   int nextItem(uint32_t input, bitoscope_stream_item* item);
   uint64_t itemsRead() const;
 
+  void tellThrough(bitoscope_annotations* teller);
+  bool telling() const { return teller_ != nullptr; }
+  void reached(uint64_t sample) {
+    if (teller_ != nullptr) noteReached(sample);
+  }
+  bool wouldWait(uint64_t sample) const;
+
   uint64_t waits() const { return waits_; }
   size_t windowRecords() const { return window_.size(); }
 
@@ -144,7 +173,24 @@ struct bitoscope_decode_input {
   void hold(const bitoscope::plugin_ring::DecodeRecord& record);
   void trim();
   void letGoOfOlderHalf(uint64_t wanted);
+  bool letGoOfReadUp();
+  uint64_t itemsReached() const;
   void failLookBack(uint64_t sample);
+  bool noSlotWaits() const;
+  void noteReached(uint64_t sample);
+  uint64_t seen() const;
+  void tellIfDue();
+  void tell();
+  void takeLines(bool items_are_ahead);
+  struct Stream;
+  bool ask(uint32_t input);
+  void hold(Stream& stream, bitoscope::plugin_c_sdk::ItemBatchIn batch);
+  void finishBatch(Stream& stream);
+  bool takeItems(bool decoder_is_done);
+  void awaitItems();
+  bool awaitStored(uint32_t input);
+  bool awaitRunning(uint32_t input);
+  bool passOver(uint64_t until);
 
   uint64_t* scanned_ = nullptr;
   uint32_t channels_ = 0;
@@ -158,6 +204,7 @@ struct bitoscope_decode_input {
   uint64_t arrived_ = 0;
   bool ended_ = false;
   bool failed_ = false;
+  bool out_of_memory_ = false;
   bool integrity_ = false;
   std::string error_;
   std::atomic<bool> cancelled_{false};
@@ -169,12 +216,16 @@ struct bitoscope_decode_input {
   std::vector<std::vector<uint64_t>> storage_;
   struct Items;
   std::unique_ptr<Items> items_;
+  bitoscope_annotations* teller_ = nullptr;
+  uint64_t reached_ = 0;
+  uint64_t next_tell_ = 0;
 };
 
 struct bitoscope_annotations {
  public:
-  using Deliver =
-      std::function<std::expected<void, std::string>(std::span<const bitoscope_annotation>, uint64_t settled)>;
+  using Deliver = std::function<std::expected<void, std::string>(std::span<const bitoscope_annotation>,
+                                                                 const bitoscope::plugin_c_sdk::Marks&)>;
+  using AskOldestOpen = uint64_t (*)(void* user, uint64_t reached);
   using DeliverItems =
       std::function<std::expected<void, std::string>(uint32_t output, std::span<const bitoscope_stream_item>)>;
   using DeliverBytes = std::function<std::expected<void, std::string>(std::span<const std::vector<uint8_t>>)>;
@@ -198,10 +249,15 @@ struct bitoscope_annotations {
   int settle(uint64_t sample);
   uint64_t settleDue() const;
   uint64_t settleCalls() const { return settle_calls_; }
+  void startTelling(uint64_t late_samples);
+  void stopTelling();
+  void askOldestOpen(AskOldestOpen ask, void* user);
+  void tell(uint64_t seen);
   int markEnd(uint64_t end);
   int finish();
   const bitoscope::plugin_c_sdk::AnnotationBlocks& collected() const { return collected_; }
   const std::vector<bitoscope_settled>& settles() const { return settles_; }
+  const std::vector<bitoscope_settled>& tolds() const { return tolds_; }
   size_t batches() const { return batches_; }
 
   std::expected<void, std::string> openOutputs(std::span<const bitoscope_job_output> outputs, uint64_t samples,
@@ -225,8 +281,10 @@ struct bitoscope_annotations {
   void refuse(const bitoscope_annotation& a);
   bool handOn(size_t n);
   bool handOnItems(uint32_t output);
+  void checkArrived();
   bool releaseWaiting();
   bool strideDue() const;
+  uint64_t toldAt(uint64_t seen) const;
 
   bitoscope_decode_input* in_;
   Deliver deliver_;
@@ -240,6 +298,7 @@ struct bitoscope_annotations {
   CheckBatch check_;
   std::vector<std::vector<uint8_t>> byte_values_;
   std::vector<uint64_t> byte_owners_;
+  size_t pending_value_bytes_ = 0;
   std::vector<std::vector<uint8_t>> collected_bytes_;
   std::vector<bitoscope_settled> settles_;
   uint64_t handed_ = 0;
@@ -250,6 +309,14 @@ struct bitoscope_annotations {
   uint64_t waiting_at_ = 0;
   size_t batches_ = 0;
   uint64_t settle_calls_ = 0;
+  bool tells_ = false;
+  uint64_t late_ = 0;
+  uint64_t told_ = 0;
+  uint64_t told_handed_ = 0;
+  bool telling_now_ = false;
+  AskOldestOpen ask_ = nullptr;
+  void* ask_user_ = nullptr;
+  std::vector<bitoscope_settled> tolds_;
   bool finished_ = false;
   std::unique_ptr<Items> items_;
 };

@@ -4,7 +4,7 @@
 
 #include "fontconfig_lookup.h"
 
-#include <dlfcn.h>
+#include "dynamic_library.h"
 
 #include <mutex>
 #include <optional>
@@ -33,12 +33,6 @@ struct Fontconfig {
   FcResult (*patternGetString)(const FcPattern*, const char*, int, FcChar8**) = nullptr;
   FcResult (*patternGetInteger)(const FcPattern*, const char*, int, int*) = nullptr;
 };
-
-template <typename F>
-bool resolve(void* library, const char* name, F& function) {
-  function = reinterpret_cast<F>(dlsym(library, name));
-  return function != nullptr;
-}
 
 const Fontconfig* fontconfig() {
   static std::once_flag once;
@@ -78,7 +72,6 @@ std::expected<FontMatch, std::string> matchFontFamily(std::string_view family) {
   std::string problem;
   FcPattern* pattern = fc->patternCreate();
   const std::string name(family);
-  // WHY: The family is set as a value, not parsed as a fontconfig name, so '-' or ':' in it mean nothing.
   if (pattern != nullptr &&
       fc->patternAddString(pattern, "family", reinterpret_cast<const FcChar8*>(name.c_str())) != 0) {
     fc->configSubstitute(config, pattern, FcMatchPattern);

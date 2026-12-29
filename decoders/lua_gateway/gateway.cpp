@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -33,7 +34,7 @@ namespace bitoscope::lua_gateway {
 
 namespace {
 
-constexpr const char* kGatewayVersion = "0.5.0";
+constexpr const char* kGatewayVersion = "0.6.0";
 
 struct Abbreviation {
   std::string upper;
@@ -45,6 +46,7 @@ struct Declaration {
   std::vector<Abbreviation> abbreviations;
   bool hasCheck = false;
   bool hasLookAhead = false;
+  bool hasLate = false;
 };
 
 }
@@ -156,10 +158,15 @@ Declaration readDeclaration(lua_State* L, int index) {
          .hexDigits = static_cast<uint32_t>(numberField(S, -1, "hex_digits").value_or(0)),
          .hexDigitsOption = stringField(S, -1, "hex_digits_option"),
          .role = static_cast<plugin::AnnotationRole>(numberField(S, -1, "role").value_or(BITOSCOPE_ROLE_NONE))});
+    eachOf(S, -1, "rows",
+           [&](lua_State* T) { d.classes.back().rows.push_back(static_cast<uint32_t>(lua_tonumber(T, -1))); });
   });
   eachOf(L, index, "rows", [&](lua_State* S) {
-    d.rows.push_back({static_cast<uint32_t>(numberField(S, -1, "id").value_or(0)), stringField(S, -1, "name")});
+    d.rows.push_back({static_cast<uint32_t>(numberField(S, -1, "id").value_or(0)), stringField(S, -1, "name"),
+                      stringField(S, -1, "requires_channel")});
   });
+  eachOf(L, index, "told_late_rows",
+         [&](lua_State* S) { d.toldLateRows.push_back(static_cast<uint32_t>(lua_tonumber(S, -1))); });
   eachOf(L, index, "row_sources", [&](lua_State* S) {
     plugin::RowSource s;
     s.row = static_cast<uint32_t>(numberField(S, -1, "row").value_or(0));
@@ -204,6 +211,9 @@ Declaration readDeclaration(lua_State* L, int index) {
   lua_pop(L, 1);
   rawField(L, index, "look_ahead_samples");
   out.hasLookAhead = lua_type(L, -1) == LUA_TFUNCTION;
+  lua_pop(L, 1);
+  rawField(L, index, "late_samples");
+  out.hasLate = lua_type(L, -1) == LUA_TFUNCTION;
   lua_pop(L, 1);
   return out;
 }
@@ -269,10 +279,7 @@ void pushWhere(lua_State* L) {
   }
 }
 
-// WHY: Calls into a script run in protected mode: no C++ object with a destructor may live in them,
-// a Lua error can longjmp.
-
-int callCheck(lua_State* L) {
+int callCheckThatMayLongjmp(lua_State* L) {
   const auto* job = static_cast<const bitoscope_decode_job*>(lua_touserdata(L, 1));
   const auto* script = static_cast<const Gateway::Script*>(lua_touserdata(L, 2));
   pushDeclaration(script->state);
@@ -291,22 +298,37 @@ int callCheck(lua_State* L) {
                     lua_tostring(L, -1), luaL_typename(L, -3));
 }
 
-int callLookAhead(lua_State* L) {
+struct SamplesQuestion {
+  const char* field;
+  const char* meaning;
+  bool Declaration::* declared;
+  int (*say)(bitoscope_reply* reply, uint64_t samples);
+};
+
+constexpr SamplesQuestion kLookAheadQuestion{"look_ahead_samples", "most it needs in its window at once",
+                                             &Declaration::hasLookAhead, &bitoscope_reply_look_ahead_samples};
+constexpr SamplesQuestion kLateQuestion{"late_samples", "most between end of result and its emit",
+                                        &Declaration::hasLate, &bitoscope_reply_late_samples};
+
+int callSamplesQuestion(lua_State* L) {
+  constexpr int kFunction = 5;
+  constexpr int kAnswer = 6;
   const auto* job = static_cast<const bitoscope_decode_job*>(lua_touserdata(L, 1));
   const auto* script = static_cast<const Gateway::Script*>(lua_touserdata(L, 2));
+  const auto* question = static_cast<const SamplesQuestion*>(lua_touserdata(L, 3));
   pushDeclaration(script->state);
-  rawField(L, -1, "look_ahead_samples");
-  lua_pushvalue(L, 4);
+  rawField(L, -1, question->field);
+  lua_pushvalue(L, kFunction);
   pushFacts(L, job, script->decl);
   lua_call(L, 1, 1);
-  const int type = lua_type(L, 5);
+  const int type = lua_type(L, kAnswer);
   if (type == LUA_TNIL) {
     lua_pushinteger(L, 0);
     return 1;
   }
   char returned[64];
   if (type == LUA_TNUMBER) {
-    const double v = static_cast<double>(lua_tonumber(L, 5));
+    const double v = static_cast<double>(lua_tonumber(L, kAnswer));
     if (v >= 0 && v <= static_cast<double>(kMaxLuaSamples) && v == std::floor(v)) {
       lua_pushnumber(L, v);
       return 1;
@@ -319,14 +341,12 @@ int callLookAhead(lua_State* L) {
       std::snprintf(returned, sizeof returned, "%.17g", v);
     }
   } else {
-    std::snprintf(returned, sizeof returned, "%s", luaL_typename(L, 5));
+    std::snprintf(returned, sizeof returned, "%s", luaL_typename(L, kAnswer));
   }
-  lua_pushvalue(L, 4);
+  lua_pushvalue(L, kFunction);
   pushWhere(L);
-  return luaL_error(L,
-                    "%s look_ahead_samples returned %s; it returns nothing, or whole number of samples from 0 to "
-                    "2^53 - 1 (most it needs in its window at once)",
-                    lua_tostring(L, -1), returned);
+  return luaL_error(L, "%s %s returned %s; it returns nothing, or whole number of samples from 0 to 2^53 - 1 (%s)",
+                    lua_tostring(L, -1), question->field, returned, question->meaning);
 }
 
 void pushStreams(lua_State* L, const bitoscope_decode_job* job, bool outputs) {
@@ -373,20 +393,20 @@ int callDecode(lua_State* L) {
 
 std::string popMessage(lua_State* L) {
   const char* m = lua_tostring(L, -1);
-  std::string message = m != nullptr ? m : std::string("(error is ") + luaL_typename(L, -1) + " value)";
+  std::string message = m != nullptr ? m : std::format("(error is {} value)", luaL_typename(L, -1));
   lua_pop(L, 1);
   return message;
 }
 
 std::optional<std::string> checkJob(const bitoscope_decode_job& job, const Declaration& d) {
   if (job.total_samples > kMaxLuaSamples) {
-    return (job.total_is_bound != 0 ? "capture may hold up to " : "capture has ") + std::to_string(job.total_samples) +
-           " samples; Lua decoder takes at most " + std::to_string(kMaxLuaSamples) +
-           " (2^53 - 1), most Lua number holds exactly";
+    return std::format("{}{} samples; Lua decoder takes at most {} (2^53 - 1), most Lua number holds exactly",
+                       job.total_is_bound != 0 ? "capture may hold up to " : "capture has ", job.total_samples,
+                       kMaxLuaSamples);
   }
   if (job.sample_rate_milli_hz > kMaxLuaSamples) {
-    return "sample rate of " + std::to_string(job.sample_rate_milli_hz) +
-           " mHz is more than Lua number holds exactly (2^53 - 1)";
+    return std::format("sample rate of {} mHz is more than Lua number holds exactly (2^53 - 1)",
+                       job.sample_rate_milli_hz);
   }
   for (size_t i = 0; i < job.num_options; ++i) {
     const char* name = job.options[i].name;
@@ -396,11 +416,11 @@ std::optional<std::string> checkJob(const bitoscope_decode_job& job, const Decla
     const char* end = text + std::strlen(text);
     const auto parsed = std::from_chars(text, end, v);
     if (parsed.ec != std::errc() || parsed.ptr != end) {
-      return std::string("option '") + name + "' is " + text + ", not whole number from -2^63 to 2^63 - 1";
+      return std::format("option '{}' is {}, not whole number from -2^63 to 2^63 - 1", name, text);
     }
     if (v > static_cast<int64_t>(kMaxLuaSamples) || v < -static_cast<int64_t>(kMaxLuaSamples)) {
-      return std::string("option '") + name + "' is " + text +
-             ", which Lua decoder cannot hold exactly: use value from -(2^53 - 1) to 2^53 - 1";
+      return std::format("option '{}' is {}, which Lua decoder cannot hold exactly: use value from -(2^53 - 1) to "
+                         "2^53 - 1", name, text);
     }
   }
   return std::nullopt;
@@ -416,7 +436,7 @@ int checkFn(void* user, const bitoscope_decode_job* job, bitoscope_reply* reply)
     lua_State* L = script->state.get();
     const int top = lua_gettop(L);
     if (script->decl.hasCheck) {
-      lua_pushcfunction(L, &callCheck);
+      lua_pushcfunction(L, &callCheckThatMayLongjmp);
       lua_pushlightuserdata(L, const_cast<bitoscope_decode_job*>(job));
       lua_pushlightuserdata(L, script);
       const int status = lua_pcall(L, 2, 1, 0);
@@ -428,11 +448,13 @@ int checkFn(void* user, const bitoscope_decode_job* job, bitoscope_reply* reply)
       }
       lua_settop(L, top);
     }
-    if (script->decl.hasLookAhead) {
-      lua_pushcfunction(L, &callLookAhead);
+    for (const SamplesQuestion* question : {&kLookAheadQuestion, &kLateQuestion}) {
+      if (!(script->decl.*question->declared)) continue;
+      lua_pushcfunction(L, &callSamplesQuestion);
       lua_pushlightuserdata(L, const_cast<bitoscope_decode_job*>(job));
       lua_pushlightuserdata(L, script);
-      if (lua_pcall(L, 2, 1, 0) != LUA_OK) {
+      lua_pushlightuserdata(L, const_cast<SamplesQuestion*>(question));
+      if (lua_pcall(L, 3, 1, 0) != LUA_OK) {
         const std::string message = popMessage(L);
         lua_settop(L, top);
         bitoscope_reply_message(reply, message.c_str());
@@ -440,7 +462,7 @@ int checkFn(void* user, const bitoscope_decode_job* job, bitoscope_reply* reply)
       }
       const auto samples = static_cast<uint64_t>(lua_tonumber(L, -1));
       lua_settop(L, top);
-      if (samples != 0) bitoscope_reply_look_ahead_samples(reply, samples);
+      (void)question->say(reply, samples);
     }
     return BITOSCOPE_OK;
   } catch (const std::bad_alloc&) {
@@ -451,33 +473,30 @@ int checkFn(void* user, const bitoscope_decode_job* job, bitoscope_reply* reply)
 
 int decodeFn(void* user, const bitoscope_decode_job* job, bitoscope_decode_input* in, bitoscope_annotations* out) {
   auto* script = static_cast<Gateway::Script*>(user);
-  try {
-    auto state = ScriptState::create();
-    if (!state) {
-      bitoscope_fail_decode(in, state.error().c_str());
-      return BITOSCOPE_ERROR;
-    }
-    if (auto ran = state->run(script->chunk_name, script->text); !ran) {
-      bitoscope_fail_decode(in, (script->label + " did not load again for job: " + ran.error()).c_str());
-      return BITOSCOPE_ERROR;
-    }
-    lua_State* L = state->get();
-    state->pushRecord();
-    lua_pushcclosure(L, &callDecode, 1);
-    lua_pushlightuserdata(L, const_cast<bitoscope_decode_job*>(job));
-    lua_pushlightuserdata(L, in);
-    lua_pushlightuserdata(L, out);
-    lua_pushlightuserdata(L, script);
-    if (lua_pcall(L, 4, 0, 0) != LUA_OK) {
-      const std::string message = popMessage(L);
-      if (bitoscope_decode_error(in) == nullptr) bitoscope_fail_decode(in, message.c_str());
-      return BITOSCOPE_ERROR;
-    }
-    return bitoscope_decode_error(in) == nullptr ? BITOSCOPE_OK : BITOSCOPE_ERROR;
-  } catch (const std::bad_alloc&) {
-    bitoscope_fail_decode(in, "Lua gateway ran out of memory");
+  auto state = ScriptState::create();
+  if (!state) {
+    bitoscope_fail_decode(in, state.error().c_str());
     return BITOSCOPE_ERROR;
   }
+  if (auto ran = state->run(script->chunk_name, script->text); !ran) {
+    bitoscope_fail_decode(in, std::format("{} did not load again for job: {}", script->label, ran.error()).c_str());
+    return BITOSCOPE_ERROR;
+  }
+  lua_State* L = state->get();
+  state->pushRecord();
+  lua_pushcclosure(L, &callDecode, 1);
+  lua_pushlightuserdata(L, const_cast<bitoscope_decode_job*>(job));
+  lua_pushlightuserdata(L, in);
+  lua_pushlightuserdata(L, out);
+  lua_pushlightuserdata(L, script);
+  const int status = lua_pcall(L, 4, 0, 0);
+  if (status != LUA_OK) {
+    if (bitoscope_decode_error(in) != nullptr) return BITOSCOPE_ERROR;
+    if (status == LUA_ERRMEM) throw std::bad_alloc();
+    bitoscope_fail_decode(in, popMessage(L).c_str());
+    return BITOSCOPE_ERROR;
+  }
+  return bitoscope_decode_error(in) == nullptr ? BITOSCOPE_OK : BITOSCOPE_ERROR;
 }
 
 struct Source {
@@ -496,17 +515,18 @@ std::expected<std::unique_ptr<Gateway::Script>, std::string> loadScript(Source s
   pushDeclaration(*state);
   if (lua_isnil(L, -1)) {
     lua_pop(L, 1);
-    return std::unexpected(source.chunk_name + ": it declares no decoder (script calls decoder { ... } once)");
+    return std::unexpected(std::format("{}: it declares no decoder (script calls decoder {{ ... }} once)",
+                                       source.chunk_name));
   }
   Declaration decl = readDeclaration(L, -1);
   lua_pop(L, 1);
   const plugin::DecoderDeclaration& d = decl.decoder;
   if (d.version.empty()) {
-    return std::unexpected(source.chunk_name + ": decoder '" + d.name +
-                           "' declares no version (script writes version = \"X.Y.Z\", such as \"1.0.0\")");
+    return std::unexpected(std::format("{}: decoder '{}' declares no version (script writes version = \"X.Y.Z\", such "
+                                       "as \"1.0.0\")", source.chunk_name, d.name));
   }
   if (auto parsed = ipc::parsePluginVersion(d.version); !parsed) {
-    return std::unexpected(source.chunk_name + ": decoder '" + d.name + "': " + parsed.error());
+    return std::unexpected(std::format("{}: decoder '{}': {}", source.chunk_name, d.name, parsed.error()));
   }
   return std::unique_ptr<Gateway::Script>(new Gateway::Script{std::move(source.label), std::move(source.chunk_name),
                                                               std::move(source.text), std::move(*state),
@@ -519,8 +539,8 @@ int refuseDeclaration(lua_State* L) {
   std::string refusal;
   try {
     plugin::DecoderDeclaration d = std::move(readDeclaration(L, 1).decoder);
-    // WHY: Stand-in version: loadScript refuses script's version afterwards in gateway's own words.
-    d.version = "1.0.0";
+    constexpr const char* kStandInForVersionThatLoadScriptChecks = "1.0.0";
+    d.version = kStandInForVersionThatLoadScriptChecks;
     const plugin_c_sdk::CDeclaration decoder(std::move(d), &refusedDecode, nullptr, nullptr);
     auto checked = plugin_c_sdk::declarationOf(decoder.get(), sizeof(bitoscope_decoder));
     if (!checked) refusal = std::move(checked.error());
@@ -540,12 +560,12 @@ std::expected<std::unique_ptr<Gateway>, std::string> Gateway::load(
   try {
     std::vector<Source> sources;
     for (const EmbeddedScript& s : builtins) {
-      sources.push_back({std::string("built-in script ") + s.name, s.name, std::string(s.text, s.size), ""});
+      sources.push_back({std::format("built-in script {}", s.name), s.name, std::string(s.text, s.size), ""});
     }
     if (script_dir) {
       std::error_code ec;
       if (!std::filesystem::is_directory(*script_dir, ec)) {
-        return std::unexpected("script directory '" + script_dir->string() + "' is not directory");
+        return std::unexpected(std::format("script directory '{}' is not directory", script_dir->string()));
       }
       std::vector<std::filesystem::path> files;
       for (std::filesystem::directory_iterator it(*script_dir, ec), end; !ec && it != end; it.increment(ec)) {
@@ -554,8 +574,8 @@ std::expected<std::unique_ptr<Gateway>, std::string> Gateway::load(
         if (p.extension() == ".lua" && it->is_regular_file(type_ec)) files.push_back(p);
       }
       if (ec) {
-        return std::unexpected("script directory '" + script_dir->string() + "' could not be read: " +
-                               ec.message());
+        return std::unexpected(std::format("script directory '{}' could not be read: {}", script_dir->string(),
+                                           ec.message()));
       }
       std::sort(files.begin(), files.end(),
                 [](const auto& a, const auto& b) { return a.filename().u8string() < b.filename().u8string(); });
@@ -565,7 +585,8 @@ std::expected<std::unique_ptr<Gateway>, std::string> Gateway::load(
         std::string text;
         if (in) text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
         const bool read = in.good() || in.eof();
-        sources.push_back({"script " + p.string(), name, std::move(text), read ? "" : "file could not be read"});
+        sources.push_back({std::format("script {}", p.string()), name, std::move(text),
+                           read ? "" : "file could not be read"});
       }
     }
 
@@ -576,10 +597,10 @@ std::expected<std::unique_ptr<Gateway>, std::string> Gateway::load(
       auto script = loadScript(std::move(source));
       std::string message;
       if (!script) {
-        message = label + " is left out: " + script.error();
+        message = std::format("{} is left out: {}", label, script.error());
       } else if (auto it = taken.find((*script)->decl.decoder.name); it != taken.end()) {
-        message = label + " is left out: its decoder '" + (*script)->decl.decoder.name +
-                  "' has name already taken by decoder of " + it->second;
+        message = std::format("{} is left out: its decoder '{}' has name already taken by decoder of {}", label,
+                              (*script)->decl.decoder.name, it->second);
       } else {
         taken.emplace((*script)->decl.decoder.name, label);
         gateway->scripts_.push_back(std::move(*script));
@@ -639,7 +660,7 @@ std::expected<CommandLine, std::string> parseCommandLine(std::span<const std::st
     std::filesystem::path dir(args[++i]);
     std::error_code ec;
     if (!std::filesystem::is_directory(dir, ec)) {
-      return std::unexpected("--script-dir '" + dir.string() + "' is not directory");
+      return std::unexpected(std::format("--script-dir '{}' is not directory", dir.string()));
     }
     out.script_dir = std::move(dir);
   }

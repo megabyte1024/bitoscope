@@ -21,7 +21,7 @@ namespace demo_driver {
 
 std::chrono::nanoseconds durationOf(uint64_t samples, uint64_t rate_hz) {
   const uint64_t whole = samples / rate_hz;
-  const uint64_t rest = samples % rate_hz;  // WHY: rest < rate_hz <= 5e8, so rest * 1e9 stays below 2^63.
+  const uint64_t rest = samples % rate_hz;
   return std::chrono::nanoseconds(static_cast<int64_t>(whole * 1'000'000'000ull + rest * 1'000'000'000ull / rate_hz));
 }
 
@@ -57,8 +57,6 @@ void PreciseWait::until(PaceClock::time_point until) {
     std::this_thread::sleep_until(until);
     return;
   }
-  // WHY: The timer is set RELATIVE (negative due time, 100 ns units); the loop waits again because the two clocks
-  // round differently.
   for (auto left = until - PaceClock::now(); left > PaceClock::duration::zero(); left = until - PaceClock::now()) {
     const auto hundreds = std::chrono::duration_cast<std::chrono::duration<int64_t, std::ratio<1, 10'000'000>>>(left);
     LARGE_INTEGER due{};

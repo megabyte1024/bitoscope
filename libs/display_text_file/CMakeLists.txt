@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: MIT
 
-# WHY: nlohmann/json stays PRIVATE: a large header, and this library is linked into every plugin executable.
 add_library(bitoscope_display_text_file STATIC
     display_text_file.cpp
     display_text_file.h

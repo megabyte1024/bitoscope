@@ -8,23 +8,22 @@
 
 namespace bitoscope::gui_events {
 
-std::function<void(std::string_view, std::string_view)> makePostingHostDeviceLost(
-    GuiEventQueue& queue) {
-  return [&queue](std::string_view driverDeviceId, std::string_view reason) {
+std::function<void(std::string_view, uint64_t, std::string_view)> makePostingHostDeviceLost(GuiEventQueue& queue) {
+  return [&queue](std::string_view driverDeviceId, uint64_t opening, std::string_view reason) {
     std::string id(driverDeviceId);
     std::string why(reason);
-    queue.post([id, why](const GuiEventHandlers& handlers) {
-      if (handlers.onHostDeviceLost) handlers.onHostDeviceLost(id, why);
+    queue.post([id, opening, why](const GuiEventHandlers& handlers) {
+      if (handlers.onHostDeviceLost) handlers.onHostDeviceLost(id, opening, why);
     });
   };
 }
 
-std::function<void(std::string_view, std::string_view)> makePostingDriverClosed(GuiEventQueue& queue) {
-  return [&queue](std::string_view driverDeviceId, std::string_view reason) {
+std::function<void(std::string_view, uint64_t, std::string_view)> makePostingDriverClosed(GuiEventQueue& queue) {
+  return [&queue](std::string_view driverDeviceId, uint64_t opening, std::string_view reason) {
     std::string id(driverDeviceId);
     std::string why(reason);
-    queue.post([id, why](const GuiEventHandlers& handlers) {
-      if (handlers.onDriverClosed) handlers.onDriverClosed(id, why);
+    queue.post([id, opening, why](const GuiEventHandlers& handlers) {
+      if (handlers.onDriverClosed) handlers.onDriverClosed(id, opening, why);
     });
   };
 }

@@ -14,6 +14,7 @@
 
 #include "capture_allocator.h"
 #include "capture_writer.h"
+#include "edits_in_file.h"
 #include "memory_probe.h"
 #include "pack_pool.h"
 #include "raw_capture_buffer.h"
@@ -44,8 +45,10 @@ struct LoadedDeviceMetadata {
 
   std::optional<std::string> short_reason;
   std::optional<uint32_t> memory_full_device;
+  std::optional<std::string> trigger_text;
 
   std::optional<bitoscope::capture::ViewState> view;
+  bitoscope::capture::EditsInFile edits;
   std::vector<std::string> warnings;
 };
 

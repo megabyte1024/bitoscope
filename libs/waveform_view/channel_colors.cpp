@@ -8,6 +8,7 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <format>
 #include <string>
 
 namespace bitoscope::waveform_view {
@@ -40,8 +41,6 @@ Rgb8 adjustForContrast(Rgb8 base, bool dark) {
   return movedForContrast(base, traceBackground(dark), dark ? 255 : 0, kMinTraceContrast);
 }
 
-// WHY: Dark lane tint is half the light one: Dark-X tones sit at the contrast floor and more tint pushes them
-// under it.
 constexpr double kLightLaneTintStrength = 0.10;
 constexpr double kDarkLaneTintStrength = 0.05;
 
@@ -247,7 +246,7 @@ std::string_view paletteIdentifier(uint32_t paletteIndex) {
   static const std::array<std::string, kChannelPaletteSize> ids = [] {
     std::array<std::string, kChannelPaletteSize> out;
     for (uint32_t i = 0; i < kChannelPaletteSize; ++i) {
-      out[i] = std::string(kIdentifierPrefix) + std::to_string(i + 1);
+      out[i] = std::format("{}{}", kIdentifierPrefix, i + 1);
     }
     return out;
   }();
@@ -259,8 +258,6 @@ std::string_view paletteName(uint32_t paletteIndex) {
 }
 
 bool channelNeedsOutline(uint32_t channel, bool dark) {
-  // WHY: Dark theme never outlines: lifting a too-dark colour keeps its identity, deepening a too-light one erodes
-  // it.
   if (dark) return false;
   return kLightNeedsOutline[channel % kChannelPaletteSize];
 }
@@ -274,10 +271,6 @@ Rgb8 textColorOn(Rgb8 fill) {
   constexpr Rgb8 kDarkText{0, 0, 0};
   constexpr Rgb8 kWhiteText{255, 255, 255};
   return contrastRatio(fill, kWhiteText) >= contrastRatio(fill, kDarkText) ? kWhiteText : kDarkText;
-}
-
-Rgb8 unselectedMarkColor(uint32_t channel, bool dark) {
-  return channelNeedsOutline(channel, dark) ? outlineColor(channel, dark) : channelColor(channel, dark);
 }
 
 bool needsOutlineAgainst(Rgb8 base, Rgb8 background) {

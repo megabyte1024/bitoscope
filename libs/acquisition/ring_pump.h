@@ -56,6 +56,8 @@ class RingPump {
            std::shared_ptr<bitoscope::capture::CaptureSession> session, RingPumpConfig config);
 
   void run();
+  RingPumpEnd readRing();
+  void tellFailure();
   void deliver(const bitoscope::bulk_ring::ReadChunk& chunk);
 
   bitoscope::bulk_ring::BulkRing& ring_;
@@ -65,11 +67,9 @@ class RingPump {
   std::atomic<uint64_t> peak_{0};
   std::atomic<uint64_t> chunks_read_{0};
   std::atomic<RingPumpEnd> end_{RingPumpEnd::Running};
-  std::thread thread_;  // WHY: Declared last: the thread starts once everything it uses exists.
+  std::thread thread_;
 };
 
-// WHY: end() and the destructor stop the pump BEFORE destroying the
-// ring: a pump must not outlive the mapping it reads.
 class AttemptRing {
  public:
   static std::expected<std::unique_ptr<AttemptRing>, std::string> start(
@@ -83,10 +83,13 @@ class AttemptRing {
   const std::string& name() const { return name_; }
   uint32_t slotCount() const { return slot_count_; }
 
+  void removeNames() noexcept { ring_->removeNames(); }
   void end();
 
   uint64_t peakSlotsInUse() const { return pump_ ? pump_->peakSlotsInUse() : peak_; }
   uint64_t slotsInUse() const;
+  uint64_t slotsWritten() const { return ring_ ? ring_->produced() : 0; }
+  uint64_t slotsRead() const { return ring_ ? ring_->consumed() : 0; }
   uint64_t chunksRead() const { return pump_ ? pump_->chunksRead() : chunks_read_; }
 
  private:

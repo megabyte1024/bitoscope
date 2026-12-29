@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <expected>
+#include <format>
 #include <span>
 #include <string>
 #include <vector>
@@ -40,8 +41,7 @@ class RandomStream {
       return std::unexpected("channel mask selects no channels");
     }
     if (chunk_samples == 0 || chunk_samples % 8 != 0) {
-      return std::unexpected("chunk size must be nonzero multiple of 8 samples, got " +
-                              std::to_string(chunk_samples));
+      return std::unexpected(std::format("chunk size must be nonzero multiple of 8 samples, got {}", chunk_samples));
     }
     RandomStream stream;
     stream.seed_ = seed;
@@ -79,13 +79,11 @@ class RandomStream {
 
   std::expected<void, std::string> writeNext(uint64_t num_samples, std::span<uint8_t> out) {
     if (num_samples == 0 || num_samples % 8 != 0 || num_samples > 0xFFFFFFF8u) {
-      return std::unexpected("chunk is nonzero multiple of 8 samples, got " +
-                             std::to_string(num_samples));
+      return std::unexpected(std::format("chunk is nonzero multiple of 8 samples, got {}", num_samples));
     }
     if (out.size() != payloadBytes(num_samples)) {
-      return std::unexpected(std::to_string(num_samples) + " samples take " +
-                             std::to_string(payloadBytes(num_samples)) + " bytes, but span holds " +
-                             std::to_string(out.size()));
+      return std::unexpected(std::format("{} samples take {} bytes, but span holds {}", num_samples,
+                                         payloadBytes(num_samples), out.size()));
     }
     const std::vector<uint8_t> packed = pack(static_cast<uint32_t>(num_samples));
     std::memcpy(out.data(), packed.data(), packed.size());

@@ -7,11 +7,15 @@
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <format>
 #include <utility>
 
+#include "numbers_as_text.h"
 #include "sample_encoding.h"
 
 namespace bitoscope::host {
+
+using display_text::withThousands;
 
 std::expected<ChannelView, std::string> ChannelView::create(
     std::span<const ChunkView> chunks, uint32_t channel_index) {
@@ -23,13 +27,12 @@ std::expected<ChannelView, std::string> ChannelView::create(
   const auto num_channels = chunks.front().num_channels;
   if (encoding != SampleEncoding::ChannelMajorPacked && encoding != SampleEncoding::SampleMajorPacked) {
     return std::unexpected(
-        "unsupported SampleEncoding " + std::to_string(static_cast<uint32_t>(encoding)) +
-        " - only ChannelMajorPacked and SampleMajorPacked are implemented");
+        std::format("unsupported SampleEncoding {} - only ChannelMajorPacked and SampleMajorPacked are implemented",
+                    static_cast<uint32_t>(encoding)));
   }
   if (channel_index >= num_channels) {
-    return std::unexpected("channel_index " + std::to_string(channel_index) +
-                            " is out of range for num_channels " +
-                            std::to_string(num_channels));
+    return std::unexpected(std::format("channel_index {} is out of range for num_channels {}", channel_index,
+                                       num_channels));
   }
 
   std::vector<std::span<const uint8_t>> payloads;
@@ -48,9 +51,8 @@ std::expected<ChannelView, std::string> ChannelView::create(
     const size_t expected_bytes = expectedPayloadBytes(encoding, num_channels, chunk.num_samples);
     if (payload.size() != expected_bytes) {
       return std::unexpected(
-          "chunk payload is " + std::to_string(payload.size()) + " bytes, expected " +
-          std::to_string(expected_bytes) + " for " + std::to_string(chunk.num_samples) +
-          " samples/channel - malformed or truncated chunk");
+          std::format("chunk payload is {} bytes, expected {} for {} samples/channel - malformed or truncated chunk",
+                      withThousands(payload.size()), withThousands(expected_bytes), withThousands(chunk.num_samples)));
     }
     payloads.push_back(payload);
     cumulative.push_back(cumulative.back() + chunk.num_samples);
@@ -91,13 +93,12 @@ bool ChannelView::valueAtInChunk(std::span<const uint8_t> payload, size_t local_
   return ((payload[offset] >> bit) & 1) != 0;
 }
 
-// WHY: Walk chunks directly, not valueAt() per sample: its binary search per call is ruinous for a bulk pass.
 std::expected<std::span<uint8_t>, std::string> materialize(const ChannelView& view,
                                                              std::span<uint8_t> out) {
   const size_t required = (view.sampleCount() + 7) / 8;
   if (out.size() < required) {
-    return std::unexpected("output buffer is " + std::to_string(out.size()) +
-                            " bytes, need at least " + std::to_string(required));
+    return std::unexpected(std::format("output buffer is {} bytes, need at least {}", withThousands(out.size()),
+                                       withThousands(required)));
   }
   std::memset(out.data(), 0, required);
 

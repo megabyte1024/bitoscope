@@ -10,17 +10,15 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <span>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #include "annotation_memory.h"
 #include "decoder.h"
+#include "result_budget.h"
 
 namespace bitoscope::capture {
-class CaptureSession;
-class MemoryProbe;
+class MemoryLedger;
 }
 
 namespace bitoscope::gui_decode {
@@ -29,18 +27,25 @@ class MemoryShare;
 
 class LockedMemory {
  public:
-  explicit LockedMemory(std::shared_ptr<bitoscope::waveform_view::AnnotationMemory> counter);
+  explicit LockedMemory(std::shared_ptr<bitoscope::annotation_groups::AnnotationMemory> counter);
+  std::uint64_t sharedBytes();
+  void mayStillTake(std::uint64_t bytes);
+  std::uint64_t limitWithin(std::uint64_t budgetBytes);
 
  private:
   friend class MemoryShare;
+  std::uint64_t sharedBytesLocked() const;
+  bool acquireLocked(std::size_t bytes);
+  void releaseLocked(std::uint64_t bytes);
+
   std::mutex mutex_;
-  std::shared_ptr<bitoscope::waveform_view::AnnotationMemory> counter_;
-  std::vector<MemoryShare*> snapshots_;
+  std::optional<std::uint64_t> left_;
+  std::uint64_t loweredTo_ = 0;
+  std::shared_ptr<bitoscope::annotation_groups::AnnotationMemory> counter_;
+  std::vector<MemoryShare*> shares_;
 };
 
-// WHY: A refusing build gives back its bytes in one locked step: no other build is refused for bytes being freed.
-// Snapshot shares give way to Result shares: a progress picture must never fail a decoder's result.
-class MemoryShare final : public bitoscope::waveform_view::AnnotationMemory {
+class MemoryShare final : public bitoscope::annotation_groups::AnnotationMemory {
  public:
   enum class Kind { Result, Snapshot };
   explicit MemoryShare(LockedMemory& memory, Kind kind = Kind::Result);
@@ -52,6 +57,7 @@ class MemoryShare final : public bitoscope::waveform_view::AnnotationMemory {
   void giveBack();
 
  private:
+  friend class LockedMemory;
   void giveBackLocked();
 
   LockedMemory& memory_;
@@ -60,29 +66,31 @@ class MemoryShare final : public bitoscope::waveform_view::AnnotationMemory {
   bool refused_ = false;
 };
 
-inline constexpr std::uint64_t kMiB = std::uint64_t{1} << 20;
-// WHY: A floor, so a machine short of free memory at that instant still decodes an ordinary capture.
-inline constexpr std::uint64_t kMinimumAutomaticBudgetBytes = 256 * kMiB;
-inline constexpr std::uint64_t kMaximumBudgetMib = std::uint64_t{1} << 24;
-inline constexpr const char* kBudgetEnvironmentVariable = "BITOSCOPE_DECODER_BUDGET_MIB";
-
-std::optional<std::uint64_t> parseBudgetMib(std::string_view text);
-std::optional<std::uint64_t> budgetMibFromEnvironment();
-
-std::uint64_t decoderBudgetBytes(std::optional<std::uint64_t> environmentMib, std::uint64_t preferenceMib,
-                                 std::optional<std::uint64_t> freeBytes);
+using annotation_groups::budgetMibFromEnvironment;
+using annotation_groups::decoderBudgetBytes;
+using annotation_groups::kBudgetEnvironmentVariable;
+using annotation_groups::kMaximumBudgetMib;
+using annotation_groups::kMiB;
+using annotation_groups::kMinimumAutomaticBudgetBytes;
+using annotation_groups::parseBudgetMib;
 
 std::expected<std::uint64_t, std::string> liveDecoderBudgetBytes(std::optional<std::uint64_t> environmentMib,
                                                                  std::uint64_t preferenceMib, std::uint64_t freeBytes,
                                                                  std::uint64_t capturesStillNeed);
 
-std::expected<std::uint64_t, std::string> liveRunBudget(
-  bitoscope::capture::MemoryProbe& probe, std::optional<std::uint64_t> environmentMib, std::uint64_t preferenceMib,
-  std::span<const std::shared_ptr<const bitoscope::capture::CaptureSession>> running);
+std::expected<std::uint64_t, std::string> liveRunBudget(const bitoscope::capture::MemoryLedger& ledger,
+                                                        std::optional<std::uint64_t> environmentMib,
+                                                        std::uint64_t preferenceMib, std::uint64_t comingBackBytes = 0);
+
+std::uint64_t roomBesideCaptures(const bitoscope::capture::MemoryLedger& ledger, std::uint64_t comingBackBytes = 0);
+
+std::uint64_t endedCaptureRunBudget(const bitoscope::capture::MemoryLedger& ledger,
+                                    std::optional<std::uint64_t> environmentMib, std::uint64_t preferenceMib,
+                                    std::uint64_t comingBackBytes = 0);
 
 std::string decodedResultsMayHoldText(std::uint64_t budgetBytes);
 
 std::string budgetFailureText(const bitoscope::decode::Decoder& decoder,
-                              const bitoscope::waveform_view::GroupsRefusal& refusal, std::uint64_t budgetBytes);
+                              const bitoscope::annotation_groups::GroupsRefusal& refusal, std::uint64_t budgetBytes);
 
 }

@@ -37,7 +37,7 @@ struct FindSource {
   std::uint32_t decoder = 0;
   const ShownResult* shown = nullptr;
   std::uint32_t laneRank = 0;
-  std::span<const std::uint32_t> rowRanks;
+  std::span<const std::uint32_t> shownRows;
 };
 
 struct FindInput {
@@ -50,7 +50,7 @@ struct FindInput {
 };
 
 using FindScanStep = std::function<std::expected<std::vector<ByteMatch>, ByteSearchFailure>(
-  const bitoscope::waveform_view::AnnotationGroups& groups, std::span<const ByteRow> rows,
+  const bitoscope::annotation_groups::AnnotationGroups& groups, std::span<const ByteRow> rows,
   std::span<const std::uint8_t> pattern, bool caseSensitive, std::stop_token stop)>;
 
 class FindSearch {
@@ -70,13 +70,14 @@ class FindSearch {
   const FindMatches& matches() const { return kept_ ? kept_->matches : matches_; }
   std::optional<std::size_t> current() const { return kept_ ? kept_->current : current_; }
   std::optional<FindMatch> takeReveal();
+  std::uint64_t memoryBytes() const;
 
  private:
   struct SourceKey {
     std::uint32_t decoder = 0;
     std::uint64_t serial = 0;
     std::uint32_t laneRank = 0;
-    std::vector<std::uint32_t> rowRanks;
+    std::vector<std::uint32_t> shownRows;
   };
   struct Key {
     std::vector<std::uint8_t> pattern;
@@ -86,7 +87,7 @@ class FindSearch {
   struct JobSource {
     std::uint32_t decoder = 0;
     std::uint32_t laneRank = 0;
-    std::vector<std::uint32_t> rowRanks;
+    std::vector<std::uint32_t> shownRows;
     std::shared_ptr<const DecodedAnnotations> annotations;
     std::vector<ByteRow> rows;
   };

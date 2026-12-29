@@ -42,17 +42,6 @@ LaneDisplay withoutLane(const LaneDisplay& display, LaneKey key);
 
 std::vector<double> dropHeights(const LaneDisplay& display, LanePlacement placement, double scrollPad);
 
-struct LaneHit {
-  LanePlacement placement = LanePlacement::Scroll;
-  std::size_t index = 0;
-  double top = 0.0;
-  double height = 0.0;
-  bool operator==(const LaneHit&) const = default;
-};
-
-std::optional<LaneHit> laneUnder(double y, const LaneRegions3& regions, const LaneDisplay& display,
-                                 double scrollOffset);
-
 struct DraggedLanePlace {
   double top = 0.0;
   double height = 0.0;

@@ -17,4 +17,13 @@ void bringToFrontBeforeBegin(const char* windowName) {
   }
 }
 
+bool isLaidOut(const char* windowName) {
+  const ImGuiWindow* window = ImGui::FindWindowByName(windowName);
+  if (window == nullptr || !window->WasActive) return false;
+  const ImGuiDockNode* node = window->DockNode;
+  if (node == nullptr) return window->DockId == 0;
+  if (node->TabBar == nullptr) return node->Windows.Size == 1;
+  return ImGui::TabBarFindTabByID(node->TabBar, window->TabId) != nullptr;
+}
+
 }

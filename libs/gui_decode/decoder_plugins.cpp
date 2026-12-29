@@ -7,24 +7,15 @@
 #include <map>
 #include <utility>
 
-#include "cli_decoder_plugins.h"
+#include "decoder_launch.h"
 #include "decoder_plugin_set.h"
+#include "path_text.h"
 
 namespace bitoscope::gui_decode {
-
-namespace {
-
-std::string stemText(const std::filesystem::path& executable) {
-  const std::u8string text = executable.stem().u8string();
-  return std::string(reinterpret_cast<const char*>(text.data()), text.size());
-}
-
-}
 
 decoder_host::ClientOptions guiClientOptions(const DecodePlacement& placement) {
   decoder_host::ClientOptions options;
   options.placement = placement.work;
-  options.check_timeout = kCheckLimit;
   return options;
 }
 
@@ -49,13 +40,15 @@ DecoderPlugins registryFromPools(std::vector<StartedPlugin> started, const decod
         plugins.problems.push_back(decoderIgnoredText(info.name, plugin.name, taken->second));
         continue;
       }
-      auto added = plugins.registry.add(info.name, [pool, info, options] {
-        return std::make_unique<decoder_host::PluginDecoder>(pool, info, options);
+      const decoder_host::PluginName served{pool->name(), pool->info().pluginVersion};
+      auto added = plugins.registry.add(info.name, [served, info, options] {
+        return std::make_unique<decoder_host::PluginDecoder>(served, info, options);
       });
       if (!added) {
         plugins.problems.push_back(std::move(added.error()));
         continue;
       }
+      plugins.programs.add(info.name, pool);
       served_by.emplace(info.name, plugin.name);
       serves = true;
     }
@@ -70,7 +63,8 @@ DecoderPlugins startDecoderPlugins(const std::filesystem::path& directory, std::
   std::vector<StartedPlugin> started;
   started.reserve(selection.executables.size());
   for (const std::filesystem::path& executable : selection.executables) {
-    started.push_back({stemText(executable), decoder_host::DecoderPluginPool::start(executable, guiPoolOptions(placement))});
+    started.push_back({display_text::pathText(executable.stem()),
+                       decoder_host::DecoderPluginPool::start(executable, guiPoolOptions(placement))});
   }
   DecoderPlugins plugins = registryFromPools(std::move(started), options);
   plugins.problems.insert(plugins.problems.begin(), selection.problems.begin(), selection.problems.end());
@@ -79,7 +73,7 @@ DecoderPlugins startDecoderPlugins(const std::filesystem::path& directory, std::
 
 DecoderPlugins startDefaultDecoderPlugins(const std::filesystem::path& gui_executable, const DecodePlacement& placement,
                                           const decoder_host::PluginDecoderOptions& options) {
-  const std::vector<std::string> names = cli::defaultDecoderPlugins();
+  const std::vector<std::string> names = decoder_host::defaultDecoderPlugins();
   return startDecoderPlugins(guiDecoderDirectory(gui_executable), names, placement, options);
 }
 

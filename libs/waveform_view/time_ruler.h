@@ -16,8 +16,8 @@ class Viewport;
 using LabelWidthFn = std::function<double(const std::string&)>;
 
 struct RulerTick {
-  double pixelX = 0.0;
-  int64_t sample = 0;  // WHY: Draw tick lines from sample via overlayColumnX(), not pixelX: pixelX is only for label layout.
+  double layoutPixelX = 0.0;
+  int64_t sample = 0;
   bool major = false;
   std::string label;
   double labelPixelX = 0.0;

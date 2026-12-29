@@ -28,9 +28,9 @@ uint8_t presentOf(const std::optional<uint64_t>& trigger_origin, const std::opti
 }
 
 uint64_t wordOfBytes(std::span<const uint8_t> bytes, uint64_t word, uint64_t samples) {
+  const uint64_t bytes_there_are = (samples + 7) / 8;
   const uint64_t first = word * 8;
-  // WHY: Stop at the tail's last byte: a channel's bytes can end there, and a whole word would read past them.
-  const uint64_t end = (std::min)(first + 8, (samples + 7) / 8);
+  const uint64_t end = (std::min)(first + 8, bytes_there_are);
   uint64_t value = 0;
   for (uint64_t b = first; b < end; ++b) value |= uint64_t{bytes[static_cast<size_t>(b)]} << (8 * (b - first));
   const uint64_t bits = samples - word * kWordSamples;
@@ -94,10 +94,8 @@ bool PublishedCaptureSnapshot::store(CaptureExtent extent, std::optional<uint64_
   const uint64_t origin = trigger_origin.value_or(0);
   const uint64_t index = trigger_sample_index.value_or(0);
   if (holds(extent, present, origin, index, tail_samples)) return false;
-  // WHY: One writer at a time (the caller's lock): the sequence is bumped by plain stores, not read-modify-write.
   const uint64_t sequence = sequence_.load(std::memory_order_relaxed);
   sequence_.store(sequence + 1, std::memory_order_relaxed);
-  // WHY: The release fence keeps the field stores below from moving before the odd sequence store.
   std::atomic_thread_fence(std::memory_order_release);
   first_sample_.store(extent.first_sample, std::memory_order_relaxed);
   count_.store(extent.count, std::memory_order_relaxed);
@@ -149,14 +147,14 @@ CaptureSnapshot PublishedCaptureSnapshot::readInto(CaptureTail* tail) const {
     const uint64_t index = trigger_sample_index_.load(std::memory_order_relaxed);
     const uint8_t present = present_.load(std::memory_order_relaxed);
     const bool copy = tail != nullptr && tail->generation != generation;
-    const uint64_t tail_samples = copy ? tail_samples_.load(std::memory_order_relaxed) : 0;
+    const uint64_t tail_samples = tail_samples_.load(std::memory_order_relaxed);
     if (copy) copyTail(*tail, tail_samples);
-    // WHY: The acquire fence keeps the relaxed loads above from moving past the second sequence load.
     std::atomic_thread_fence(std::memory_order_acquire);
     if (sequence_.load(std::memory_order_relaxed) != before) continue;
     if ((present & kHasTriggerOrigin) != 0) snapshot.trigger_origin = origin;
     if ((present & kHasTriggerSampleIndex) != 0) snapshot.trigger_sample_index = index;
     snapshot.generation = generation;
+    snapshot.tail_samples = tail_samples;
     if (copy) {
       tail->generation = generation;
       tail->first_sample = snapshot.extent.first_sample + snapshot.extent.count;

@@ -28,10 +28,10 @@ class ExtentWaveformSource final : public WaveformSource {
   uint64_t summaryBlockSamples() const override;
   uint64_t summaryBlockPhase() const override;
   uint64_t summaryPendingBefore() const override;
-  std::optional<ColumnSummary> blockRange(uint32_t channel, uint64_t begin, uint64_t end) const override;
+  SeenLevels blockRange(uint32_t channel, uint64_t begin, uint64_t end) const override;
   bool level(uint32_t channel, uint64_t sample) const override;
-  std::optional<uint64_t> nextEdge(uint32_t channel, uint64_t from) const override;
-  std::optional<uint64_t> previousEdge(uint32_t channel, uint64_t from) const override;
+  std::optional<uint64_t> nextEdgeBefore(uint32_t channel, uint64_t from, uint64_t limit) const override;
+  std::optional<uint64_t> previousEdgeAfter(uint32_t channel, uint64_t from, uint64_t floor) const override;
 
  private:
   const WaveformSource& inner_;
@@ -49,8 +49,8 @@ class EmptyWaveformSource final : public WaveformSource {
   std::expected<void, std::string> summary(uint32_t channel, uint64_t begin, uint64_t end,
                                            std::span<ColumnSummary> out) const override;
   bool level(uint32_t, uint64_t) const override { return false; }
-  std::optional<uint64_t> nextEdge(uint32_t, uint64_t) const override { return std::nullopt; }
-  std::optional<uint64_t> previousEdge(uint32_t, uint64_t) const override { return std::nullopt; }
+  std::optional<uint64_t> nextEdgeBefore(uint32_t, uint64_t, uint64_t) const override { return std::nullopt; }
+  std::optional<uint64_t> previousEdgeAfter(uint32_t, uint64_t, uint64_t) const override { return std::nullopt; }
 
  private:
   uint32_t channels_;

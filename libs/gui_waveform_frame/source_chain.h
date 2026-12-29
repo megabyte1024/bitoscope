@@ -25,6 +25,23 @@ struct LiveSource {
   uint64_t requestedSamples = 0;
   std::span<const uint32_t> deviceChannels;
   uint64_t sampleRateMilliHz = 0;
+  bool waits = false;
+};
+
+bool liveHasSamples(const LiveSource& live);
+
+enum class TakeoverStep : uint8_t { None, TakesOver, GoesBack };
+enum class LanesAfterRun : uint8_t { Stay, OfRun, DecodeKept };
+
+class LiveTakeover {
+ public:
+  TakeoverStep follow(const LiveSource& live);
+  LanesAfterRun ended(bool runKept);
+  void reset() { generation_.reset(); }
+  bool taken() const { return generation_.has_value(); }
+
+ private:
+  std::optional<uint64_t> generation_;
 };
 
 struct KeptSource {
@@ -62,6 +79,7 @@ class WaveformSourceChain {
   void drop();
 
   bool snapshotAdvanced();
+  bool summaryGoesOn() const;
 
   Shows shows() const { return shows_; }
   const waveform_view::WaveformSource* source() const { return source_; }
@@ -74,9 +92,13 @@ class WaveformSourceChain {
   SourceChange syncLive(const LiveSource& live);
   SourceChange syncKept(const KeptSource& kept);
   SourceChange syncIdle(const IdleSource& idle);
+  bool endsAfterSamples(const LiveSource& live) const;
+  bool takesOver(const LiveSource& live) const;
+  void watch(const std::shared_ptr<capture::CaptureSession>& waiting);
 
   Shows shows_ = Shows::Nothing;
   std::shared_ptr<capture::CaptureSession> session_;
+  std::weak_ptr<capture::CaptureSession> waiting_;
   std::shared_ptr<const capture::RawCaptureBuffer> keptBuffer_;
   capture::CaptureExtent keptExtent_;
   uint64_t liveGeneration_ = 0;

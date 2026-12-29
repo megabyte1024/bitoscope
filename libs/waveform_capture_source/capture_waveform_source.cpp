@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <format>
 
 #include "pyramid.h"
 
@@ -27,7 +28,7 @@ uint64_t windowCacheSlots(uint64_t cacheBytesPerChannel, uint64_t windowBytes, u
 
 CaptureWaveformSource::CaptureWaveformSource(const capture::RawCaptureBuffer& buffer, uint64_t cacheBytesPerChannel)
     : buffer_(buffer),
-      chunkSamples_((std::max)(uint64_t{8}, uint64_t{buffer.plan().samplesPerWindow()})),
+      chunkSamples_((std::max)(uint64_t{8}, uint64_t{buffer.plan().samplesPackedTogether()})),
       slotsPerChannel_(windowCacheSlots(cacheBytesPerChannel, chunkSamples_ / 8,
                                         (buffer.plan().totalSamples() + chunkSamples_ - 1) / chunkSamples_)),
       states_(buffer.plan().channels()) {
@@ -68,7 +69,7 @@ uint64_t CaptureWaveformSource::sampleRateMilliHz() const { return buffer_.plan(
 std::expected<void, std::string> CaptureWaveformSource::summary(uint32_t channel, uint64_t begin, uint64_t end,
                                                                 std::span<waveform_view::ColumnSummary> out) const {
   if (channel >= channelCount()) {
-    return std::unexpected("channel " + std::to_string(channel) + " does not exist");
+    return std::unexpected(std::format("channel {} does not exist", channel));
   }
   std::vector<capture::Bucket>& scratch = stateOf(channel).scratch;
   scratch.assign(out.size(), capture::Bucket{});
@@ -85,36 +86,41 @@ uint64_t CaptureWaveformSource::summaryBlockSamples() const { return buffer_.has
 
 uint64_t CaptureWaveformSource::summaryPendingBefore() const { return buffer_.summaryPendingBefore(); }
 
-std::optional<waveform_view::ColumnSummary> CaptureWaveformSource::blockRange(uint32_t channel, uint64_t begin,
-                                                                             uint64_t end) const {
-  if (channel >= channelCount()) return std::nullopt;
-  const std::optional<capture::Bucket> exact = buffer_.pyramidRangeExact(channel, begin, end);
-  if (!exact.has_value()) return std::nullopt;
-  return waveform_view::ColumnSummary{exact->has_zero, exact->has_one};
+waveform_view::SeenLevels CaptureWaveformSource::blockRange(uint32_t channel, uint64_t begin, uint64_t end) const {
+  using waveform_view::SeenLevels;
+  static_assert(static_cast<uint8_t>(SeenLevels::One) == capture::kBucketHasOne);
+  static_assert(static_cast<uint8_t>(SeenLevels::Zero) == capture::kBucketHasZero);
+  if (channel >= channelCount()) return SeenLevels::Unknown;
+  return static_cast<SeenLevels>(buffer_.pyramidRangeExact(channel, begin, end));
 }
 
 const CaptureWaveformSource::Chunk* CaptureWaveformSource::chunkFor(uint32_t channel, uint64_t sample) const {
+  if (channel >= states_.size()) return nullptr;
+  ChannelState& state = stateOf(channel);
+  if (sample - state.lastFirst < state.lastSamples) return state.last;
   const uint64_t total = sampleCount();
-  if (channel >= states_.size() || sample >= total) return nullptr;
+  if (sample >= total) return nullptr;
   const uint64_t index = sample / chunkSamples_;
   const uint64_t first = index * chunkSamples_;
   const uint64_t samples = (std::min)(chunkSamples_, total - first);
-  ChannelState& state = stateOf(channel);
-  if (state.lastIndex == index && state.lastSamples == samples) return state.last;
   Chunk& slot = state.slots[static_cast<size_t>(index % slotsPerChannel_)];
   const auto remember = [&] {
     state.last = &slot;
-    state.lastIndex = index;
+    state.lastFirst = first;
     state.lastSamples = samples;
     return &slot;
   };
   if (slot.filled && slot.index == index && slot.samples == samples) return remember();
   state.lastSamples = 0;
+  const bool grown = slot.filled && slot.index == index && slot.samples < samples && slot.samples % 8 == 0;
+  const size_t have = grown ? slot.bytes.size() : 0;
   slot.filled = false;
   slot.bytes.resize(static_cast<size_t>((samples + 7) / 8));
-  auto whole = buffer_.readWholeWindow(channel, first, slot.bytes);
+  std::expected<bool, std::string> whole = false;
+  if (have == 0) whole = buffer_.readWholeWindow(channel, first, slot.bytes);
   if (whole.has_value() && !*whole) {
-    whole = buffer_.read(channel, first / 8, slot.bytes).transform([] { return true; });
+    whole = buffer_.read(channel, first / 8 + have, std::span<uint8_t>(slot.bytes).subspan(have))
+              .transform([] { return true; });
   }
   if (!whole) {
     state.lastReadError = std::move(whole.error());
@@ -194,91 +200,85 @@ std::optional<bool> CaptureWaveformSource::rangeHasOther(uint32_t channel, bool 
   return level ? scratch[0].has_zero : scratch[0].has_one;
 }
 
-void CaptureWaveformSource::dropMemosIfGrown(ChannelState& state) const {
-  const uint64_t total = sampleCount();
-  if (total != state.memoTotal) {
-    state.memoTotal = total;
-    state.nextMemo = Memo{};
-    state.previousMemo = Memo{};
-  }
-}
+std::optional<uint64_t> CaptureWaveformSource::searchForward(uint32_t channel, bool level, uint64_t begin,
+                                                             uint64_t end) const {
+  uint64_t s = begin;
+  const uint64_t unsummarizedTo = (std::min)((std::max)(roundUp(s, kBucket), roundUp(summaryPendingBefore(), kBucket)),
+                                             end);
+  if (auto found = scanForward(channel, level, s, unsummarizedTo)) return found;
+  s = (std::max)(s, unsummarizedTo);
 
-std::optional<uint64_t> CaptureWaveformSource::nextEdge(uint32_t channel, uint64_t from) const {
-  const uint64_t total = sampleCount();
-  if (channel >= channelCount() || from >= total || from + 1 >= total) return std::nullopt;
-  ChannelState& state = stateOf(channel);
-  dropMemosIfGrown(state);
-  Memo& memo = state.nextMemo;
-  if (memo.valid && memo.from <= from && (!memo.edge.has_value() || from < *memo.edge)) return memo.edge;
-
-  const bool current = level(channel, from);
-  const auto remember = [&](std::optional<uint64_t> edge) {
-    memo = Memo{true, from, edge};
-    return edge;
-  };
-
-  uint64_t s = from + 1;
-  const uint64_t bucketEnd = (std::min)(roundUp(s, kBucket), total);
-  if (auto edge = scanForward(channel, current, s, bucketEnd)) return remember(edge);
-  s = bucketEnd;
-
-  while (s < total) {
+  while (s < end) {
     uint64_t span = kBucket;
-    while (s % (span * kFanout) == 0 && s + span * kFanout <= total) span *= kFanout;
+    while (s % (span * kFanout) == 0 && s + span * kFanout <= end) span *= kFanout;
     for (;;) {
-      const uint64_t end = (std::min)(s + span, total);
-      if (end - s < kBucket) return remember(scanForward(channel, current, s, total));
-      const std::optional<bool> other = rangeHasOther(channel, current, s, end);
-      if (!other.has_value()) return remember(scanForward(channel, current, s, total));
+      const uint64_t to = (std::min)(s + span, end);
+      if (to - s < kBucket) return scanForward(channel, level, s, end);
+      const std::optional<bool> other = rangeHasOther(channel, level, s, to);
+      if (!other.has_value()) return scanForward(channel, level, s, end);
       if (!*other) {
-        s = end;
+        s = to;
         break;
       }
-      if (span == kBucket) return remember(scanForward(channel, current, s, end));
+      if (span == kBucket) return scanForward(channel, level, s, to);
       span /= kFanout;
     }
   }
-  return remember(std::nullopt);
+  return std::nullopt;
 }
 
-std::optional<uint64_t> CaptureWaveformSource::previousEdge(uint32_t channel, uint64_t from) const {
+std::optional<uint64_t> CaptureWaveformSource::searchBackward(uint32_t channel, bool level, uint64_t begin,
+                                                              uint64_t end) const {
+  uint64_t s = (std::max)(end - end % kBucket, begin);
+  if (auto found = scanBackward(channel, level, s, end)) return found;
+
+  const uint64_t summarizedFrom = roundUp((std::max)(begin, summaryPendingBefore()), kBucket);
+  while (s > summarizedFrom) {
+    uint64_t span = kBucket;
+    while (s % (span * kFanout) == 0 && s - summarizedFrom >= span * kFanout) span *= kFanout;
+    for (;;) {
+      const uint64_t from = s - span;
+      const std::optional<bool> other = rangeHasOther(channel, level, from, s);
+      if (!other.has_value()) return scanBackward(channel, level, begin, s);
+      if (!*other) {
+        s = from;
+        break;
+      }
+      if (span == kBucket) return scanBackward(channel, level, from, s);
+      span /= kFanout;
+    }
+  }
+  return scanBackward(channel, level, begin, s);
+}
+
+std::optional<uint64_t> CaptureWaveformSource::nextEdgeBefore(uint32_t channel, uint64_t from, uint64_t limit) const {
+  limit = (std::min)(limit, sampleCount());
+  if (channel >= channelCount() || from >= limit || from + 1 >= limit) return std::nullopt;
+  Memo& memo = stateOf(channel).nextMemo;
+  const bool known = memo.valid && memo.from <= from && from < memo.searchedTo;
+  if (!known) memo = Memo{true, from, from + 1, std::nullopt};
+  if (!memo.edge.has_value() && memo.searchedTo < limit) {
+    memo.edge = searchForward(channel, level(channel, from), memo.searchedTo, limit);
+    memo.searchedTo = memo.edge.value_or(limit);
+  }
+  return memo.edge.has_value() && *memo.edge < limit ? memo.edge : std::nullopt;
+}
+
+std::optional<uint64_t> CaptureWaveformSource::previousEdgeAfter(uint32_t channel, uint64_t from,
+                                                                 uint64_t floor) const {
   const uint64_t total = sampleCount();
   if (channel >= channelCount() || total == 0) return std::nullopt;
   from = (std::min)(from, total - 1);
-  if (from == 0) return std::nullopt;
-  ChannelState& state = stateOf(channel);
-  dropMemosIfGrown(state);
-  Memo& memo = state.previousMemo;
-  if (memo.valid && from <= memo.from && (!memo.edge.has_value() || from >= *memo.edge)) return memo.edge;
-
-  const bool current = level(channel, from);
-  const auto remember = [&](std::optional<uint64_t> edge) {
-    memo = Memo{true, from, edge};
-    return edge;
-  };
-  const auto after = [](std::optional<uint64_t> sample) {
-    return sample.has_value() ? std::optional<uint64_t>(*sample + 1) : std::nullopt;
-  };
-
-  uint64_t s = from - from % kBucket;
-  if (auto found = scanBackward(channel, current, s, from)) return remember(after(found));
-
-  while (s > 0) {
-    uint64_t span = kBucket;
-    while (s % (span * kFanout) == 0 && s >= span * kFanout) span *= kFanout;
-    for (;;) {
-      const uint64_t begin = s - span;
-      const std::optional<bool> other = rangeHasOther(channel, current, begin, s);
-      if (!other.has_value()) return remember(after(scanBackward(channel, current, 0, s)));
-      if (!*other) {
-        s = begin;
-        break;
-      }
-      if (span == kBucket) return remember(after(scanBackward(channel, current, begin, s)));
-      span /= kFanout;
-    }
+  if (from <= floor) return std::nullopt;
+  Memo& memo = stateOf(channel).previousMemo;
+  const bool known = memo.valid && from <= memo.from && from >= memo.searchedTo;
+  if (!known) memo = Memo{true, from, from, std::nullopt};
+  if (!memo.edge.has_value() && memo.searchedTo > floor) {
+    const std::optional<uint64_t> other = searchBackward(channel, level(channel, from), floor, memo.searchedTo);
+    if (other.has_value()) memo.edge = *other + 1;
+    memo.searchedTo = memo.edge.value_or(floor);
   }
-  return remember(std::nullopt);
+  return memo.edge.has_value() && *memo.edge > floor ? memo.edge : std::nullopt;
 }
 
 }

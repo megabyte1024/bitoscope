@@ -155,10 +155,26 @@ void FrameTimes::commitFrame(std::uint64_t frame, bool distorted) {
   pendingOpen_ = false;
 }
 
-void FrameTimes::mark() { markSequence_ = committed_ + (pendingOpen_ ? 1 : 0); }
+void FrameTimes::beginRound(std::uint64_t nowNs) {
+  endRound(nowNs);
+  roundBeganNs_ = nowNs;
+}
+
+void FrameTimes::endRound(std::uint64_t nowNs) {
+  if (roundBeganNs_ && nowNs > *roundBeganNs_) longestRoundNs_ = std::max(longestRoundNs_, nowNs - *roundBeganNs_);
+  roundBeganNs_.reset();
+}
+
+void FrameTimes::discardRound() { roundBeganNs_.reset(); }
+
+void FrameTimes::mark() {
+  markSequence_ = committed_ + (pendingOpen_ ? 1 : 0);
+  longestRoundNs_ = 0;
+}
 
 FrameTimesSummary FrameTimes::summarize(FrameSelection selection) const {
   FrameTimesSummary summary;
+  summary.longestRoundNs = longestRoundNs_;
   std::uint64_t begin = 0;
   switch (selection.kind) {
   case FrameSelection::Kind::SinceMark:

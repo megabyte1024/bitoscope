@@ -16,7 +16,6 @@ namespace bitoscope::gui::linux_platform {
 
 namespace {
 
-// WHY: libX11 is loaded with dlopen as GLFW does: the program must start on a system without it.
 struct Xlib {
   decltype(&XInternAtom) internAtom = nullptr;
   decltype(&XChangeProperty) changeProperty = nullptr;

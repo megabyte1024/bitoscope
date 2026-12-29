@@ -35,11 +35,10 @@ class CaptureWaveformSource final : public waveform_view::WaveformSource {
                                            std::span<waveform_view::ColumnSummary> out) const override;
   uint64_t summaryBlockSamples() const override;
   uint64_t summaryPendingBefore() const override;
-  std::optional<waveform_view::ColumnSummary> blockRange(uint32_t channel, uint64_t begin,
-                                                         uint64_t end) const override;
+  waveform_view::SeenLevels blockRange(uint32_t channel, uint64_t begin, uint64_t end) const override;
   bool level(uint32_t channel, uint64_t sample) const override;
-  std::optional<uint64_t> nextEdge(uint32_t channel, uint64_t from) const override;
-  std::optional<uint64_t> previousEdge(uint32_t channel, uint64_t from) const override;
+  std::optional<uint64_t> nextEdgeBefore(uint32_t channel, uint64_t from, uint64_t limit) const override;
+  std::optional<uint64_t> previousEdgeAfter(uint32_t channel, uint64_t from, uint64_t floor) const override;
 
   uint64_t chunksDecoded() const;
   uint64_t chunksDecodedOn(uint32_t channel) const;
@@ -56,17 +55,17 @@ class CaptureWaveformSource final : public waveform_view::WaveformSource {
   struct Memo {
     bool valid = false;
     uint64_t from = 0;
+    uint64_t searchedTo = 0;
     std::optional<uint64_t> edge;
   };
 
   struct alignas(64) ChannelState {
     std::vector<Chunk> slots;
     const Chunk* last = nullptr;
-    uint64_t lastIndex = 0;
+    uint64_t lastFirst = 0;
     uint64_t lastSamples = 0;
     uint64_t chunksDecoded = 0;
     std::optional<std::string> lastReadError;
-    uint64_t memoTotal = 0;
     Memo nextMemo;
     Memo previousMemo;
     std::vector<capture::Bucket> scratch;
@@ -75,9 +74,10 @@ class CaptureWaveformSource final : public waveform_view::WaveformSource {
   ChannelState& stateOf(uint32_t channel) const { return states_[channel]; }
 
   const Chunk* chunkFor(uint32_t channel, uint64_t sample) const;
-  void dropMemosIfGrown(ChannelState& state) const;
   std::optional<uint64_t> scanForward(uint32_t channel, bool level, uint64_t begin, uint64_t end) const;
   std::optional<uint64_t> scanBackward(uint32_t channel, bool level, uint64_t begin, uint64_t end) const;
+  std::optional<uint64_t> searchForward(uint32_t channel, bool level, uint64_t begin, uint64_t end) const;
+  std::optional<uint64_t> searchBackward(uint32_t channel, bool level, uint64_t begin, uint64_t end) const;
   std::optional<bool> rangeHasOther(uint32_t channel, bool level, uint64_t begin, uint64_t end) const;
 
   const capture::RawCaptureBuffer& buffer_;

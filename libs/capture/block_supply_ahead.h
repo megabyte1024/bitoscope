@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -26,7 +27,8 @@ class BlockSupplyAhead final : public ArenaBlockSupply {
   BlockSupplyAhead(const BlockSupplyAhead&) = delete;
   BlockSupplyAhead& operator=(const BlockSupplyAhead&) = delete;
 
-  std::expected<std::shared_ptr<uint8_t[]>, BlockRefusal> supply(uint64_t index, uint64_t bytes) override;
+  std::expected<std::shared_ptr<uint8_t[]>, BlockRefusal> supply(uint64_t index, uint64_t bytes,
+                                                                  const EndAskedFn& end_asked = {}) override;
 
   void prepare(uint64_t index, uint64_t bytes) override;
 
@@ -34,20 +36,24 @@ class BlockSupplyAhead final : public ArenaBlockSupply {
 
   void close();
 
+  bool waitsForTest() const;
+
  private:
   using Taken = std::expected<std::shared_ptr<uint8_t[]>, BlockRefusal>;
 
+  bool abandoned() const { return abandoned_.load(std::memory_order_acquire); }
   void joinHelper();
 
   ArenaBlockSupply* inner_ = nullptr;
   std::chrono::milliseconds wait_limit_;
   ClearingThreads* threads_ = nullptr;
   SystemClearingThreads system_threads_;
-  std::mutex mutex_;
+  mutable std::mutex mutex_;
   std::condition_variable taken_cv_;
   std::optional<uint64_t> ahead_index_;
   std::optional<Taken> ahead_;
-  bool abandoned_ = false;
+  bool waits_ = false;
+  std::atomic<bool> abandoned_{false};
   std::thread helper_;
 };
 

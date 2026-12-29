@@ -21,11 +21,8 @@ void selectOneChannel(std::vector<bool>& selected);
 
 bool selectOnlyChannels(std::vector<bool>& selected, const std::vector<std::uint32_t>& channels);
 
-std::vector<std::uint32_t> visibleChannels(const std::vector<bool>& selected);
-
-std::uint64_t channelSelectionMask(const std::vector<bool>& selected);
-
-std::vector<std::uint32_t> visibleLanes(const std::vector<std::uint32_t>& laneDevice, const std::vector<bool>& selected);
+std::vector<std::uint32_t> visibleLanes(const std::vector<std::uint32_t>& laneDevice,
+                                        const std::vector<bool>& selected);
 
 std::vector<std::uint32_t> shownLanes(std::size_t laneCount, const std::vector<bool>& shown);
 

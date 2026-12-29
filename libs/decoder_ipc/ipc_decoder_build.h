@@ -14,19 +14,24 @@
 
 namespace bitoscope::ipc::decoder {
 
+struct Marks {
+  uint64_t settled = 0;
+  uint64_t told = 0;
+};
+
 inline wire::decoder::DecoderEvent::Builder eventRoot(capnp::MessageBuilder& message, uint64_t jobId,
-                                                      uint64_t settled) {
+                                                      const Marks& marks) {
   auto root = message.initRoot<wire::decoder::DecoderEvent>();
   root.setJobId(jobId);
-  root.setSettled(settled);
+  root.setSettled(marks.settled);
+  root.setTold(marks.told);
   return root;
 }
 
 template <class Annotations, class ValueOf>
-void buildAnnotationEvent(capnp::MessageBuilder& message, uint64_t jobId, uint64_t settled,
+void buildAnnotationEvent(capnp::MessageBuilder& message, uint64_t jobId, const Marks& marks,
                           const Annotations& batch, const ValueOf& valueOf) {
-  // WHY: Initialized even when empty: the list is what selects the union member.
-  auto out = eventRoot(message, jobId, settled).initAnnotations(static_cast<unsigned>(batch.size()));
+  auto out = eventRoot(message, jobId, marks).initAnnotations(static_cast<unsigned>(batch.size()));
   for (unsigned i = 0; i < out.size(); ++i) {
     const auto& a = batch[i];
     auto element = out[i];
@@ -52,9 +57,9 @@ void buildItems(capnp::List<wire::decoder::StreamItem>::Builder out, const Items
 }
 
 template <class Items>
-void buildItemEvent(capnp::MessageBuilder& message, uint64_t jobId, uint64_t settled, std::string_view output,
+void buildItemEvent(capnp::MessageBuilder& message, uint64_t jobId, const Marks& marks, std::string_view output,
                     const Items& items) {
-  auto out = eventRoot(message, jobId, settled).initItems();
+  auto out = eventRoot(message, jobId, marks).initItems();
   if (!output.empty()) {
     auto name = out.initOutput(static_cast<unsigned>(output.size()));
     std::copy(output.begin(), output.end(), name.begin());

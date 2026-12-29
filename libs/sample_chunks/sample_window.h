@@ -99,12 +99,12 @@ class WindowPool {
   WindowPool(const WindowPool&) = delete;
   WindowPool& operator=(const WindowPool&) = delete;
 
-  // WHY: Lock-free on purpose: release() runs on any consumer thread, and a mutex here could make acquire() wait.
   std::optional<WindowLease> acquire() {
     if (released_.load(std::memory_order_acquire)) return std::nullopt;
     for (size_t i = 0; i < slots_.size(); ++i) {
       if (slots_[i].in_use.load(std::memory_order_relaxed)) continue;
       if (!slots_[i].in_use.exchange(true, std::memory_order_acquire)) {
+        if (i >= used_.load(std::memory_order_relaxed)) used_.store(i + 1, std::memory_order_relaxed);
         slots_[i].info = WindowInfo{};
         return WindowLease(this, i);
       }
@@ -112,12 +112,10 @@ class WindowPool {
     return std::nullopt;
   }
 
-  // WHY: No lost wake-up: release() frees slot, bumps releases_, then notifies if a waiter announced itself;
-  // the waiter reads releases_ before its scan and again under wait_mutex_.
   std::expected<WindowLease, WaitEnd> acquireWaiting(const WaitLimit& limit = {}) {
     std::optional<uint64_t> started;
     for (;;) {
-      const uint32_t seen = releases_.load(std::memory_order_seq_cst);
+      const uint32_t seen_before_scan = releases_.load(std::memory_order_seq_cst);
       if (auto lease = acquire()) return std::move(*lease);
       if (limit.abandoned() || released_.load(std::memory_order_acquire)) return std::unexpected(WaitEnd::Abandoned);
       if (!started) started = limit.startedAt();
@@ -126,7 +124,7 @@ class WindowPool {
       {
         std::unique_lock lock(wait_mutex_);
         wait_cv_.wait_for(lock, limit.poll, [&] {
-          return releases_.load(std::memory_order_seq_cst) != seen || limit.abandoned();
+          return releases_.load(std::memory_order_seq_cst) != seen_before_scan || limit.abandoned();
         });
       }
       waiters_.fetch_sub(1, std::memory_order_seq_cst);
@@ -141,7 +139,6 @@ class WindowPool {
   uint32_t capacity() const { return static_cast<uint32_t>(slots_.size()); }
 
   void releaseStorage() {
-    // WHY: Set released_ BEFORE freeing: a concurrent acquire() must not hand out a slot whose storage is gone.
     released_.store(true, std::memory_order_release);
     for (Slot& slot : slots_) {
       if (!slot.in_use.load(std::memory_order_acquire)) slot.storage.reset();
@@ -155,6 +152,8 @@ class WindowPool {
     }
     return bytes;
   }
+
+  uint64_t usedBytes() const { return uint64_t{used_.load(std::memory_order_relaxed)} * slot_bytes_; }
 
   uint32_t available() const {
     uint32_t free_count = 0;
@@ -176,9 +175,12 @@ class WindowPool {
     std::atomic<bool> in_use{false};
   };
 
-  // WHY: The slot is freed BEFORE releases_ is bumped: acquireWaiting()'s no-lost-wake-up argument needs that order.
   void release(size_t slot) {
     slots_[slot].in_use.store(false, std::memory_order_release);
+    tellWaitersThatSlotIsFree();
+  }
+
+  void tellWaitersThatSlotIsFree() {
     releases_.fetch_add(1, std::memory_order_seq_cst);
     if (waiters_.load(std::memory_order_seq_cst) != 0) wakeWaiters();
   }
@@ -194,6 +196,7 @@ class WindowPool {
   uint32_t bytes_per_channel_;
   size_t slot_bytes_;
   std::vector<Slot> slots_;
+  std::atomic<size_t> used_{0};
   std::atomic<uint32_t> releases_{0};
   std::atomic<uint32_t> waiters_{0};
   std::atomic<bool> released_{false};

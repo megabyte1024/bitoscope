@@ -8,15 +8,16 @@
 #include <map>
 #include <utility>
 
+#include "column_of_sample.h"
+
 namespace bitoscope::waveform_view {
 
-namespace {
+using annotation_groups::AnnotationGroups;
+using annotation_groups::AnnotationReader;
+using annotation_groups::AnnotationRef;
+using annotation_groups::CoverageBounds;
 
-// WHY: quotient() repeats layoutAnnotationRow()'s expression on the same doubles: a column must not differ by
-// rounding.
-double quotient(std::uint64_t sample, double firstVisibleSample, double samplesPerPixel) {
-  return (static_cast<double>(sample) - firstVisibleSample) / samplesPerPixel;
-}
+namespace {
 
 struct Edge {
   std::size_t next = 0;
@@ -27,13 +28,11 @@ struct Edge {
 
 std::size_t nextPast(AnnotationReader& reader, std::size_t g, std::size_t from, double x, double first, double spp,
                      std::size_t& probes) {
-  // WHY: Search the begins, not the ends: spans are disjoint and in order, so only the span just before x can end
-  // past it.
   const std::size_t past = reader.firstBeginNotBefore(
-    g, from, [&](std::uint64_t begin) { return quotient(begin, first, spp) <= x; }, probes);
+    g, from, [&](std::uint64_t begin) { return columnOfSample(begin, first, spp) <= x; }, probes);
   if (past > from) {
     ++probes;
-    if (quotient(reader.end(g, past - 1), first, spp) > x) return past - 1;
+    if (columnOfSample(reader.end(g, past - 1), first, spp) > x) return past - 1;
   }
   return past;
 }
@@ -112,7 +111,6 @@ ColumnDecision decideColumn(const LaneCoverage& coverage, std::span<const Track>
     others = (std::max)(others, b.upper);
     if (b.upper > 0 && tracks[t].cls != tracks[lead].cls) oneClass = false;
   }
-  // WHY: Strictly more: at equal bounds the samples can tie, and a tie goes to the first track, not the lead.
   if (leadLower > others || oneClass) return {true, tracks[lead].cls};
   return {};
 }
@@ -142,7 +140,7 @@ RowSummary summarizeTracks(AnnotationReader& reader, const LaneCoverage& coverag
         track.edge = edgeAt(reader, track.group, from, right, first, spp, out.probes);
         track.at = right;
         const bool touched =
-          from.next < groups.groupSize(track.group) && quotient(from.nextBegin, first, spp) < right;
+          from.next < groups.groupSize(track.group) && columnOfSample(from.nextBegin, first, spp) < right;
         if (!touched) continue;
         const double samples = (std::max)(0.0, track.edge.samples - from.samples);
         if (!best || samples > bestSamples) {
@@ -213,10 +211,10 @@ std::size_t firstSpanPast(const AnnotationGroups& groups, std::size_t g, double 
 std::size_t firstSpanPast(AnnotationReader& reader, std::size_t g, double x, double firstVisibleSample,
                           double samplesPerPixel, std::size_t& probes) {
   const std::size_t past = reader.firstBeginNotBeforeByTable(
-    g, [&](std::uint64_t begin) { return quotient(begin, firstVisibleSample, samplesPerPixel) <= x; }, probes);
+    g, [&](std::uint64_t begin) { return columnOfSample(begin, firstVisibleSample, samplesPerPixel) <= x; }, probes);
   if (past > 0) {
     ++probes;
-    if (quotient(reader.end(g, past - 1), firstVisibleSample, samplesPerPixel) > x) return past - 1;
+    if (columnOfSample(reader.end(g, past - 1), firstVisibleSample, samplesPerPixel) > x) return past - 1;
   }
   return past;
 }
@@ -243,9 +241,8 @@ std::optional<AnnotationRef> rowAnnotationAt(AnnotationReader& reader, std::uint
   std::optional<AnnotationRef> best;
   double bestSamples = 0.0;
   for (const std::size_t g : shownGroups(groups, row, visibility)) {
-    // WHY: Hover repeats summarizeRow()'s arithmetic so it names the class drawn under the pointer.
     const Edge from = edgeAt(reader, g, Edge{}, left, first, spp, probes);
-    if (from.next >= groups.groupSize(g) || !(quotient(from.nextBegin, first, spp) < right)) continue;
+    if (from.next >= groups.groupSize(g) || !(columnOfSample(from.nextBegin, first, spp) < right)) continue;
     const double samples = (std::max)(0.0, edgeAt(reader, g, from, right, first, spp, probes).samples - from.samples);
     if (!best || samples > bestSamples) {
       best = AnnotationRef{static_cast<std::uint32_t>(g), from.next};
@@ -276,7 +273,27 @@ std::vector<ColumnRun> withoutColumns(std::span<const ColumnRun> runs, std::span
   return out;
 }
 
-std::vector<ColumnRun> solidRuns(std::span<const ColumnRun> runs) {
+namespace {
+
+std::uint32_t blockClass(const std::map<std::uint32_t, std::uint64_t>& amounts,
+                         std::span<const std::uint32_t> errorClasses) {
+  const auto isError = [&](std::uint32_t cls) { return std::ranges::contains(errorClasses, cls); };
+  const bool onlyErrors = std::ranges::all_of(amounts, [&](const auto& amount) { return isError(amount.first); });
+  std::optional<std::uint32_t> best;
+  std::uint64_t most = 0;
+  for (const auto& [cls, amount] : amounts) {
+    if (!onlyErrors && isError(cls)) continue;
+    if (!best || amount > most) {
+      most = amount;
+      best = cls;
+    }
+  }
+  return *best;
+}
+
+}
+
+std::vector<ColumnRun> solidRuns(std::span<const ColumnRun> runs, std::span<const std::uint32_t> errorClasses) {
   std::vector<ColumnRun> out;
   std::size_t i = 0;
   while (i < runs.size()) {
@@ -286,35 +303,19 @@ std::vector<ColumnRun> solidRuns(std::span<const ColumnRun> runs) {
     for (std::size_t k = i; k < end; ++k) {
       columns[runs[k].cls] += static_cast<std::uint64_t>(runs[k].lastColumn) - runs[k].firstColumn + 1;
     }
-    std::uint32_t best = runs[i].cls;
-    std::uint64_t most = 0;
-    for (const auto& [cls, count] : columns) {
-      if (count > most) {
-        most = count;
-        best = cls;
-      }
-    }
-    out.push_back({runs[i].firstColumn, runs[end - 1].lastColumn, best});
+    out.push_back({runs[i].firstColumn, runs[end - 1].lastColumn, blockClass(columns, errorClasses)});
     i = end;
   }
   return out;
 }
 
-std::vector<ColumnRun> solidBlocks(std::span<const CondensedMark> marks) {
+std::vector<ColumnRun> solidBlocks(std::span<const CondensedMark> marks, std::span<const std::uint32_t> errorClasses) {
   std::vector<ColumnRun> out;
   std::map<std::uint32_t, std::uint64_t> samples;
   std::uint32_t first = 0;
   std::uint32_t last = 0;
   const auto close = [&] {
-    std::uint32_t best = samples.begin()->first;
-    std::uint64_t most = 0;
-    for (const auto& [cls, count] : samples) {
-      if (count > most) {
-        most = count;
-        best = cls;
-      }
-    }
-    out.push_back({first, last, best});
+    out.push_back({first, last, blockClass(samples, errorClasses)});
     samples.clear();
   };
   for (const CondensedMark& mark : marks) {

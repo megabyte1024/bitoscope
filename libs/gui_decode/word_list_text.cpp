@@ -30,21 +30,21 @@ std::optional<WordListSource> wordListSource(const std::vector<bitoscope::decode
   return std::nullopt;
 }
 
-WordListText composeWordListText(const bitoscope::waveform_view::AnnotationGroups& groups, WordListSource source,
+WordListText composeWordListText(const bitoscope::annotation_groups::AnnotationGroups& groups, WordListSource source,
                                  std::uint64_t begin, std::uint64_t end,
                                  const std::vector<bitoscope::decode::AnnotationClass>& classes,
                                  const bitoscope::decode::OptionMap& options,
                                  const bitoscope::decode::NumberFormat& format, std::size_t maxChars) {
-  bitoscope::waveform_view::AnnotationReader reader(groups);
+  bitoscope::annotation_groups::AnnotationReader reader(groups);
   return composeWordListText(reader, source, begin, end, classes, options, format, maxChars);
 }
 
-WordListText composeWordListText(bitoscope::waveform_view::AnnotationReader& reader, WordListSource source,
+WordListText composeWordListText(bitoscope::annotation_groups::AnnotationReader& reader, WordListSource source,
                                  std::uint64_t begin, std::uint64_t end,
                                  const std::vector<bitoscope::decode::AnnotationClass>& classes,
                                  const bitoscope::decode::OptionMap& options,
                                  const bitoscope::decode::NumberFormat& format, std::size_t maxChars) {
-  const bitoscope::waveform_view::AnnotationGroups& groups = reader.groups();
+  const bitoscope::annotation_groups::AnnotationGroups& groups = reader.groups();
   WordListText result;
   if (begin >= end) return result;
   const std::optional<std::size_t> group = groups.findGroup(source.row, source.cls);

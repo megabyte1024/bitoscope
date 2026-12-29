@@ -8,22 +8,31 @@
 #include <bit>
 #include <chrono>
 #include <cstdio>
+#include <exception>
 #include <format>
 #include <functional>
+#include <memory>
+#include <stop_token>
 #include <string_view>
 #include <utility>
 
 #include "arena_growth.h"
+#include "asked_decoders.h"
 #include "block_supply_ahead.h"
 #include "bulk_ring.h"
 #include "capture_planning.h"
+#include "free_worker.h"
 #include "heap_trim.h"
 #include "la_pipe_client.h"
+#include "mul_div.h"
 #include "raw_capture_buffer.h"
 #include "ring_pump.h"
 #include "start_messages.h"
+#include "triggered_window.h"
 
 namespace bitoscope::acquisition {
+
+using fixed_math::mulDivFloor;
 
 using bitoscope::capture::CaptureStatus;
 
@@ -35,13 +44,36 @@ std::string formatCaptureId(uint64_t id) {
 
 namespace detail {
 
-std::string describeEnd(CaptureStatus end, uint64_t inactivity_timeout_ms, std::optional<uint64_t> trigger_timeout_s) {
+namespace {
+
+std::string describeUnanswered(std::string_view why) {
+  return std::format("it is not known whether trigger had fired: {}", why);
+}
+
+std::string addedText(const std::optional<std::string>& text) {
+  return text ? std::format("; {}", *text) : std::string();
+}
+
+std::string secondsOf(const TriggerTimeout& timeout) {
+  return timeout.setting.empty() ? std::format("{} s", timeout.seconds)
+                                 : std::format("{} s ({})", timeout.seconds, timeout.setting);
+}
+
+}
+
+std::string describeEnd(CaptureStatus end, uint64_t inactivity_timeout_ms, std::optional<TriggerTimeout> trigger_timeout,
+                        const std::optional<std::string>& unanswered,
+                        const std::optional<std::string>& told_after_end) {
   switch (end) {
     case CaptureStatus::TimedOut:
-      return "no data for " + std::to_string(inactivity_timeout_ms) + " ms";
+      return std::format("no data for {} ms", inactivity_timeout_ms);
     case CaptureStatus::Interrupted:
-      if (trigger_timeout_s.has_value()) {
-        return "trigger did not fire within " + std::to_string(*trigger_timeout_s) + " s (--trigger-timeout)";
+      if (trigger_timeout.has_value() && unanswered.has_value()) {
+        return std::format("time for trigger was over after {}, and {}", secondsOf(*trigger_timeout),
+                           describeUnanswered(*unanswered));
+      }
+      if (trigger_timeout.has_value()) {
+        return std::format("trigger did not fire within {}{}", secondsOf(*trigger_timeout), addedText(told_after_end));
       }
       return "interrupted";
     case CaptureStatus::Full:
@@ -56,15 +88,26 @@ std::string describeEnd(CaptureStatus end, uint64_t inactivity_timeout_ms, std::
   return "capture ended early";
 }
 
+namespace {
+
+std::string describeCaptured(const bitoscope::capture::CaptureSummary& summary,
+                             const bitoscope::capture::CapturePlan& plan, std::string_view then) {
+  namespace pd = bitoscope::capture::plan_detail;
+  return std::format("captured {} of {} samples ({} of {}), then {}; nothing was saved",
+                     pd::withThousands(summary.stored_samples), pd::withThousands(summary.requested_samples),
+                     pd::formatDuration(summary.stored_samples, plan.sampleRateMilliHz()),
+                     pd::formatDuration(summary.requested_samples, plan.sampleRateMilliHz()), then);
+}
+
+}
+
 std::string describeEarlyEnd(const bitoscope::capture::CaptureSummary& summary,
                              const bitoscope::capture::CapturePlan& plan, uint64_t inactivity_timeout_ms,
-                             std::optional<uint64_t> trigger_timeout_s) {
-  namespace pd = bitoscope::capture::plan_detail;
-  return "captured " + pd::withThousands(summary.stored_samples) + " of " +
-         pd::withThousands(summary.requested_samples) + " samples (" +
-         pd::formatDuration(summary.stored_samples, plan.sampleRateMilliHz()) + " of " +
-         pd::formatDuration(summary.requested_samples, plan.sampleRateMilliHz()) + "), then " +
-         describeEnd(summary.end, inactivity_timeout_ms, trigger_timeout_s) + "; nothing was saved";
+                             std::optional<TriggerTimeout> trigger_timeout,
+                             const std::optional<std::string>& unanswered,
+                             const std::optional<std::string>& told_after_end) {
+  return describeCaptured(summary, plan,
+                          describeEnd(summary.end, inactivity_timeout_ms, trigger_timeout, unanswered, told_after_end));
 }
 
 std::optional<std::string> describeUntriggeredMemory(uint64_t samples_floor,
@@ -83,53 +126,108 @@ std::optional<std::string> describeUntriggeredMemory(uint64_t samples_floor,
 namespace {
 
 std::string countOf(uint64_t n, std::string_view what) {
-  return bitoscope::capture::plan_detail::withThousands(n) + " " + std::string(what) + (n == 1 ? " sample" : " samples");
+  return std::format("{} {}{}", bitoscope::capture::plan_detail::withThousands(n), what,
+                     n == 1 ? " sample" : " samples");
 }
 
-}
-
-std::expected<std::optional<std::string>, std::string> describeTriggeredMemory(
-    uint64_t samples_floor, const bitoscope::trigger::TriggerSpec& spec, const bitoscope::capture::CapturePlan& plan) {
+std::expected<std::optional<AcquireWarning>, std::string> answerTriggered(
+    uint64_t samples_floor, const bitoscope::trigger::TriggerRequest& spec, uint64_t trigger_lag,
+    const bitoscope::capture::CapturePlan& plan, const bitoscope::capture::ProgramWords& words) {
   namespace pd = bitoscope::capture::plan_detail;
   using bitoscope::capture::TriggeredMemoryAnswer;
   const uint64_t pre = spec.pre_trigger_samples;
   const uint64_t post = spec.post_trigger_samples;
   const uint64_t rate = plan.sampleRateMilliHz();
   const bitoscope::capture::TriggeredMemoryFit fit =
-      bitoscope::capture::triggeredMemoryFit(samples_floor, pre, post, plan.samplesPerWindow());
+      bitoscope::capture::triggeredMemoryFit(samples_floor, pre, post, plan.samplesPerWindow(),
+                                              bitoscope::capture::oldestHitSamples(trigger_lag, plan.samplesPerWindow()));
+  const std::string late =
+      trigger_lag == 0 ? std::string()
+                       : std::format(" and {} samples ({}) that arrive before decoder has answered",
+                                     pd::withThousands(trigger_lag), pd::formatDuration(trigger_lag, rate));
   switch (fit.answer) {
     case TriggeredMemoryAnswer::kRun:
-      return std::optional<std::string>{};
+      return std::nullopt;
     case TriggeredMemoryAnswer::kRefuse:
       return std::unexpected(std::format(
+          "could not reserve memory for triggered capture - nothing was started: "
           "memory for capture cannot hold pre-trigger history and trigger sample "
           "even if nothing packs: while trigger is awaited history is kept as whole raw "
-          "windows, and with {} ({}) it can need up to {} per channel ({}), depending on where "
-          "trigger falls in its {}-sample window, and {} ({}) fit; use shorter pre-trigger "
-          "(--pre-samples, --pre-time or --capture-ratio), lower rate, fewer channels, or "
-          "larger --memory-budget",
-          countOf(pre, "pre-trigger"), pd::formatDuration(pre, rate),
-          pd::withThousands(fit.needed_samples) + " samples", pd::formatDuration(fit.needed_samples, rate),
-          pd::withThousands(plan.samplesPerWindow()), pd::withThousands(fit.usable_samples) + " samples",
-          pd::formatDuration(fit.usable_samples, rate)));
+          "windows, and with {} ({}){} it can need up to {} per channel ({}), depending on where "
+          "trigger falls in its {}-sample window, and {} ({}) fit; {}",
+          countOf(pre, "pre-trigger"), pd::formatDuration(pre, rate), late,
+          std::format("{} samples", pd::withThousands(fit.needed_samples)), pd::formatDuration(fit.needed_samples, rate),
+          pd::withThousands(plan.samplesPerWindow()), std::format("{} samples", pd::withThousands(fit.usable_samples)),
+          pd::formatDuration(fit.usable_samples, rate),
+          bitoscope::capture::useOneOrFreeMemory(
+              {words.shorter_pre_trigger, words.lower_rate, words.fewer_channels, words.larger_budget})));
     case TriggeredMemoryAnswer::kWarn:
       break;
   }
   const std::string floor =
-      countOf(fit.post_floor, "post-trigger") + " (" + pd::formatDuration(fit.post_floor, rate) + ")";
-  const std::string held = pre == 0 ? "at least " + floor
-                                    : "all " + countOf(pre, "pre-trigger") + " (" + pd::formatDuration(pre, rate) +
-                                          ") and at least " + floor;
-  return std::optional<std::string>{std::format(
-      "possibly not all data will be acquired: {} fit even if nothing packs; more will fit as "
-      "data compresses ({}, {} requested)",
-      held, countOf(post, "post-trigger"), pd::formatDuration(post, rate))};
+      std::format("{} ({})", countOf(fit.post_floor, "post-trigger"), pd::formatDuration(fit.post_floor, rate));
+  const std::string held = pre == 0 ? std::format("at least {}", floor)
+                                    : std::format("all {} ({}) and at least {}", countOf(pre, "pre-trigger"),
+                                                  pd::formatDuration(pre, rate), floor);
+  return AcquireWarning{AcquireWarning::Kind::Floor,
+                        std::format("possibly not all data will be acquired: {} fit even if nothing packs; more will fit as "
+                                    "data compresses ({}, {} requested)",
+                                    held, countOf(post, "post-trigger"), pd::formatDuration(post, rate)),
+                        fit.post_floor};
 }
 
-std::expected<bitoscope::capture::MemoryShortfall, std::string> describeShortfall(
+std::expected<std::optional<AcquireWarning>, std::string> answerFromFloor(
+    const bitoscope::capture::Reservation& reservation, const std::optional<bitoscope::trigger::TriggerRequest>& trigger,
+    uint64_t trigger_lag, bool taken_as_it_grows, const bitoscope::capture::ProgramWords& words) {
+  if (trigger) {
+    return answerTriggered(bitoscope::capture::historyRingSamples(reservation), *trigger, trigger_lag, reservation.plan,
+                           words);
+  }
+  auto floor = describeUntriggeredMemory(reservation.samplesFloor, reservation.plan, taken_as_it_grows);
+  if (!floor) return std::nullopt;
+  return AcquireWarning{AcquireWarning::Kind::Floor, std::move(*floor), reservation.samplesFloor};
+}
+
+uint64_t samplesThatSurelyFit(const std::expected<CapturePlanning, std::string>& planning, const AcquireRequest& request,
+                              const AcquisitionSeams& seams) {
+  if (!planning) return 0;
+  const auto counted = countedReservation(*planning);
+  if (!counted) return 0;
+  const auto answer = answerFromFloor(*counted, request.trigger, planning->decoders.historySamples,
+                                      planning->taken_as_it_grows, seams.words);
+  if (!answer) return 0;
+  if (*answer) return (*answer)->floor_samples.value_or(0);
+  return request.trigger ? request.trigger->post_trigger_samples : request.total_samples;
+}
+
+std::expected<CapturePlanning, std::string> planWithPackersThatFit(const AcquireRequest& request,
+                                                                   const SessionRequest& session,
+                                                                   const AcquisitionSeams& seams,
+                                                                   const trigger_items::SourceNeeds& decoders) {
+  const auto planWith = [&](uint32_t pack_workers) {
+    AcquireRequest with = request;
+    with.pack_workers = pack_workers;
+    return planSingleDevice(with, session, seams, decoders);
+  };
+  const uint32_t most = session.promised ? session.promised->pack_workers : request.pack_workers;
+  auto with_most = planWith(most);
+  if (most <= kMinPackWorkers) return with_most;
+  auto with_fewest = planWith(kMinPackWorkers);
+  const auto keepsPromise = [](const auto& planning) {
+    return planning && planning->settings.budget.promised == planning->shape.arena_target;
+  };
+  if (keepsPromise(with_fewest) && !keepsPromise(with_most)) return with_fewest;
+  const uint64_t fewest_leave = samplesThatSurelyFit(with_fewest, request, seams);
+  const uint64_t enough = (std::max)(uint64_t{1}, fewest_leave - fewest_leave / 4);
+  return samplesThatSurelyFit(with_most, request, seams) >= enough ? with_most : with_fewest;
+}
+
+}
+
+std::expected<bitoscope::capture::Shortfall, std::string> describeShortfall(
     const bitoscope::capture::CaptureSummary& summary, const bitoscope::capture::CaptureSession& capture,
-    const std::optional<bitoscope::trigger::TriggerSpec>& trigger) {
-  bitoscope::capture::MemoryShortfall shortfall;
+    const std::optional<bitoscope::trigger::TriggerRequest>& trigger) {
+  bitoscope::capture::Shortfall shortfall;
   shortfall.reason = summary.end == CaptureStatus::Stopped ? bitoscope::capture::ShortReason::StoppedByUser
                                                            : bitoscope::capture::ShortReason::Memory;
   shortfall.requested_samples = summary.requested_samples;
@@ -152,12 +250,10 @@ std::expected<bitoscope::capture::MemoryShortfall, std::string> describeShortfal
 namespace {
 
 std::string describeTally(const bitoscope::capture::CaptureSession& capture, uint64_t capture_id) {
-  return " (capture id " + formatCaptureId(capture_id) + "; " + std::to_string(capture.chunksReceived()) +
-         " chunk(s) of this capture arrived, " + std::to_string(capture.foreignChunks()) +
-         " of another capture ignored)";
+  return std::format(" (capture id {}; {} chunk(s) of this capture arrived, {} of another capture ignored)",
+                     formatCaptureId(capture_id), capture.chunksReceived(), capture.foreignChunks());
 }
 
-// WHY: Retry decision reads these flags, never the message text; only start-up loss is retried.
 struct AttemptError {
   std::optional<bitoscope::capture::FailureKind> kind;
   uint64_t lost_samples = 0;
@@ -174,20 +270,22 @@ struct AttemptError {
 std::string describeLostStart(const AttemptError& error, uint64_t inactivity_timeout_ms) {
   if (error.source_before_first_chunk) {
     const bool ended = error.kind == bitoscope::capture::FailureKind::EndedEarly;
-    return std::string(ended ? "driver ended stream before its first chunk - "
-                             : "driver failed capture before its first chunk - ") +
-           error.source_message;
+    return std::format(
+        "{}{}",
+        ended ? "driver ended stream before its first chunk - " : "driver failed capture before its first chunk - ",
+        error.source_message);
   }
   if (error.no_data) {
-    return "no data arrived within " + std::to_string(inactivity_timeout_ms) + " ms of start";
+    return std::format("no data arrived within {} ms of start", inactivity_timeout_ms);
   }
-  return std::to_string(error.lost_samples) + " samples missing at start";
+  return std::format("{} samples missing at start", error.lost_samples);
 }
 
 Progress progressOf(const bitoscope::capture::CaptureSession& capture, const AttemptRing& ring,
-                    const std::optional<bitoscope::trigger::TriggerSpec>& trigger) {
+                    const std::optional<bitoscope::trigger::TriggerRequest>& trigger) {
   const bitoscope::capture::CaptureProgress progress = capture.progress();
   Progress figures;
+  figures.arrived_samples = progress.arrived_samples;
   figures.stored_samples = progress.stored_samples;
   figures.requested_samples = progress.requested_samples;
   figures.memory_used_bytes = progress.memory_used_bytes;
@@ -195,6 +293,7 @@ Progress progressOf(const bitoscope::capture::CaptureSession& capture, const Att
   figures.ring_slots_in_use = ring.slotsInUse();
   figures.ring_slots = ring.slotCount();
   figures.triggered = trigger.has_value();
+  figures.counts = progress.counts;
   if (progress.armed) {
     figures.armed = Progress::Armed{progress.armed_ms, progress.history_complete,
                                     trigger.has_value() ? trigger->timeout_s : 0};
@@ -202,49 +301,70 @@ Progress progressOf(const bitoscope::capture::CaptureSession& capture, const Att
   return figures;
 }
 
-// WHY: mulDivFloor is hand-written because MSVC has no __int128.
-uint64_t mulDivFloor(uint64_t a, uint64_t b, uint64_t d) {
-  const uint64_t a_lo = a & 0xFFFF'FFFFu, a_hi = a >> 32, b_lo = b & 0xFFFF'FFFFu, b_hi = b >> 32;
-  const uint64_t lo_lo = a_lo * b_lo, hi_lo = a_hi * b_lo, lo_hi = a_lo * b_hi, hi_hi = a_hi * b_hi;
-  const uint64_t cross = (lo_lo >> 32) + (hi_lo & 0xFFFF'FFFFu) + lo_hi;
-  uint64_t hi = hi_hi + (hi_lo >> 32) + (cross >> 32);
-  uint64_t lo = (cross << 32) | (lo_lo & 0xFFFF'FFFFu);
-  uint64_t quotient = 0;
-  uint64_t rem = 0;
-  for (int bit = 127; bit >= 0; --bit) {
-    const uint64_t next = bit >= 64 ? (hi >> (bit - 64)) & 1 : (lo >> bit) & 1;
-    const bool carry = (rem >> 63) != 0;
-    rem = (rem << 1) | next;
-    if (carry || rem >= d) {
-      rem -= d;
-      if (bit < 64) quotient |= uint64_t{1} << bit;
-    }
+std::string describeDriverEnd(bitoscope::capture::CaptureSession& capture, const bitoscope::capture::CapturePlan& plan,
+                              uint64_t inactivity_timeout_ms, CaptureStatus before, const std::string& driver_end) {
+  std::string then = driver_end;
+  if (const auto failure = capture.failure(); failure && failure->kind != bitoscope::capture::FailureKind::EndedEarly) {
+    then = std::format("{}, and {}", failure->message, driver_end);
+  } else if (before == CaptureStatus::TimedOut) {
+    then = std::format("{}, and {}", describeEnd(before, inactivity_timeout_ms), driver_end);
   }
-  return quotient;
+  const auto summary = capture.finish();
+  return summary ? describeCaptured(*summary, plan, then) : std::format("capture failed and nothing was saved - {}", then);
 }
+
+bool driverHasEnded(const SessionDevice& device) noexcept {
+  try {
+    return device.driver_closed && device.driver_closed().has_value();
+  } catch (...) {
+    return true;
+  }
+}
+
+class UserRequests {
+ public:
+  UserRequests(const AcquisitionSeams& seams, const SessionDevice& device, bitoscope::capture::CaptureSession& capture)
+      : abandon_(seams.abandon, [&capture] { capture.requestStop(); }),
+        stop_(seams.stop, [&capture, &device] {
+          if (!driverHasEnded(device)) capture.requestKeepStop();
+        }) {}
+
+ private:
+  std::stop_callback<std::function<void()>> abandon_;
+  std::stop_callback<std::function<void()>> stop_;
+};
 
 struct DeviceRun {
   const SessionDevice* dev = nullptr;
   uint32_t index = 0;
   std::optional<bitoscope::capture::CapturePlan> plan;
+  AskedDecoders decoders;
+  trigger_items::SourceNeeds needs;
   std::optional<bitoscope::host::pipe::LaAcquisitionClient> la;
   RingGeometry ring_geometry;
+  uint32_t pack_workers = 0;
   bitoscope::host::pipe::CaptureRequest request;
   HeldBack held_back;
   std::optional<bitoscope::capture::Reservation> reservation;
+  std::shared_ptr<bitoscope::capture::ArenaMemory> memory;
   std::optional<bitoscope::capture::ArenaGrowth> growth;
   std::vector<AcquireWarning> warnings;
   std::shared_ptr<bitoscope::capture::CaptureSession> capture;
+  std::unique_ptr<UserRequests> requests;
   std::unique_ptr<AttemptRing> ring;
   bool running = false;
+  bool owes_stop = false;
   bool progress_given = false;
   uint64_t last_progress_ms = 0;
   std::optional<uint32_t> stopped_for;
   std::string stopped_for_id;
+  std::optional<std::string> gone;
+  std::optional<uint64_t> slots_left_by_driver;
+  std::optional<std::string> not_stopped;
   std::optional<AcquireResult> result;
 
   const std::string& id() const { return dev->device.driver_device_id; }
-  const std::optional<bitoscope::trigger::TriggerSpec>& trigger() const { return dev->request.trigger; }
+  const std::optional<bitoscope::trigger::TriggerRequest>& trigger() const { return dev->request.trigger; }
 };
 
 struct SessionContext {
@@ -260,21 +380,79 @@ void attach(const AcquisitionSeams& seams, std::shared_ptr<bitoscope::capture::C
 void endRing(SessionContext& ctx, DeviceRun& run) {
   if (!run.ring) return;
   run.ring->end();
+  if (run.memory) run.memory->holdsRing(0);
   ctx.events.ringPeak(run.index, run.ring->peakSlotsInUse(), run.ring->slotCount());
   run.ring.reset();
 }
+
+std::expected<void, std::string> stopDevice(DeviceRun& run) {
+  auto stopped = run.la->stop();
+  run.owes_stop = false;
+  return stopped;
+}
+
+class StopOnThrow {
+ public:
+  explicit StopOnThrow(std::vector<DeviceRun>& runs) : runs_(runs) {}
+  StopOnThrow(const StopOnThrow&) = delete;
+  StopOnThrow& operator=(const StopOnThrow&) = delete;
+  ~StopOnThrow() {
+    if (std::uncaught_exceptions() == thrown_before_) return;
+    for (DeviceRun& run : runs_) giveUp(run);
+  }
+
+ private:
+  static void giveUp(DeviceRun& run) noexcept {
+    run.requests.reset();
+    if (run.capture) run.capture->requestStop();
+    try {
+      if (run.owes_stop && !run.gone) (void)stopDevice(run);
+    } catch (...) {
+    }
+    run.ring.reset();
+  }
+
+  std::vector<DeviceRun>& runs_;
+  const int thrown_before_ = std::uncaught_exceptions();
+};
 
 std::optional<std::string> driverGone(const DeviceRun& run) {
   return run.dev->driver_closed ? run.dev->driver_closed() : std::nullopt;
 }
 
+void hearDriverEnd(DeviceRun& run) {
+  if (!run.gone) {
+    run.gone = driverGone(run);
+    if (run.gone) run.slots_left_by_driver = run.ring->slotsWritten();
+  }
+  if (run.slots_left_by_driver && run.ring->slotsRead() >= *run.slots_left_by_driver) {
+    run.slots_left_by_driver.reset();
+    run.capture->sourceEnded();
+  }
+}
+
+void endDecoders(DeviceRun& run, bitoscope::capture::CaptureSession& capture) {
+  const bool used = capture.triggerSourcesUsed();
+  capture.letTriggerSourcesGo();
+  if (used) run.decoders.letGo();
+}
+
+std::expected<void, std::string> renewDecoders(DeviceRun& run, const AcquisitionSeams& seams) {
+  if (!run.decoders.empty() || run.needs.historySamples == 0) return {};
+  auto asked = AskedDecoders::ask(run.dev->request, seams);
+  if (!asked) return std::unexpected(asked.error());
+  run.decoders = std::move(*asked);
+  if (auto checked = run.decoders.waitChecked(seams); !checked) return std::unexpected(checked.error());
+  return run.decoders.start(seams);
+}
+
 std::expected<void, std::string> prepareDevice(DeviceRun& run, const AcquisitionSeams& seams) {
   const AcquireRequest& req = run.dev->request;
-  auto plan = planCapture(req, seams);
+  auto plan = planCapture(req, seams, run.needs);
   if (!plan) return std::unexpected(plan.error());
   run.plan = *plan;
 
-  auto la = makeLaClient(run.dev->device, run.dev->transport, seams.min_la_version);
+  auto la = makeLaClient(run.dev->device, run.dev->transport, seams.for_test.min_la_version);
   if (!la) return std::unexpected(la.error());
   run.la.emplace(std::move(*la));
 
@@ -282,10 +460,9 @@ std::expected<void, std::string> prepareDevice(DeviceRun& run, const Acquisition
   auto geometry = ringGeometryFor(req, seams);
   if (!geometry) return std::unexpected(geometry.error());
   run.ring_geometry = *geometry;
+  run.pack_workers = req.pack_workers;
   const uint64_t first_id = seams.new_capture_id ? seams.new_capture_id() : uint64_t{0};
   if (first_id == 0) return std::unexpected(noCaptureIdMessage());
-  // WHY: A triggered capture is sent unbounded: the plan total must not become
-  // the device's stop point; untriggered sends its length.
   run.request = bitoscope::host::pipe::CaptureRequest{
       .sample_rate_milli_hz = req.sample_rate_milli_hz,
       .channel_mask = req.channel_mask,
@@ -299,63 +476,61 @@ std::expected<void, std::string> prepareDevice(DeviceRun& run, const Acquisition
   return {};
 }
 
-std::expected<void, std::string> sizeHeldBack(DeviceRun& run) {
-  auto held_back = heldBackFor(*run.plan, run.dev->request, run.ring_geometry);
+std::expected<void, std::string> sizeHeldBack(DeviceRun& run, const SessionRequest& session,
+                                              const AcquisitionSeams& seams) {
+  const auto geometry = ringBesideArena(run.ring_geometry, *run.plan, run.dev->request, session.reserve_bytes, seams,
+                                        run.needs);
+  if (!geometry) return std::unexpected(geometry.error());
+  run.ring_geometry = *geometry;
+  auto held_back = heldBackFor(*run.plan, run.dev->request, run.ring_geometry, run.needs);
   if (!held_back) return std::unexpected(held_back.error());
   run.held_back = std::move(*held_back);
   return {};
 }
 
-// WHY: Triggered floor is the ring floor in whole RAW windows, so no answer promises more than the ring holds.
-std::expected<void, std::string> answerMemory(DeviceRun& run) {
+std::expected<void, std::string> answerMemory(DeviceRun& run, const AcquisitionSeams& seams) {
   const bitoscope::capture::Reservation& reservation = *run.reservation;
-  std::optional<AcquireWarning> trigger_warning;
-  if (const auto& trigger = run.trigger(); trigger.has_value()) {
-    const uint64_t ring_floor = bitoscope::capture::historyRingSamples(reservation);
-    auto answer = describeTriggeredMemory(ring_floor, *trigger, *run.plan);
-    if (!answer) {
-      return std::unexpected("could not reserve memory for triggered capture - nothing was started: " +
-                             answer.error());
-    }
-    if (answer->has_value()) {
-      const auto fit = bitoscope::capture::triggeredMemoryFit(ring_floor, trigger->pre_trigger_samples,
-                                                              trigger->post_trigger_samples,
-                                                              run.plan->samplesPerWindow());
-      trigger_warning = AcquireWarning{AcquireWarning::Kind::Floor, std::move(**answer), fit.post_floor};
-    }
-  }
+  auto floor = answerFromFloor(reservation, run.trigger(), run.needs.historySamples, run.growth.has_value(), seams.words);
+  if (!floor) return std::unexpected(std::move(floor.error()));
   for (const std::string& warning : reservation.warnings) {
     run.warnings.push_back(AcquireWarning{AcquireWarning::Kind::Memory, warning, std::nullopt});
   }
-  if (!run.trigger().has_value()) {
-    if (auto floor = describeUntriggeredMemory(reservation.samplesFloor, *run.plan, run.growth.has_value())) {
-      run.warnings.push_back(AcquireWarning{AcquireWarning::Kind::Floor, std::move(*floor), reservation.samplesFloor});
-    }
-  }
-  if (trigger_warning.has_value()) run.warnings.push_back(std::move(*trigger_warning));
+  if (*floor) run.warnings.push_back(std::move(**floor));
   return {};
 }
 
-std::expected<void, std::string> reserveGrowing(DeviceRun& run, bitoscope::capture::AllocatorSettings settings,
-                                                const AcquisitionSeams& seams) {
-  settings = growingArenaSettings(std::move(settings));
-  auto budget = bitoscope::capture::computeBudget(seams.probe, settings.budget);
-  if (!budget) return std::unexpected(couldNotReserve(budget.error()));
-  auto grown = bitoscope::capture::planGrowingArena(*run.plan, *budget, seams.probe, seams.blocks, settings);
-  if (!grown) return std::unexpected(couldNotReserve(grown.error()));
-  bitoscope::capture::Reservation& reservation = grown->reservation;
-  if (reservation.samplesFloor == 0) {
-    return std::unexpected(couldNotReserve(bitoscope::capture::noWindowRefusal(*run.plan, budget->bytes)));
+std::expected<void, std::string> reserveAlone(DeviceRun& run, const SessionRequest& session,
+                                              const AcquisitionSeams& seams) {
+  const auto planning = planWithPackersThatFit(run.dev->request, session, seams, run.needs);
+  if (!planning) return std::unexpected(planning.error());
+  const bitoscope::capture::ArenaShape& shape = planning->shape;
+  run.ring_geometry = planning->ring_geometry;
+  run.pack_workers = planning->pack_workers;
+  const auto tellPlanned = [&](std::shared_ptr<bitoscope::capture::ArenaMemory> memory) {
+    run.memory = std::move(memory);
+    if (seams.on_memory_planned) seams.on_memory_planned(run.memory);
+  };
+  if (!planning->taken_as_it_grows) {
+    tellPlanned(std::make_shared<bitoscope::capture::ArenaMemory>(shape.budget, shape.arena_target));
+    auto taken = bitoscope::capture::takeArena(planning->plan, shape, *run.memory, seams.probe, seams.blocks,
+                                               planning->settings);
+    if (!taken) return std::unexpected(couldNotReserve(taken.error()));
+    run.reservation.emplace(std::move(*taken));
+    return answerMemory(run, seams);
   }
-  auto first = grown->growth.supply(0, reservation.blockSize(0));
+  auto counted = countedReservation(*planning);
+  if (!counted) return std::unexpected(std::move(counted.error()));
+  run.growth.emplace(seams.probe, seams.blocks, planning->settings, shape.budget, shape.arena_target);
+  tellPlanned(run.growth->memory());
+  auto first = run.growth->supply(0, counted->blockSize(0), planning->settings.end_asked);
   if (!first) return std::unexpected(couldNotReserve(first.error().why));
-  reservation.blocks[0] = std::move(*first);
-  run.reservation.emplace(std::move(reservation));
-  run.growth.emplace(std::move(grown->growth));
-  return answerMemory(run);
+  counted->blocks[0] = std::move(*first);
+  run.reservation.emplace(std::move(*counted));
+  return answerMemory(run, seams);
 }
 
 std::chrono::milliseconds blockWait(const DeviceRun& run, const AcquisitionSeams& seams) {
+  if (seams.for_test.block_wait) return *seams.for_test.block_wait;
   constexpr uint64_t kBitsPerByte = 8;
   constexpr uint64_t kMilli = 1000;
   const uint64_t ring_bytes = uint64_t{run.ring_geometry.slot_count} * run.ring_geometry.slot_payload_bytes;
@@ -363,28 +538,39 @@ std::chrono::milliseconds blockWait(const DeviceRun& run, const AcquisitionSeams
   const uint64_t slack_ms = channel_milli_hz == 0
                                 ? seams.inactivity_timeout_ms
                                 : mulDivFloor(ring_bytes, kBitsPerByte * kMilli * kMilli, channel_milli_hz);
-  // WHY: Not under one poll: a source that waits (test, unpaced demo) loses nothing, yet a tiny ring fails it.
-  const uint64_t waited = (std::min)((std::max)(slack_ms, seams.poll_ms), seams.inactivity_timeout_ms);
+  constexpr uint64_t kEnoughForSourceThatWaits = kPollMs;
+  const uint64_t waited = (std::min)((std::max)(slack_ms, kEnoughForSourceThatWaits), seams.inactivity_timeout_ms);
   return std::chrono::milliseconds(waited);
+}
+
+std::expected<bitoscope::capture::Reservation, std::string> takeShare(const DeviceRun& run, const SessionRequest& session,
+                                                                     const AcquisitionSeams& seams, uint64_t share,
+                                                                     bitoscope::capture::ArenaMemory& memory) {
+  using bitoscope::capture::plan_detail::withThousands;
+  const auto free = seams.probe.freePhysicalBytes();
+  if (!free) return std::unexpected(free.error());
+  bitoscope::capture::MemoryBudget budget;
+  budget.bytes = (std::min)(share, memory.mayTake(*free));
+  const bitoscope::capture::AllocatorSettings settings = arenaSettings(run.dev->request, session, seams);
+  const auto shape = bitoscope::capture::shapeArena(*run.plan, budget, settings);
+  if (!shape) return std::unexpected(shape.error());
+  auto reservation = bitoscope::capture::takeArena(*run.plan, *shape, memory, seams.probe, seams.blocks, settings);
+  if (reservation && budget.bytes < share) {
+    reservation->warnings.insert(reservation->warnings.begin(),
+                                 std::format("free RAM fell after session's memory was planned: this device's share of "
+                                             "{} bytes is cut to {} bytes",
+                                             withThousands(share), withThousands(budget.bytes)));
+  }
+  return reservation;
 }
 
 template <typename Named>
 std::expected<void, std::string> reserveMemory(std::vector<DeviceRun>& runs, const SessionRequest& session,
                                                const AcquisitionSeams& seams, const Named& named) {
+  if (runs.size() == 1) return reserveAlone(runs[0], session, seams);
   for (DeviceRun& run : runs) {
-    if (auto sized = sizeHeldBack(run); !sized) return std::unexpected(named(run, sized.error()));
+    if (auto sized = sizeHeldBack(run, session, seams); !sized) return std::unexpected(named(run, sized.error()));
   }
-  if (runs.size() == 1) {
-    DeviceRun& run = runs[0];
-    const bitoscope::capture::AllocatorSettings settings =
-        singleDeviceSettings(run.dev->request, session, seams, run.held_back);
-    if (!run.trigger().has_value()) return reserveGrowing(run, settings, seams);
-    auto reservation = bitoscope::capture::allocateCapture(*run.plan, seams.probe, seams.blocks, settings);
-    if (!reservation) return std::unexpected(couldNotReserve(reservation.error()));
-    run.reservation.emplace(std::move(*reservation));
-    return answerMemory(run);
-  }
-
   uint64_t held_back = 0;
   uint64_t total_rate = 0;
   for (const DeviceRun& run : runs) {
@@ -397,6 +583,11 @@ std::expected<void, std::string> reserveMemory(std::vector<DeviceRun>& runs, con
   budget_settings.explicit_budget = session.memory_budget_bytes;
   budget_settings.reserve = session.reserve_bytes;
   budget_settings.held_back = held_back;
+  budget_settings.words = seams.words;
+  for (const DeviceRun& run : runs) {
+    budget_settings.trigger_events_in_held_back += run.held_back.trigger_events;
+    budget_settings.decoder_lines_in_held_back += run.held_back.decoder_lines;
+  }
   budget_settings.held_back_for_arena = [&runs, total_rate](uint64_t budget_bytes) {
     uint64_t sum = 0;
     for (const DeviceRun& run : runs) {
@@ -410,24 +601,23 @@ std::expected<void, std::string> reserveMemory(std::vector<DeviceRun>& runs, con
   };
   auto budget = bitoscope::capture::computeBudget(seams.probe, budget_settings);
   if (!budget) {
-    return std::unexpected("could not reserve memory for session - nothing was started: " + budget.error());
+    return std::unexpected(std::format("could not reserve memory for session - nothing was started: {}",
+                                       budget.error()));
   }
+  bitoscope::capture::ArenaMemory memory(*budget, budget->bytes);
   for (DeviceRun& run : runs) {
     const uint64_t rate = uint64_t{run.plan->channels()} * run.plan->sampleRateMilliHz();
     const uint64_t share = mulDivFloor(budget->bytes, rate, total_rate);
-    bitoscope::capture::AllocatorSettings settings = arenaSettings(run.dev->request, session, seams);
-    settings.budget.explicit_budget = share;
-    settings.budget.reserve = budget->reserve;
-    settings.budget.held_back = budget->held_back;
-    settings.budget.fit_explicit_to_ceiling = true;
-    auto reservation = bitoscope::capture::allocateCapture(*run.plan, seams.probe, seams.blocks, settings);
+    auto reservation = takeShare(run, session, seams, share, memory);
     if (!reservation) {
-      return std::unexpected(named(run, "could not reserve memory for capture (share of " + std::to_string(share) +
-                                            " bytes of session's " + std::to_string(budget->bytes) +
-                                            ") - nothing was started: " + reservation.error()));
+      return std::unexpected(named(run, std::format("could not reserve memory for capture (share of {} bytes of "
+                                                    "session's {}) - nothing was started: {}",
+                                                    bitoscope::capture::plan_detail::withThousands(share),
+                                                    bitoscope::capture::plan_detail::withThousands(budget->bytes),
+                                                    reservation.error())));
     }
     run.reservation.emplace(std::move(*reservation));
-    if (auto answered = answerMemory(run); !answered) return std::unexpected(named(run, answered.error()));
+    if (auto answered = answerMemory(run, seams); !answered) return std::unexpected(named(run, answered.error()));
   }
   return {};
 }
@@ -439,26 +629,31 @@ std::expected<void, AttemptError> startAttempt(SessionContext& ctx, DeviceRun& r
   };
   const std::string& id = run.id();
   auto buffer = bitoscope::capture::RawCaptureBuffer::create(std::move(*run.reservation), run.dev->request.pyramid);
-  if (!buffer) return fail("could not set up capture buffer: " + buffer.error());
+  if (!buffer) return fail(std::format("could not set up capture buffer: {}", buffer.error()));
   bitoscope::capture::SessionConfig config;
   config.inactivity_timeout_ms = seams.inactivity_timeout_ms;
   config.now_ms = seams.now_ms;
   config.capture_id = run.request.capture_id;
   config.driver_device_id = id;
   config.trigger = run.trigger();
-  config.pack_workers = run.dev->request.pack_workers;
+  config.device_channels = capturedChannels(run.dev->request.channel_mask);
+  config.trigger_lag_samples = run.needs.historySamples;
+  config.trigger_sources = run.decoders.sources();
+  config.trigger_kept_bytes_for_test = seams.for_test.trigger_kept_bytes;
+  config.pack_workers = run.pack_workers;
   config.live_tail = run.dev->request.live_tail;
+  config.memory = run.memory;
   if (run.growth) {
     config.block_supply = std::make_shared<bitoscope::capture::BlockSupplyAhead>(*run.growth, blockWait(run, seams),
-                                                                                 seams.clearing_threads_for_test);
-    config.arena_memory = run.growth->memory();
+                                                                                 seams.for_test.clearing_threads);
   }
   auto made = bitoscope::capture::CaptureSession::create(std::move(*buffer), std::move(config));
-  if (!made) return fail("could not set up capture session: " + made.error());
-  std::shared_ptr<bitoscope::capture::CaptureSession> capture = std::move(*made);
+  if (!made) return fail(std::format("could not set up capture session: {}", made.error()));
+  std::shared_ptr<bitoscope::capture::CaptureSession> capture =
+      bitoscope::free_worker::sharedFreedElsewhere(std::move(*made));
   attach(seams, capture);
+  auto requests = std::make_unique<UserRequests>(seams, *run.dev, *capture);
 
-  // WHY: The pump reads the ring BEFORE START goes out, so the host is reading when the first chunk is written.
   bitoscope::host::pipe::CaptureRequest start_request = run.request;
   auto made_ring = AttemptRing::start(seams.create_ring, run.ring_geometry, run.request.capture_id, capture);
   if (!made_ring) {
@@ -468,23 +663,32 @@ std::expected<void, AttemptError> startAttempt(SessionContext& ctx, DeviceRun& r
   std::unique_ptr<AttemptRing> ring = std::move(*made_ring);
   start_request.bulk_ring_name = ring->name();
 
-  capture->deviceStarted();
+  run.owes_stop = true;
   if (auto started = run.la->start(start_request); !started) {
+    run.owes_stop = false;
     ring.reset();
     attach(seams, nullptr);
     return fail(couldNotStartCapture(id, started.error()));
   }
-  ctx.events.started(run.index, id, run.request.capture_id);
   run.capture = std::move(capture);
+  run.requests = std::move(requests);
   run.ring = std::move(ring);
+  run.capture->deviceStarted();
+  run.ring->removeNames();
+  ctx.events.started(run.index, id, run.request.capture_id);
+  if (run.memory) run.memory->holdsRing(ringMappingBytes(run.ring_geometry).value_or(0));
   run.running = true;
   run.progress_given = false;
   run.last_progress_ms = 0;
   return {};
 }
 
-std::expected<AcquireResult, AttemptError> finishAttempt(SessionContext& ctx, DeviceRun& run,
-                                                         std::optional<std::string> gone) {
+bool isKept(CaptureStatus end, bool keep_on_memory_full) {
+  return end == CaptureStatus::Complete || end == CaptureStatus::Stopped ||
+         (end == CaptureStatus::Full && keep_on_memory_full);
+}
+
+std::expected<AcquireResult, AttemptError> finishAttempt(SessionContext& ctx, DeviceRun& run) {
   const AcquisitionSeams& seams = ctx.seams;
   AcquisitionEvents& events = ctx.events;
   const std::string& id = run.id();
@@ -493,40 +697,35 @@ std::expected<AcquireResult, AttemptError> finishAttempt(SessionContext& ctx, De
   };
   run.running = false;
   std::shared_ptr<bitoscope::capture::CaptureSession> capture = std::move(run.capture);
+  const std::unique_ptr<UserRequests> requests = std::move(run.requests);
   const uint64_t capture_id = run.request.capture_id;
   const bitoscope::capture::CapturePlan& plan = *run.plan;
-  const std::optional<bitoscope::trigger::TriggerSpec>& trigger = run.trigger();
+  const std::optional<bitoscope::trigger::TriggerRequest>& trigger = run.trigger();
 
-  const auto driverEnded = [&](const std::string& reason) {
-    attach(seams, nullptr);
-    (void)capture->finish();
-    return fail("capture failed and nothing was saved - driver ended during capture: " + reason +
-                describeTally(*capture, capture_id));
-  };
-  if (!gone) gone = driverGone(run);
-  if (gone) {
-    capture->requestStop();
-    endRing(ctx, run);
-    return driverEnded(*gone);
-  }
-
-  // WHY: STOP is always sent, even when the driver stopped itself: a failed STOP leaves hardware state unknown.
-  auto stopped = run.la->stop();
+  const CaptureStatus before = capture->status();
+  if (!run.gone) run.gone = driverGone(run);
+  const std::expected<void, std::string> stopped = run.gone ? std::expected<void, std::string>() : stopDevice(run);
   endRing(ctx, run);
-  if (!stopped) {
-    // WHY: Ring and pipe are not ordered: ring can complete before the reader sees the driver end on its pipe.
-    if (const auto ended = driverGone(run)) return driverEnded(*ended);
+  endDecoders(run, *capture);
+  const bool end_may_show_only_now = !stopped;
+  if (end_may_show_only_now) run.gone = driverGone(run);
+  if (stopped && !run.gone) {
+    events.stopped(run.index);
+  } else if (!run.gone) {
+    run.not_stopped = mayStillBeRunning(id, stopped.error());
+  } else if (isKept(before, ctx.keep_on_memory_full) || isKept(capture->status(), ctx.keep_on_memory_full)) {
+    run.not_stopped = stopNotConfirmed(id, *run.gone);
+  } else {
     attach(seams, nullptr);
-    return fail(mayStillBeRunning(id, stopped.error()));
+    return fail(describeDriverEnd(*capture, plan, seams.inactivity_timeout_ms, before, *run.gone));
   }
-  events.stopped(run.index);
 
   if (const auto failure = capture->failure()) {
     attach(seams, nullptr);
     (void)capture->finish();
     AttemptError error{failure->kind, failure->lost_samples,
-                       "capture failed and nothing was saved - " + failure->message +
-                           describeTally(*capture, capture_id)};
+                       std::format("capture failed and nothing was saved - {}{}", failure->message,
+                                   describeTally(*capture, capture_id))};
     using bitoscope::capture::FailureKind;
     if ((failure->kind == FailureKind::Dropped || failure->kind == FailureKind::EndedEarly) &&
         capture->chunksReceived() == 0) {
@@ -535,38 +734,11 @@ std::expected<AcquireResult, AttemptError> finishAttempt(SessionContext& ctx, De
     }
     if (const auto lost = run.dev->device_lost ? run.dev->device_lost() : std::nullopt) {
       error.device_lost = true;
-      if (error.message.find(*lost) == std::string::npos) error.message += " (device is gone: " + *lost + ")";
+      if (error.message.find(*lost) == std::string::npos) error.message += std::format(" (device is gone: {})", *lost);
     }
     if (error.isRetryable()) {
       auto returned = capture->releaseReservation();
-      if (!returned) return fail("could not reuse capture memory: " + returned.error());
-      run.reservation = std::move(*returned);
-    }
-    return std::unexpected(std::move(error));
-  }
-
-  const CaptureStatus ended_as = capture->status();
-  const bool keep_short =
-      (ended_as == CaptureStatus::Full && ctx.keep_on_memory_full) || ended_as == CaptureStatus::Stopped;
-
-  if (ended_as != CaptureStatus::Complete && !keep_short) {
-    const std::optional<uint64_t> trigger_timeout_s = (trigger.has_value() && capture->triggerTimedOut())
-                                                          ? std::optional<uint64_t>(trigger->timeout_s)
-                                                          : std::nullopt;
-    attach(seams, nullptr);
-    auto early = capture->finish();
-    if (!early) return fail("could not finish capture: " + early.error());
-    AttemptError error{std::nullopt, 0,
-                       describeEarlyEnd(*early, plan, seams.inactivity_timeout_ms, trigger_timeout_s) +
-                           describeTally(*capture, capture_id)};
-    error.no_data = capture->timedOutBeforeFirstChunk();
-    if (const auto lost = run.dev->device_lost ? run.dev->device_lost() : std::nullopt) {
-      error.device_lost = true;
-      error.message += " (device is gone: " + *lost + ")";
-    }
-    if (error.isRetryable()) {
-      auto returned = capture->releaseReservation();
-      if (!returned) return fail("could not reuse capture memory: " + returned.error());
+      if (!returned) return fail(std::format("could not reuse capture memory: {}", returned.error()));
       run.reservation = std::move(*returned);
     }
     return std::unexpected(std::move(error));
@@ -574,39 +746,67 @@ std::expected<AcquireResult, AttemptError> finishAttempt(SessionContext& ctx, De
 
   attach(seams, nullptr);
   auto summary = capture->finish();
-  if (!summary) return fail("could not finish capture: " + summary.error());
+  if (!summary) return fail(std::format("could not finish capture: {}", summary.error()));
+  if (trigger.has_value()) events.stepCounts(run.index, capture->progress().counts);
   if (const auto failure = capture->failure()) {
-    return std::unexpected(AttemptError{failure->kind, failure->lost_samples,
-                                        "capture failed and nothing was saved - " + failure->message +
-                                            describeTally(*capture, capture_id)});
+    return fail(std::format("capture failed and nothing was saved - {}{}", failure->message,
+                            describeTally(*capture, capture_id)));
+  }
+
+  const CaptureStatus ended_as = summary->end;
+  if (!isKept(ended_as, ctx.keep_on_memory_full)) {
+    const std::optional<TriggerTimeout> trigger_timeout =
+        (trigger.has_value() && capture->triggerTimedOut())
+            ? std::optional<TriggerTimeout>({trigger->timeout_s, seams.words.trigger_timeout})
+            : std::nullopt;
+    AttemptError error{std::nullopt, 0,
+                       describeEarlyEnd(*summary, plan, seams.inactivity_timeout_ms, trigger_timeout,
+                                        capture->triggerUnanswered(), capture->triggerToldAfterEnd()) +
+                           describeTally(*capture, capture_id)};
+    error.no_data = capture->timedOutBeforeFirstChunk();
+    if (const auto lost = run.dev->device_lost ? run.dev->device_lost() : std::nullopt) {
+      error.device_lost = true;
+      error.message += std::format(" (device is gone: {})", *lost);
+    }
+    if (error.isRetryable()) {
+      auto returned = capture->releaseReservation();
+      if (!returned) return fail(std::format("could not reuse capture memory: {}", returned.error()));
+      run.reservation = std::move(*returned);
+    }
+    return std::unexpected(std::move(error));
   }
 
   AcquireResult result;
-  if (keep_short) {
-    if (summary->end == CaptureStatus::Stopped && summary->stored_samples == 0) {
+  if (ended_as != CaptureStatus::Complete) {
+    if (ended_as == CaptureStatus::Stopped && summary->stored_samples == 0) {
       if (run.stopped_for) {
         const char* why = trigger.has_value()                ? "its trigger had not fired"
                           : capture->chunksReceived() == 0 ? "no data had arrived from it"
                                                              : "none of it had been stored yet";
-        return fail("capture failed and nothing was saved - memory of device '" + run.stopped_for_id +
-                    "' filled before this device stored anything (" + why + ")" + describeTally(*capture, capture_id));
+        return fail(std::format("capture failed and nothing was saved - memory of device '{}' filled before this "
+                                "device stored anything ({}){}", run.stopped_for_id, why,
+                                describeTally(*capture, capture_id)));
       }
-      return fail("stopped by user before anything was captured (trigger that had not fired has nothing to "
-                  "keep); nothing was saved" + describeTally(*capture, capture_id));
+      events.stoppedEmpty();
+      const auto unanswered = capture->triggerUnanswered();
+      const std::string why = unanswered            ? detail::describeUnanswered(*unanswered)
+                              : trigger.has_value() ? std::format("trigger that had not fired has nothing to keep{}",
+                                                                  detail::addedText(capture->triggerToldAfterEnd()))
+                                                    : "no samples had arrived yet";
+      return fail(std::format("stopped by user before anything was captured ({}); nothing was saved{}", why,
+                              describeTally(*capture, capture_id)));
     }
-    if ((summary->end != CaptureStatus::Full && summary->end != CaptureStatus::Stopped) ||
-        summary->stored_samples == 0) {
+    if (summary->stored_samples == 0) {
       return fail(describeEarlyEnd(*summary, plan, seams.inactivity_timeout_ms) + describeTally(*capture, capture_id));
     }
-    // WHY: describeShortfall runs BEFORE the outcome is announced: a kept range short of its pre-trigger range must fail.
     auto shortfall = describeShortfall(*summary, *capture, trigger);
     if (!shortfall) return fail(shortfall.error() + describeTally(*capture, capture_id));
-    if (run.stopped_for && summary->end == CaptureStatus::Stopped) {
+    if (run.stopped_for && ended_as == CaptureStatus::Stopped) {
       shortfall->reason = bitoscope::capture::ShortReason::StoppedWithSession;
       shortfall->memory_full_device = *run.stopped_for;
     }
-    result.memory_shortfall = *shortfall;
-  } else if (summary->end != CaptureStatus::Complete || summary->shortfall_samples != 0) {
+    result.shortfall = *shortfall;
+  } else if (summary->shortfall_samples != 0) {
     return fail(describeEarlyEnd(*summary, plan, seams.inactivity_timeout_ms) + describeTally(*capture, capture_id));
   }
 
@@ -615,8 +815,8 @@ std::expected<AcquireResult, AttemptError> finishAttempt(SessionContext& ctx, De
   result.device = id;
   result.properties = run.dev->request.properties;
   result.other_facet_properties = run.dev->request.other_facet_properties;
-  // WHY: Requested counts come from the plan and trigger spec, never from what was stored.
   if (trigger.has_value()) {
+    result.trigger_row = trigger->row;
     result.requested_pre_trigger_samples = trigger->pre_trigger_samples;
     result.requested_post_trigger_samples = trigger->post_trigger_samples;
     result.requested_samples = trigger->pre_trigger_samples + trigger->post_trigger_samples;
@@ -627,45 +827,46 @@ std::expected<AcquireResult, AttemptError> finishAttempt(SessionContext& ctx, De
 }
 
 std::string describeStored(const bitoscope::capture::CaptureProgress& progress) {
-  return std::to_string(progress.stored_samples) + " of " + std::to_string(progress.requested_samples) +
-         " samples stored";
+  return std::format("{} of {} samples stored", progress.stored_samples, progress.requested_samples);
 }
 
 std::unexpected<std::string> failSession(SessionContext& ctx, std::vector<DeviceRun>& runs, std::string message) {
   const bool several = runs.size() > 1;
   for (DeviceRun& run : runs) {
-    if (run.result) {
-      if (several) {
+    if (!run.running) {
+      if (run.result && several) {
         using bitoscope::capture::ShortReason;
-        const auto& shortfall = run.result->memory_shortfall;
+        const auto& shortfall = run.result->shortfall;
         const char* how = !shortfall                                     ? "had completed"
                           : shortfall->reason == ShortReason::Memory     ? "had filled its memory"
                           : shortfall->reason == ShortReason::StoppedByUser ? "had been stopped by user"
                                                                             : "had stopped with session";
-        message += "; device '" + run.id() + "' " + how + " and was discarded: " +
-                   describeStored(run.result->session->progress());
+        message += std::format("; device '{}' {} and was discarded: {}", run.id(), how,
+                               describeStored(run.result->session->progress()));
       }
+      if (run.not_stopped) message += std::format("; {}", *run.not_stopped);
       continue;
     }
-    if (!run.running) continue;
     run.running = false;
     std::shared_ptr<bitoscope::capture::CaptureSession> capture = std::move(run.capture);
+    run.requests.reset();
     capture->requestStop();
     ctx.events.waitEnded(run.index);
-    const auto stopped = run.la->stop();
+    const auto stopped = stopDevice(run);
     endRing(ctx, run);
+    endDecoders(run, *capture);
     if (stopped) ctx.events.stopped(run.index);
     attach(ctx.seams, nullptr);
     (void)capture->finish();
     if (several) {
-      message += "; device '" + run.id() + "' stopped and discarded: " + describeStored(capture->progress()) +
-                 describeTally(*capture, run.request.capture_id);
+      message += std::format("; device '{}' stopped and discarded: {}{}", run.id(), describeStored(capture->progress()),
+                             describeTally(*capture, run.request.capture_id));
     }
     if (!stopped) {
       if (const auto ended = driverGone(run)) {
-        message += "; driver ended during capture on '" + run.id() + "': " + *ended;
+        message += std::format("; on '{}' {}", run.id(), *ended);
       } else {
-        message += "; " + mayStillBeRunning(run.id(), stopped.error());
+        message += std::format("; {}", mayStillBeRunning(run.id(), stopped.error()));
       }
     }
   }
@@ -675,31 +876,33 @@ std::unexpected<std::string> failSession(SessionContext& ctx, std::vector<Device
 std::expected<void, std::string> stopForRestart(SessionContext& ctx, DeviceRun& run) {
   run.running = false;
   std::shared_ptr<bitoscope::capture::CaptureSession> capture = std::move(run.capture);
+  const std::unique_ptr<UserRequests> requests = std::move(run.requests);
   const uint64_t capture_id = run.request.capture_id;
+  const CaptureStatus before = capture->status();
   capture->requestStop();
   ctx.events.waitEnded(run.index);
   const auto driverEnded = [&](const std::string& reason) {
-    (void)capture->finish();
-    return std::unexpected("capture failed and nothing was saved - driver ended during capture: " + reason +
-                           describeTally(*capture, capture_id));
+    return std::unexpected(describeDriverEnd(*capture, *run.plan, ctx.seams.inactivity_timeout_ms, before, reason));
   };
   if (const auto gone = driverGone(run)) {
     endRing(ctx, run);
+    endDecoders(run, *capture);
     attach(ctx.seams, nullptr);
     return driverEnded(*gone);
   }
-  const auto stopped = run.la->stop();
+  const auto stopped = stopDevice(run);
   endRing(ctx, run);
+  endDecoders(run, *capture);
   attach(ctx.seams, nullptr);
   if (!stopped) {
-    // WHY: Ring and pipe are not ordered: driver's end can show on its pipe only once STOP is in flight.
     if (const auto ended = driverGone(run)) return driverEnded(*ended);
     (void)capture->finish();
-    return std::unexpected(mayStillBeRunning(run.id(), stopped.error()));
+    run.not_stopped = mayStillBeRunning(run.id(), stopped.error());
+    return {};
   }
   ctx.events.stopped(run.index);
   if (auto finished = capture->finish(); !finished) {
-    return std::unexpected("could not finish capture: " + finished.error());
+    return std::unexpected(std::format("could not finish capture: {}", finished.error()));
   }
   if (const auto failure = capture->failure()) {
     using bitoscope::capture::FailureKind;
@@ -708,20 +911,20 @@ std::expected<void, std::string> stopForRestart(SessionContext& ctx, DeviceRun& 
         ((failure->kind == FailureKind::Dropped || failure->kind == FailureKind::EndedEarly) &&
          capture->chunksReceived() == 0);
     if (!before_first_chunk) {
-      return std::unexpected("capture failed and nothing was saved - " + failure->message +
-                             describeTally(*capture, capture_id));
+      return std::unexpected(std::format("capture failed and nothing was saved - {}{}", failure->message,
+                                         describeTally(*capture, capture_id)));
     }
   }
   auto returned = capture->releaseReservation();
-  if (!returned) return std::unexpected("could not reuse capture memory: " + returned.error());
+  if (!returned) return std::unexpected(std::format("could not reuse capture memory: {}", returned.error()));
   run.reservation = std::move(*returned);
   return {};
 }
 
 std::expected<void, std::string> reclaimForRestart(DeviceRun& run) {
-  auto returned = run.result->session->releaseReservation();
-  run.result.reset();
-  if (!returned) return std::unexpected("could not reuse capture memory: " + returned.error());
+  const auto ended = std::exchange(run.result, std::nullopt);
+  auto returned = ended->session->releaseReservation();
+  if (!returned) return std::unexpected(std::format("could not reuse capture memory: {}", returned.error()));
   run.reservation = std::move(*returned);
   return {};
 }
@@ -732,28 +935,11 @@ struct LostStart {
   std::string lost;
 };
 
-struct UserRequests {
-  bool abandon = false;
-  bool stop = false;
-};
-
-UserRequests passUserRequests(const AcquisitionSeams& seams, std::vector<DeviceRun>& runs,
-                              std::optional<uint32_t> memory_full) {
-  const UserRequests asked{seams.abandon_requested && seams.abandon_requested(),
-                           seams.stop_requested && seams.stop_requested()};
-  for (DeviceRun& run : runs) {
-    if (!run.running) continue;
-    if (asked.abandon) {
-      run.capture->requestStop();
-    } else if (asked.stop) {
-      run.capture->requestKeepStop();
-    } else if (memory_full && !run.stopped_for) {
-      run.stopped_for = *memory_full;
-      run.stopped_for_id = runs[*memory_full].id();
-      run.capture->requestSessionStop();
-    }
-  }
-  return asked;
+void stopWithSession(DeviceRun& run, const DeviceRun& full, const AcquisitionSeams& seams) {
+  if (run.stopped_for || run.gone || seams.abandon.stop_requested() || seams.stop.stop_requested()) return;
+  run.stopped_for = full.index;
+  run.stopped_for_id = full.id();
+  run.capture->requestSessionStop();
 }
 
 std::expected<SessionResult, std::string> runSessionBody(std::span<const SessionDevice> devices,
@@ -762,20 +948,43 @@ std::expected<SessionResult, std::string> runSessionBody(std::span<const Session
   if (devices.empty()) return std::unexpected("session needs at least one device");
   const bool several = devices.size() > 1;
   const auto named = [several](const DeviceRun& run, std::string message) {
-    return several ? "device '" + run.id() + "': " + message : message;
+    return several ? std::format("device '{}': {}", run.id(), message) : message;
   };
   std::vector<DeviceRun> runs(devices.size());
   for (size_t i = 0; i < devices.size(); ++i) {
     runs[i].dev = &devices[i];
     runs[i].index = static_cast<uint32_t>(i);
   }
+  const StopOnThrow stop_on_throw(runs);
   SessionContext ctx{seams, events, session.keep_on_memory_full};
 
+  const auto endedByUser = [&]() -> std::optional<std::string> {
+    auto ended = endedBeforeStart(seams.abandon, seams.stop);
+    if (!ended) return std::nullopt;
+    if (ended->by_stop) events.stoppedEmpty();
+    return std::move(ended->text);
+  };
+  for (DeviceRun& run : runs) {
+    auto asked = AskedDecoders::ask(run.dev->request, seams);
+    if (!asked) return std::unexpected(named(run, asked.error()));
+    run.decoders = std::move(*asked);
+  }
+  const auto refusedByDecoders = [&](const DeviceRun& run, std::string why) -> std::unexpected<std::string> {
+    if (auto ended = endedByUser()) return std::unexpected(std::move(*ended));
+    return std::unexpected(named(run, std::move(why)));
+  };
+  for (DeviceRun& run : runs) {
+    const auto needs = run.decoders.waitChecked(seams);
+    if (!needs) return refusedByDecoders(run, needs.error());
+    run.needs = *needs;
+  }
   for (DeviceRun& run : runs) {
     if (auto prepared = prepareDevice(run, seams); !prepared) return std::unexpected(named(run, prepared.error()));
   }
   for (const DeviceRun& run : runs) events.planned(run.index, *run.plan, run.trigger());
-  if (auto reserved = reserveMemory(runs, session, seams, named); !reserved) return std::unexpected(reserved.error());
+  const auto reserved = reserveMemory(runs, session, seams, named);
+  if (auto ended = endedByUser()) return std::unexpected(std::move(*ended));
+  if (!reserved) return std::unexpected(reserved.error());
   for (DeviceRun& run : runs) {
     for (const AcquireWarning& warning : run.warnings) events.warning(run.index, warning);
   }
@@ -799,6 +1008,10 @@ std::expected<SessionResult, std::string> runSessionBody(std::span<const Session
     }
   }
   for (DeviceRun& run : runs) {
+    if (auto started = run.decoders.start(seams); !started) return refusedByDecoders(run, started.error());
+  }
+  if (auto ended = endedByUser()) return std::unexpected(std::move(*ended));
+  for (DeviceRun& run : runs) {
     if (auto started = startAttempt(ctx, run); !started) return failSession(ctx, runs, named(run, started.error().message));
   }
 
@@ -808,24 +1021,19 @@ std::expected<SessionResult, std::string> runSessionBody(std::span<const Session
 
   std::optional<uint32_t> memory_full;
   for (;;) {
-    UserRequests asked = passUserRequests(seams, runs, memory_full);
-    std::vector<std::pair<DeviceRun*, std::optional<std::string>>> ended;
+    std::vector<DeviceRun*> ended;
     std::optional<uint64_t> now;
     for (DeviceRun& run : runs) {
       if (!run.running) continue;
-      // WHY: Driver death is checked ahead of an abandon request in the same
-      // poll: integrity failure outranks the user's action.
-      if (auto gone = driverGone(run)) {
-        ended.emplace_back(&run, std::move(gone));
-        continue;
-      }
+      hearDriverEnd(run);
+      if (memory_full) stopWithSession(run, runs[*memory_full], seams);
       if (run.capture->status() != CaptureStatus::Running) {
-        ended.emplace_back(&run, std::nullopt);
+        ended.push_back(&run);
         continue;
       }
       if (events.wantsProgress()) {
         if (!now) now = seams.now_ms();
-        if (!run.progress_given || *now - run.last_progress_ms >= seams.progress_interval_ms) {
+        if (!run.progress_given || *now - run.last_progress_ms >= seams.for_test.progress_interval_ms) {
           events.progress(run.index, *now, progressOf(*run.capture, *run.ring, run.trigger()));
           run.progress_given = true;
           run.last_progress_ms = *now;
@@ -833,26 +1041,21 @@ std::expected<SessionResult, std::string> runSessionBody(std::span<const Session
       }
     }
 
-    // WHY: Read again once an end is seen: a request landing after the first read would be lost to that end.
-    if (!ended.empty()) asked = passUserRequests(seams, runs, memory_full);
-
-    const std::string where = attempt > 1 ? " (attempt " + std::to_string(attempt) + " of " +
-                                                std::to_string(attempts_allowed) + ")"
+    const std::string where = attempt > 1 ? std::format(" (attempt {} of {})", attempt, attempts_allowed)
                                           : std::string();
     std::vector<LostStart> lost;
-    for (auto& [run, gone] : ended) {
+    for (DeviceRun* run : ended) {
       events.waitEnded(run->index);
-      auto done = finishAttempt(ctx, *run, std::move(gone));
+      auto done = finishAttempt(ctx, *run);
       if (done) {
         run->result = std::move(*done);
-        const auto& shortfall = run->result->memory_shortfall;
-        if (shortfall && shortfall->reason == bitoscope::capture::ShortReason::Memory && !asked.stop && !memory_full) {
+        const auto& shortfall = run->result->shortfall;
+        if (shortfall && shortfall->reason == bitoscope::capture::ShortReason::Memory && !memory_full) {
           memory_full = run->index;
         }
         continue;
       }
       AttemptError error = std::move(done.error());
-      // WHY: CaptureEnded is read after STOP: one pipe keeps order, so an event sent before STOP's reply is already in.
       if (run->dev->capture_ended) {
         if (const auto said = run->dev->capture_ended(run->request.capture_id);
             said && said->reason != ipc::la::EndReason::sampleLimitReached && !said->message.empty() &&
@@ -863,7 +1066,7 @@ std::expected<SessionResult, std::string> runSessionBody(std::span<const Session
           if (at != std::string::npos) {
             error.message.replace(at, cut_by_ring.size(), said->message);
           } else {
-            error.message += " (driver reported: " + said->message + ")";
+            error.message += std::format(" (driver reported: {})", said->message);
           }
         }
       }
@@ -874,44 +1077,44 @@ std::expected<SessionResult, std::string> runSessionBody(std::span<const Session
 
     if (!lost.empty()) {
       const LostStart& first = lost.front();
-      lost_starts += (attempt > 1 ? "; attempt " : "attempt ") + std::to_string(attempt) + ": ";
+      lost_starts += std::format("{}{}: ", attempt > 1 ? "; attempt " : "attempt ", attempt);
       for (size_t i = 0; i < lost.size(); ++i) {
         if (i > 0) lost_starts += ", and ";
-        lost_starts += several ? "device '" + lost[i].run->id() + "': " + lost[i].lost : lost[i].lost;
+        lost_starts += several ? std::format("device '{}': {}", lost[i].run->id(), lost[i].lost) : lost[i].lost;
       }
       if (attempt >= attempts_allowed) {
         if (attempts_allowed == 1) return failSession(ctx, runs, named(*first.run, first.error.message));
         return failSession(ctx, runs,
-                           "capture failed and nothing was saved - all " + std::to_string(attempts_allowed) +
-                               " attempts lost their start (" + lost_starts +
-                               "); last: " + named(*first.run, first.error.message));
+                           std::format("capture failed and nothing was saved - all {} attempts lost their start ({}); "
+                                       "last: {}", attempts_allowed, lost_starts,
+                                       named(*first.run, first.error.message)));
       }
       for (DeviceRun& run : runs) {
         if (run.running) {
           if (auto stopped = stopForRestart(ctx, run); !stopped) {
             return failSession(ctx, runs, named(run, stopped.error() + where));
           }
-        } else if (run.result) {
+        } else if (run.result && !run.not_stopped) {
           if (auto reclaimed = reclaimForRestart(run); !reclaimed) {
             return failSession(ctx, runs, named(run, reclaimed.error() + where));
           }
         }
       }
-      // WHY: An abandon or Stop asked for starts no new attempt: what the
-      // failed attempt holds is broken, so Stop keeps nothing.
-      const std::string last_lost = std::string(first.error.no_data ? "attempt received no data: "
-                                                                    : "attempt lost its start: ") +
-                                    first.error.message;
-      const std::string next = std::to_string(attempt + 1) + " of " + std::to_string(attempts_allowed);
-      if (asked.abandon || (seams.abandon_requested && seams.abandon_requested())) {
-        return failSession(ctx, runs,
-                           named(*first.run, "interrupted before attempt " + next + "; nothing was saved - last " +
-                                                 last_lost));
+      if (std::ranges::any_of(runs, [](const DeviceRun& run) { return run.not_stopped.has_value(); })) {
+        return failSession(ctx, runs, std::format("capture failed and nothing was saved - {}", lost_starts));
       }
-      if (asked.stop || (seams.stop_requested && seams.stop_requested())) {
+      const std::string last_lost = std::format(
+          "{}{}", first.error.no_data ? "attempt received no data: " : "attempt lost its start: ", first.error.message);
+      const std::string next = std::format("{} of {}", attempt + 1, attempts_allowed);
+      if (seams.abandon.stop_requested()) {
         return failSession(ctx, runs,
-                           named(*first.run, "stopped by user before attempt " + next +
-                                                 "; nothing was saved - last " + last_lost));
+                           named(*first.run, std::format("interrupted before attempt {}; nothing was saved - last {}",
+                                                         next, last_lost)));
+      }
+      if (seams.stop.stop_requested()) {
+        return failSession(ctx, runs,
+                           named(*first.run, std::format("stopped by user before attempt {}; nothing was saved - last "
+                                                         "{}", next, last_lost)));
       }
       std::vector<uint64_t> old_ids;
       for (DeviceRun& run : runs) {
@@ -929,11 +1132,14 @@ std::expected<SessionResult, std::string> runSessionBody(std::span<const Session
       ++attempt;
       memory_full.reset();
       for (DeviceRun& run : runs) {
+        if (auto renewed = renewDecoders(run, seams); !renewed) return failSession(ctx, runs, named(run, renewed.error()));
+      }
+      for (DeviceRun& run : runs) {
         run.stopped_for.reset();
         if (auto started = startAttempt(ctx, run); !started) {
           return failSession(ctx, runs,
-                             named(run, started.error().message + " (attempt " + std::to_string(attempt) + " of " +
-                                            std::to_string(attempts_allowed) + ")"));
+                             named(run, std::format("{} (attempt {} of {})", started.error().message, attempt,
+                                                    attempts_allowed)));
         }
       }
     }
@@ -941,25 +1147,30 @@ std::expected<SessionResult, std::string> runSessionBody(std::span<const Session
     bool any_running = false;
     for (const DeviceRun& run : runs) any_running = any_running || run.running;
     if (!any_running) break;
-    if (ended.empty()) seams.sleep_ms(seams.poll_ms);
+    if (ended.empty()) seams.sleep_ms(kPollMs);
+  }
+  if (seams.abandon.stop_requested()) {
+    return failSession(ctx, runs, "interrupted while analyzer was being stopped; nothing was saved");
   }
 
-  // WHY: Give unused memory back only once the session is kept: a later restart must reuse the reservation.
   SessionResult result;
   for (DeviceRun& run : runs) {
     AcquireResult& kept = *run.result;
-    if (memory_full && run.index != *memory_full && !kept.memory_shortfall) {
-      bitoscope::capture::MemoryShortfall shortfall;
+    if (memory_full && run.index != *memory_full && !kept.shortfall) {
+      bitoscope::capture::Shortfall shortfall;
       shortfall.requested_samples = kept.requested_samples;
       shortfall.stored_samples = kept.summary.stored_samples;
       shortfall.requested_post_trigger_samples = kept.requested_post_trigger_samples;
       shortfall.stored_post_trigger_samples = kept.requested_post_trigger_samples;
       shortfall.reason = bitoscope::capture::ShortReason::StoppedWithSession;
       shortfall.memory_full_device = *memory_full;
-      kept.memory_shortfall = shortfall;
+      kept.shortfall = shortfall;
     }
     (void)kept.session->releaseUnusedMemory();
-    events.completed(run.index, kept.summary, *run.plan, *kept.session, kept.memory_shortfall);
+    if (run.not_stopped) {
+      events.warning(run.index, AcquireWarning{AcquireWarning::Kind::NotStopped, keptAlthough(*run.not_stopped), std::nullopt});
+    }
+    events.completed(run.index, kept.summary, *run.plan, *kept.session, kept.shortfall);
     result.devices.push_back(std::move(kept));
   }
   return result;
@@ -985,44 +1196,38 @@ std::expected<SessionResult, std::string> acquireSession(std::span<const Session
 
 std::expected<MemoryCheck, std::string> checkMemoryBeforeStart(const AcquireRequest& req, const SessionRequest& session,
                                                                const AcquisitionSeams& seams) {
-  auto planning = planSingleDevice(req, session, seams);
+  const auto decoders = leastNeedsOfDecoders(req, seams);
+  if (!decoders) return std::unexpected(decoders.error());
+  const auto planning = detail::planWithPackersThatFit(req, session, seams, *decoders);
   if (!planning) return std::unexpected(planning.error());
-  const bitoscope::capture::CapturePlan* plan = &planning->plan;
-  auto counted_reservation = countedReservation(*planning);
-  if (!counted_reservation) return std::unexpected(counted_reservation.error());
-  const bitoscope::capture::Reservation& counted = *counted_reservation;
+  const auto counted = countedReservation(*planning);
+  if (!counted) return std::unexpected(counted.error());
+  auto floor = detail::answerFromFloor(*counted, req.trigger, planning->decoders.historySamples,
+                                       planning->taken_as_it_grows, seams.words);
+  if (!floor) return std::unexpected(std::move(floor.error()));
 
   MemoryCheck check;
-  if (const auto& trigger = req.trigger; trigger.has_value()) {
-    const uint64_t ring_floor = bitoscope::capture::historyRingSamples(counted);
-    auto answer = detail::describeTriggeredMemory(ring_floor, *trigger, *plan);
-    if (!answer) {
-      return std::unexpected("could not reserve memory for triggered capture - nothing was started: " +
-                             answer.error());
-    }
-    if (answer->has_value()) {
-      const auto fit = bitoscope::capture::triggeredMemoryFit(ring_floor, trigger->pre_trigger_samples,
-                                                              trigger->post_trigger_samples, plan->samplesPerWindow());
-      check.answer = MemoryCheck::Answer::Warn;
-      check.floor_samples = fit.post_floor;
-      check.text = std::move(**answer);
-    }
-  } else if (auto floor = detail::describeUntriggeredMemory(counted.samplesFloor, *plan, true)) {
+  const bitoscope::capture::MemoryBudget& budget = planning->shape.budget;
+  check.promise = {budget.bytes, planning->pack_workers};
+  check.needed_bytes = budget.reserve + budget.held_back + planning->shape.arena_target;
+  if (*floor) {
     check.answer = MemoryCheck::Answer::Warn;
-    check.floor_samples = counted.samplesFloor;
-    check.text = std::move(*floor);
+    check.floor_samples = (*floor)->floor_samples;
+    check.text = std::move((*floor)->text);
   }
   return check;
 }
 
-std::expected<AcquireResult, std::string> acquire(const AcquireRequest& req,
-                                                  const bitoscope::host::pipe::DriverDevice& device,
-                                                  bitoscope::host::FacetTransport& transport,
+std::expected<void, std::string> checkDecodersBeforeStart(const AcquireRequest& request, const AcquisitionSeams& seams) {
+  auto asked = AskedDecoders::ask(request, seams);
+  if (!asked) return std::unexpected(asked.error());
+  if (auto checked = asked->waitChecked(seams); !checked) return std::unexpected(checked.error());
+  return {};
+}
+
+std::expected<AcquireResult, std::string> acquire(const SessionDevice& device, const SessionRequest& session,
                                                   const AcquisitionSeams& seams, AcquisitionEvents& events) {
-  const SessionDevice one{device, transport, req, seams.driver_closed, seams.device_lost, seams.capture_ended};
-  const SessionRequest session{req.memory_policy, req.memory_budget_bytes, req.reserve_bytes, req.keep_on_memory_full,
-                               req.start_retries};
-  auto result = detail::runSession(std::span<const SessionDevice>(&one, 1), session, seams, events);
+  auto result = acquireSession(std::span<const SessionDevice>(&device, 1), session, seams, events);
   if (!result) return std::unexpected(std::move(result.error()));
   return std::move(result->devices.front());
 }

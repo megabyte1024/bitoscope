@@ -6,13 +6,19 @@
 
 #include <algorithm>
 #include <exception>
+#include <format>
+#include <functional>
+#include <new>
 #include <utility>
 #include <variant>
 
 #include "declared_decoder.h"
+#include "numbers_as_text.h"
 #include "plugin_model.h"
 
 namespace bitoscope::plugin_c_sdk {
+
+using display_text::withThousands;
 
 namespace dec = ipc::decoder;
 
@@ -21,40 +27,48 @@ namespace {
 constexpr const char* kHostSource = "host";
 
 std::string describe(const bitoscope_annotation& a) {
-  return "annotation [" + std::to_string(a.begin) + ", " + std::to_string(a.end) + ") in row " +
-         std::to_string(a.row) + ", class " + std::to_string(a.cls) + ", value " + std::to_string(a.value);
+  return std::format("annotation [{}, {}) in row {}, class {}, value {}", withThousands(a.begin), withThousands(a.end),
+                     a.row, a.cls, a.value);
 }
 
 int cStreamType(decode::StreamType type) {
   return type == decode::StreamType::SpiTransfers ? BITOSCOPE_STREAM_SPI_TRANSFERS : BITOSCOPE_STREAM_WORDS;
 }
 
-struct NamedLookAhead {
+struct SaidInCheck {
   const bitoscope_reply* reply = nullptr;
-  uint64_t samples = 0;
+  uint64_t lookAhead = 0;
+  uint64_t late = 0;
 };
-thread_local NamedLookAhead tLookAhead;
+thread_local SaidInCheck tSaid;
 
-std::expected<void, std::string> callCheck(const DecoderRegistration& decoder, const bitoscope_decode_job& job,
-                                           uint64_t& lookAhead) {
+int say(const bitoscope_reply* reply, uint64_t SaidInCheck::* what, uint64_t samples) {
+  if (reply == nullptr) return BITOSCOPE_ERROR;
+  if (tSaid.reply != reply) tSaid = {reply, 0, 0};
+  tSaid.*what = samples;
+  return BITOSCOPE_OK;
+}
+
+std::expected<void, std::string> callCheck(const DecoderRegistration& decoder, PreparedJob& job) {
   if (decoder.check == nullptr) return {};
   bitoscope_reply reply;
-  tLookAhead = {};
+  tSaid = {};
   int status = BITOSCOPE_ERROR;
   try {
-    status = decoder.check(decoder.user, &job, &reply);
+    status = decoder.check(decoder.user, &job.c, &reply);
   } catch (const std::exception& e) {
-    reply.message = "decoder '" + decoder.info.name + "': check function threw: " + e.what();
+    reply.message = std::format("decoder '{}': check function threw: {}", decoder.info.name, e.what());
   } catch (...) {
-    reply.message = "decoder '" + decoder.info.name + "': check function threw";
+    reply.message = std::format("decoder '{}': check function threw", decoder.info.name);
   }
   if (status == BITOSCOPE_OK) {
-    lookAhead = tLookAhead.reply == &reply ? tLookAhead.samples : 0;
+    if (tSaid.reply != &reply) return {};
+    job.lookAhead = tSaid.lookAhead;
+    job.late = tSaid.late;
     return {};
   }
   if (reply.message.empty()) {
-    reply.message = "decoder '" + decoder.info.name + "' refused job (its check function returned " +
-                    std::to_string(status) + ")";
+    reply.message = std::format("decoder '{}' refused job (its check function returned {})", decoder.info.name, status);
   }
   return std::unexpected(std::move(reply.message));
 }
@@ -70,6 +84,19 @@ std::vector<uint32_t> idsOf(const std::vector<dec::Row>& rows) {
   for (const dec::Row& r : rows) ids.push_back(r.id);
   return ids;
 }
+
+class JobDecoder final : public decode::DeclaredDecoder {
+ public:
+  using Check = std::function<std::expected<void, std::string>()>;
+
+  JobDecoder(const dec::DecoderInfo& info, Check check) : DeclaredDecoder(info), check_(std::move(check)) {}
+
+ protected:
+  std::expected<void, std::string> checkCaptureFacts(const decode::CaptureFacts&) const override { return check_(); }
+
+ private:
+  Check check_;
+};
 
 }
 
@@ -118,33 +145,32 @@ std::expected<std::unique_ptr<PreparedJob>, std::string> prepareJob(std::span<co
   std::string names;
   for (const DecoderRegistration& d : decoders) {
     if (d.info.name == setup.decoder) found = &d;
-    names += (names.empty() ? "" : ", ") + d.info.name;
+    names += std::format("{}{}", names.empty() ? "" : ", ", d.info.name);
   }
   if (found == nullptr) {
-    return std::unexpected("this plugin has no decoder '" + setup.decoder + "' (it has: " +
-                           (names.empty() ? std::string("none") : names) + ")");
+    return std::unexpected(std::format("this plugin has no decoder '{}' (it has: {})", setup.decoder,
+                                       names.empty() ? std::string("none") : names));
   }
   decode::ChannelMap channels;
   for (const dec::ChannelBinding& b : setup.channels) {
-    if (!channels.emplace(b.name, b.channel).second) return std::unexpected("'" + b.name + "' is given twice");
+    if (!channels.emplace(b.name, b.channel).second) return std::unexpected(std::format("'{}' is given twice", b.name));
   }
   decode::OptionMap options;
   for (const dec::OptionValue& o : setup.options) {
-    if (!options.emplace(o.name, o.value).second) return std::unexpected("'" + o.name + "' is given twice");
+    if (!options.emplace(o.name, o.value).second) return std::unexpected(std::format("'{}' is given twice", o.name));
   }
-  // WHY: Inputs declare no protocol: the host settles protocol fit at plan time; configure() judges type and width.
   decode::InputMap inputs;
   for (const dec::InputBinding& b : setup.inputs) {
-    const std::optional<decode::StreamType> type = streamTypeOf(b.type);
+    const std::optional<decode::StreamType> type = decode::streamTypeOf(b.type);
     if (!type) {
-      return std::unexpected("input '" + b.name + "' carries stream type this plugin does not know (" +
-                             std::to_string(static_cast<unsigned>(b.type)) + ")");
+      return std::unexpected(std::format("input '{}' carries stream type this plugin does not know ({})", b.name,
+                                         static_cast<unsigned>(b.type)));
     }
     const decode::BoundInput bound{kHostSource, decode::OutputSpec{b.name, "", *type, b.width, "", ""}, b.width, ""};
-    if (!inputs.emplace(b.name, bound).second) return std::unexpected("'" + b.name + "' is given twice");
+    if (!inputs.emplace(b.name, bound).second) return std::unexpected(std::format("'{}' is given twice", b.name));
   }
   std::unique_ptr<PreparedJob> job;
-  DeclaredDecoder declared(found->info, [&]() { return callCheck(*found, job->c, job->lookAhead); });
+  JobDecoder declared(found->info, [&]() { return callCheck(*found, *job); });
   if (auto configured = declared.configure(channels, options, inputs); !configured) {
     return std::unexpected(std::move(configured.error()));
   }
@@ -158,11 +184,11 @@ std::expected<std::unique_ptr<PreparedJob>, std::string> prepareJob(std::span<co
     const auto spec = std::find_if(declaredOutputs.begin(), declaredOutputs.end(),
                                    [&](const decode::OutputSpec& o) { return o.name == wanted; });
     if (spec == declaredOutputs.end()) {
-      return std::unexpected("decoder '" + setup.decoder + "' has no output '" + wanted + "'");
+      return std::unexpected(std::format("decoder '{}' has no output '{}'", setup.decoder, wanted));
     }
     if (!declared.outputAvailable(*spec)) {
-      return std::unexpected(decode::displayOf(declared) + "'s output '" + wanted + "' needs its channel '" +
-                             spec->requires_channel + "' bound");
+      return std::unexpected(std::format("{}'s output '{}' needs its channel '{}' bound", decode::displayOf(declared),
+                                         wanted, spec->requires_channel));
     }
   }
   std::vector<JobInput> jobInputs;
@@ -181,7 +207,7 @@ std::expected<std::unique_ptr<PreparedJob>, std::string> prepareJob(std::span<co
 
 DeliveryCheck::DeliveryCheck(const DecoderRegistration& decoder)
     : decoder_(decoder),
-      prefix_("decoder '" + decoder.info.name + "': "),
+      prefix_(std::format("decoder '{}': ", decoder.info.name)),
       classIds_(idsOf(decoder.info.annotationClasses)),
       rowIds_(idsOf(decoder.info.rows)) {
   for (const dec::AnnotationClass& k : decoder.info.annotationClasses) {
@@ -196,10 +222,10 @@ bool DeliveryCheck::showsBytes(uint32_t cls) const {
 std::optional<std::string> DeliveryCheck::refusal(std::span<const bitoscope_annotation> batch, size_t byteValues) const {
   for (const bitoscope_annotation& a : batch) {
     if (!classIds_.contains(a.cls)) {
-      return prefix_ + describe(a) + " is of class " + std::to_string(a.cls) + ", which decoder does not declare";
+      return std::format("{}{} is of class {}, which decoder does not declare", prefix_, describe(a), a.cls);
     }
     if (!rowIds_.contains(a.row)) {
-      return prefix_ + describe(a) + " is in row " + std::to_string(a.row) + ", which decoder does not declare";
+      return std::format("{}{} is in row {}, which decoder does not declare", prefix_, describe(a), a.row);
     }
   }
   if (bytesClasses_.empty() && byteValues == 0) return std::nullopt;
@@ -210,10 +236,35 @@ std::optional<std::string> DeliveryCheck::refusal(std::span<const bitoscope_anno
   return std::nullopt;
 }
 
+std::optional<std::string> DeliveryCheck::unnamedRow(std::span<const bitoscope_annotation> annotations) const {
+  for (const bitoscope_annotation& a : annotations) {
+    const auto cls = std::ranges::find(decoder_.info.annotationClasses, a.cls, &dec::AnnotationClass::id);
+    if (cls == decoder_.info.annotationClasses.end() || cls->rows.empty()) continue;
+    if (std::ranges::find(cls->rows, a.row) == cls->rows.end()) {
+      return std::format("{}{}: class does not name this row", prefix_, describe(a));
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> DeliveryCheck::unboundRow(std::span<const bitoscope_annotation> annotations,
+                                                     std::span<const bitoscope_job_channel> bound) const {
+  for (const bitoscope_annotation& a : annotations) {
+    const auto row = std::ranges::find(decoder_.info.rows, a.row, &dec::Row::id);
+    if (row == decoder_.info.rows.end() || row->requiresChannel.empty()) continue;
+    const auto isNeeded = [&](const bitoscope_job_channel& c) { return row->requiresChannel == c.name; };
+    if (std::ranges::none_of(bound, isNeeded)) {
+      return std::format("{}{}: row needs channel '{}', which is not bound", prefix_, describe(a),
+                         row->requiresChannel);
+    }
+  }
+  return std::nullopt;
+}
+
 void decodePrepared(PreparedJob& job, bitoscope_decode_input& in, bitoscope_annotations& out,
                     bitoscope_annotations::DeliverItems deliverItems) {
   const DecoderRegistration& decoder = *job.decoder;
-  const std::string prefix = "decoder '" + decoder.info.name + "': ";
+  const std::string prefix = std::format("decoder '{}': ", decoder.info.name);
   try {
     if (auto opened = out.openOutputs(job.outputs, job.totalSamples, std::move(deliverItems)); !opened) {
       in.fail(prefix + opened.error());
@@ -224,20 +275,22 @@ void decodePrepared(PreparedJob& job, bitoscope_decode_input& in, bitoscope_anno
   int status = BITOSCOPE_ERROR;
   try {
     status = decoder.decode(decoder.user, &job.c, &in, &out);
+  } catch (const std::bad_alloc&) {
+    in.failOutOfMemory({});
   } catch (const std::exception& e) {
-    in.fail(prefix + "decode function threw: " + e.what());
+    in.fail(std::format("{}decode function threw: {}", prefix, e.what()));
   } catch (...) {
-    in.fail(prefix + "decode function threw");
+    in.fail(std::format("{}decode function threw", prefix));
   }
   try {
     if (status != BITOSCOPE_OK && !in.failed()) {
-      in.fail(prefix + "decode function returned " + std::to_string(status) + " without saying why");
+      in.fail(std::format("{}decode function returned {} without saying why", prefix, status));
     }
     if (!in.failed()) (void)out.finish();
     if (!in.failed() && in.drain()) {
       if (!job.totalIsBound && job.totalSamples != 0 && in.arrived() != job.totalSamples) {
-        in.failIntegrity("host's stream ended after " + std::to_string(in.arrived()) +
-                         " samples; job's capture has " + std::to_string(job.totalSamples));
+        in.failIntegrity(std::format("host's stream ended after {} samples; job's capture has {}",
+                                     withThousands(in.arrived()), withThousands(job.totalSamples)));
       } else {
         (void)out.itemsEndWithin(in.arrived());
       }
@@ -253,9 +306,13 @@ void decodePrepared(PreparedJob& job, bitoscope_decode_input& in, bitoscope_anno
 extern "C" {
 
 int bitoscope_reply_look_ahead_samples(bitoscope_reply* reply, uint64_t samples) {
-  if (reply == nullptr) return BITOSCOPE_ERROR;
-  bitoscope::plugin_c_sdk::tLookAhead = {reply, samples};
-  return BITOSCOPE_OK;
+  using bitoscope::plugin_c_sdk::SaidInCheck;
+  return bitoscope::plugin_c_sdk::say(reply, &SaidInCheck::lookAhead, samples);
+}
+
+int bitoscope_reply_late_samples(bitoscope_reply* reply, uint64_t samples) {
+  using bitoscope::plugin_c_sdk::SaidInCheck;
+  return bitoscope::plugin_c_sdk::say(reply, &SaidInCheck::late, samples);
 }
 
 }

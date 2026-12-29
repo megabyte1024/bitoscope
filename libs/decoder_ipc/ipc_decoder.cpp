@@ -5,6 +5,7 @@
 #include "ipc_decoder.h"
 
 #include <algorithm>
+#include <format>
 #include <optional>
 #include <string>
 #include <utility>
@@ -15,8 +16,11 @@
 #include "ipc_capnp_boundary.h"
 #include "ipc_capnp_values.h"
 #include "ipc_decoder_build.h"
+#include "numbers_as_text.h"
 
 namespace bitoscope::ipc::decoder {
+
+using display_text::withThousands;
 
 namespace {
 
@@ -28,15 +32,14 @@ DecodeError missing(std::string message) { return DecodeError{DecodeErrorKind::m
 
 DecodeError unknownMember(std::string_view what, uint16_t member) {
   return DecodeError{DecodeErrorKind::unknownMember,
-                     "unknown " + std::string(what) + " member " + std::to_string(member) +
-                         " (from newer peer that this build does not know)",
+                     std::format("unknown {} member {} (from newer peer that this build does not know)", what, member),
                      {},
                      member};
 }
 
 DecodeError noMessage(std::string_view what) {
   return DecodeError{DecodeErrorKind::noMessage,
-                     "decoder " + std::string(what) + " holds no " + std::string(what) + " (its union is `none`)", {}, 0};
+                     std::format("decoder {} holds no {} (its union is `none`)", what, what), {}, 0};
 }
 
 void buildTexts(capnp::List<capnp::Text>::Builder out, const std::vector<std::string>& in) {
@@ -146,6 +149,10 @@ void build(w::DecoderInfo::Builder out, const DecoderInfo& in) {
       if (!k.name.empty()) classes[i].setName(asText(k.name));
       build(classes[i].initFormat(), k.format);
       classes[i].setRole(static_cast<w::Role>(static_cast<uint16_t>(k.role)));
+      if (!k.rows.empty()) {
+        auto rows = classes[i].initRows(static_cast<unsigned>(k.rows.size()));
+        for (unsigned j = 0; j < rows.size(); ++j) rows.set(j, k.rows[j]);
+      }
     }
   }
   if (!in.rows.empty()) {
@@ -153,6 +160,8 @@ void build(w::DecoderInfo::Builder out, const DecoderInfo& in) {
     for (unsigned i = 0; i < rows.size(); ++i) {
       rows[i].setId(in.rows[i].id);
       if (!in.rows[i].name.empty()) rows[i].setName(asText(in.rows[i].name));
+      rows[i].setToldLate(in.rows[i].toldLate);
+      if (!in.rows[i].requiresChannel.empty()) rows[i].setRequiresChannel(asText(in.rows[i].requiresChannel));
     }
   }
   out.setAllowsSharedChannels(in.allowsSharedChannels);
@@ -224,6 +233,7 @@ void build(w::JobSetup::Builder out, const JobSetup& in) {
     }
   }
   out.setProgressStep(in.progressStep);
+  out.setWantsTold(in.wantsTold);
 }
 
 std::vector<std::string> readTexts(capnp::List<capnp::Text>::Reader in) {
@@ -312,17 +322,17 @@ std::optional<DecodeError> read(w::DecoderInfo::Reader in, DecoderInfo& out) {
   for (w::ChannelSpec::Reader c : in.getChannels()) {
     ChannelSpec channel{toString(c.getName()), toString(c.getDescription()), c.getRequired(),
                         toString(c.getDisplay())};
-    if (channel.name.empty()) return missing("decoder '" + out.name + "' has channel with no name");
+    if (channel.name.empty()) return missing(std::format("decoder '{}' has channel with no name", out.name));
     out.channels.push_back(std::move(channel));
   }
   for (w::OptionSpec::Reader o : in.getOptions()) {
     OptionSpec option;
     option.name = toString(o.getName());
-    if (option.name.empty()) return missing("decoder '" + out.name + "' has option with no name");
+    if (option.name.empty()) return missing(std::format("decoder '{}' has option with no name", out.name));
     option.description = toString(o.getDescription());
     option.type = static_cast<OptionType>(static_cast<uint16_t>(o.getType()));
     if (option.type == OptionType::unspecified) {
-      return missing("option '" + option.name + "' of decoder '" + out.name + "' has no type");
+      return missing(std::format("option '{}' of decoder '{}' has no type", option.name, out.name));
     }
     option.defaultValue = toString(o.getDefaultValue());
     option.allowedValues = readTexts(o.getAllowedValues());
@@ -334,10 +344,13 @@ std::optional<DecodeError> read(w::DecoderInfo::Reader in, DecoderInfo& out) {
   }
   out.unsupportedOptions = readTexts(in.getUnsupportedOptions());
   for (w::AnnotationClass::Reader k : in.getAnnotationClasses()) {
-    out.annotationClasses.push_back(
-        AnnotationClass{k.getId(), toString(k.getName()), read(k.getFormat()), read(k.getRole())});
+    AnnotationClass cls{k.getId(), toString(k.getName()), read(k.getFormat()), read(k.getRole())};
+    for (const uint32_t row : k.getRows()) cls.rows.push_back(row);
+    out.annotationClasses.push_back(std::move(cls));
   }
-  for (w::Row::Reader r : in.getRows()) out.rows.push_back(Row{r.getId(), toString(r.getName())});
+  for (w::Row::Reader r : in.getRows()) {
+    out.rows.push_back(Row{r.getId(), toString(r.getName()), r.getToldLate(), toString(r.getRequiresChannel())});
+  }
   for (w::RowSource::Reader s : in.getRowSources()) out.rowSources.push_back(read(s));
   out.allowsSharedChannels = in.getAllowsSharedChannels();
   for (w::OutputSpec::Reader o : in.getOutputs()) {
@@ -350,9 +363,9 @@ std::optional<DecodeError> read(w::DecoderInfo::Reader in, DecoderInfo& out) {
                       toString(o.getDisplay()),
                       toString(o.getCarries()),
                       toString(o.getCarriesInput())};
-    if (output.name.empty()) return missing("decoder '" + out.name + "' has output with no name");
+    if (output.name.empty()) return missing(std::format("decoder '{}' has output with no name", out.name));
     if (output.type == StreamType::unspecified) {
-      return missing("output '" + output.name + "' of decoder '" + out.name + "' has no type");
+      return missing(std::format("output '{}' of decoder '{}' has no type", output.name, out.name));
     }
     out.outputs.push_back(std::move(output));
   }
@@ -360,9 +373,9 @@ std::optional<DecodeError> read(w::DecoderInfo::Reader in, DecoderInfo& out) {
     InputSpec input{toString(n.getName()), toString(n.getDescription()),
                     static_cast<StreamType>(static_cast<uint16_t>(n.getType())), n.getWidth(), n.getRequired(),
                     toString(n.getDisplay())};
-    if (input.name.empty()) return missing("decoder '" + out.name + "' has input with no name");
+    if (input.name.empty()) return missing(std::format("decoder '{}' has input with no name", out.name));
     if (input.type == StreamType::unspecified) {
-      return missing("input '" + input.name + "' of decoder '" + out.name + "' has no type");
+      return missing(std::format("input '{}' of decoder '{}' has no type", input.name, out.name));
     }
     out.inputs.push_back(std::move(input));
   }
@@ -407,6 +420,7 @@ std::optional<DecodeError> read(w::JobSetup::Reader in, JobSetup& out) {
     out.inputs.push_back(std::move(binding));
   }
   out.progressStep = in.getProgressStep();
+  out.wantsTold = in.getWantsTold();
   return std::nullopt;
 }
 
@@ -453,9 +467,9 @@ std::expected<Bytes, std::string> encodeCommand(const DecoderCommand& command) {
     } else if (const auto* feed = std::get_if<ItemFeed>(&command.action)) {
       auto out = root.initItems();
       if (!feed->input.empty()) out.setInput(asText(feed->input));
-      // WHY: Initialized even when empty: a last, empty batch still says "no more".
       buildItems(out.initItems(static_cast<unsigned>(feed->items.size())), feed->items);
       out.setLast(feed->last);
+      out.setTold(feed->told);
     } else {
       root.setCancel();
     }
@@ -463,17 +477,18 @@ std::expected<Bytes, std::string> encodeCommand(const DecoderCommand& command) {
 }
 
 std::expected<Bytes, std::string> encodeEvent(const DecoderEvent& event) {
+  const Marks marks{event.settled, event.told};
   return detail::buildMessage([&](capnp::MessageBuilder& message) {
     if (const auto* batch = std::get_if<AnnotationBatch>(&event.body)) {
-      buildAnnotationEvent(message, event.jobId, event.settled, batch->annotations,
+      buildAnnotationEvent(message, event.jobId, marks, batch->annotations,
                            [](const Annotation& a) { return a.value; });
       return;
     }
     if (const auto* items = std::get_if<ItemBatch>(&event.body)) {
-      buildItemEvent(message, event.jobId, event.settled, items->output, items->items);
+      buildItemEvent(message, event.jobId, marks, items->output, items->items);
       return;
     }
-    auto root = eventRoot(message, event.jobId, event.settled);
+    auto root = eventRoot(message, event.jobId, marks);
     if (const auto* ended = std::get_if<DecodeEnded>(&event.body)) {
       auto out = root.initDecodeEnded();
       out.setStatus(static_cast<w::DecodeStatus>(static_cast<uint16_t>(ended->status)));
@@ -507,16 +522,18 @@ std::optional<std::string> checkByteReferences(const DecoderInfo& info, std::spa
     for (std::size_t i = 0; i < batch.size(); ++i) {
       const Annotation& a = batch[i];
       if (std::find(bytesClasses.begin(), bytesClasses.end(), a.cls) == bytesClasses.end()) continue;
-      const std::string what = "annotation " + std::to_string(i) + " of class " + std::to_string(a.cls) +
-                               " refers to byte value " + std::to_string(a.value) + ", but ";
-      if (a.value >= valueCount) return what + "batch carries only " + std::to_string(valueCount) + " byte values";
-      if (a.value != used) return what + "byte values are used in order: expected " + std::to_string(used);
+      const std::string what = std::format("annotation {} of class {} refers to byte value {}, but ", i, a.cls,
+                                           a.value);
+      if (a.value >= valueCount) return std::format("{}batch carries only {} byte values", what,
+                                                    withThousands(valueCount));
+      if (a.value != used) return std::format("{}byte values are used in order: expected {}", what,
+                                              withThousands(used));
       ++used;
     }
   }
   if (used == valueCount) return std::nullopt;
-  return "batch carries " + std::to_string(valueCount) + " byte values, but " + std::to_string(used) +
-         " of its annotations are of classes that show bytes";
+  return std::format("batch carries {} byte values, but {} of its annotations are of classes that show bytes",
+                     withThousands(valueCount), withThousands(used));
 }
 
 std::expected<DecoderFacetInfo, DecodeError> decodeInfo(std::span<const uint8_t> bytes) {
@@ -540,7 +557,6 @@ std::expected<DecoderCommand, DecodeError> decodeCommand(std::span<const uint8_t
   DecoderCommand out;
   auto error = detail::readMessage(bytes, [&](capnp::MessageReader& reader) -> std::optional<DecodeError> {
     auto root = reader.getRoot<w::DecoderCommand>();
-    // WHY: Test the union first: an all-zero message is the none sentinel, whatever its job id.
     switch (root.which()) {
       case w::DecoderCommand::NONE:
         return noMessage("command");
@@ -561,7 +577,7 @@ std::expected<DecoderCommand, DecodeError> decodeCommand(std::span<const uint8_t
         break;
       case w::DecoderCommand::ITEMS: {
         auto in = root.getItems();
-        ItemFeed feed{toString(in.getInput()), readItems(in.getItems()), in.getLast()};
+        ItemFeed feed{toString(in.getInput()), readItems(in.getItems()), in.getLast(), in.getTold()};
         if (feed.input.empty()) return missing("decoder's item feed names no input");
         out.action = std::move(feed);
         break;
@@ -629,26 +645,45 @@ std::expected<DecoderEvent, DecodeError> decodeEvent(std::span<const uint8_t> by
     out.jobId = root.getJobId();
     if (out.jobId == 0) return missing("decoder event names no job");
     out.settled = root.getSettled();
+    out.told = root.getTold();
     return std::nullopt;
   });
   if (error) return std::unexpected(std::move(*error));
   return out;
 }
 
+namespace {
+
+constexpr std::size_t kNumberBytes = 8;
+
+void appendNumber(Bytes& out, uint64_t number) {
+  for (unsigned i = 0; i < kNumberBytes; ++i) out.push_back(static_cast<uint8_t>(number >> (8 * i)));
+}
+
+uint64_t numberAt(std::span<const uint8_t> bytes, std::size_t at) {
+  uint64_t number = 0;
+  for (unsigned i = 0; i < kNumberBytes; ++i) number |= static_cast<uint64_t>(bytes[at + i]) << (8 * i);
+  return number;
+}
+
+}
+
 Bytes encodeCheckAnswer(const CheckAnswer& answer) {
   Bytes out;
-  if (answer.lookAheadSamples == 0) return out;
-  for (unsigned i = 0; i < 8; ++i) out.push_back(static_cast<uint8_t>(answer.lookAheadSamples >> (8 * i)));
+  if (answer.lookAheadSamples != 0 || answer.lateSamples) appendNumber(out, answer.lookAheadSamples);
+  if (answer.lateSamples) appendNumber(out, *answer.lateSamples);
   return out;
 }
 
 std::expected<CheckAnswer, std::string> decodeCheckAnswer(std::span<const uint8_t> bytes) {
   CheckAnswer out;
   if (bytes.empty()) return out;
-  if (bytes.size() < 8) {
-    return std::unexpected("answer to CHECK is " + std::to_string(bytes.size()) + " bytes, not eight of look-ahead");
+  if (bytes.size() < kNumberBytes) {
+    return std::unexpected(std::format("answer to CHECK is {} bytes, not eight of look-ahead",
+                                       withThousands(bytes.size())));
   }
-  for (unsigned i = 0; i < 8; ++i) out.lookAheadSamples |= static_cast<uint64_t>(bytes[i]) << (8 * i);
+  out.lookAheadSamples = numberAt(bytes, 0);
+  if (bytes.size() >= 2 * kNumberBytes) out.lateSamples = numberAt(bytes, kNumberBytes);
   return out;
 }
 

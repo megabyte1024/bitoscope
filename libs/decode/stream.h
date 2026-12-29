@@ -90,7 +90,6 @@ class StreamBatch {
     sink_.add(output_, std::span<const StreamItem>(buffer_.data(), count_));
     count_ = 0;
   }
-  // WHY: discard() is for an abandoned decode: the destructor's flush must not reach the sink.
   void discard() { count_ = 0; }
 
  private:

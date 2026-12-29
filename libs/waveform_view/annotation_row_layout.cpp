@@ -6,6 +6,11 @@
 
 namespace bitoscope::waveform_view {
 
+using annotation_groups::AnnotationGroups;
+using annotation_groups::AnnotationRange;
+using annotation_groups::AnnotationReader;
+using annotation_groups::collect;
+
 std::vector<RowLayout> layoutAnnotationRows(const AnnotationGroups& groups, const AnnotationRange& range,
                                             std::span<const decode::AnnotationRow> rows,
                                             const DecoderVisibility& visibility, double firstVisibleSample,

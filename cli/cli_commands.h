@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <expected>
+#include <format>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -23,6 +24,8 @@
 #include "facet_client.h"
 #include "host_ring.h"
 #include "la_pipe_client.h"
+#include "live_capture_end.h"
+#include "numbers_as_text.h"
 #include "driver_device.h"
 #include "ring_config.h"
 #include "ring_summary.h"
@@ -38,15 +41,15 @@ struct StartCaptureSeams {
   std::chrono::milliseconds end_wait{2000};
   RingSummaryConfig summary;
   std::function<std::optional<std::string>()> driver_closed;
+  std::function<std::optional<ipc::la::CaptureEnded>(uint64_t capture_id)> capture_ended;
 };
 
 namespace detail {
 
-// WHY: Redundant with parseArgs on purpose: runAction takes any CliOptions, and a wrapped frequency is wrong.
 inline std::expected<uint64_t, std::string> toMilliHz(uint64_t hz, std::string_view what) {
   if (hz > kMaxWholeHz) {
-    return std::unexpected(std::string(what) + " of " + std::to_string(hz) +
-                            " Hz cannot be expressed in millihertz");
+    return std::unexpected(std::format("{} of {} Hz cannot be expressed in millihertz", what,
+                                       display_text::withThousands(hz)));
   }
   return hz * 1000;
 }
@@ -80,7 +83,6 @@ inline std::expected<void, std::string> runAction(const CliOptions& opts,
           .sample_limit = opts.sample_limit,
           .mode = opts.buffered ? ipc::la::AcquisitionMode::buffered : ipc::la::AcquisitionMode::streaming};
 
-      // WHY: Check everything the device can refuse BEFORE sending any setting, or it is left reconfigured for nothing.
       if (auto checked = la->check(request); !checked.has_value()) {
         return std::unexpected(acquisition::couldNotStartCapture(id, checked.error()));
       }
@@ -88,12 +90,11 @@ inline std::expected<void, std::string> runAction(const CliOptions& opts,
           !ceiling.has_value()) {
         return std::unexpected(acquisition::couldNotStartCapture(id, ceiling.error()));
       }
-      auto settings = readAnalyzerSettings(opts.configure, session, &out);
+      auto settings = readAnalyzerSettings(opts.configure, session);
       if (!settings.has_value()) {
         return std::unexpected(settings.error());
       }
 
-      // WHY: Make the ring before sending anything and read it before START goes out, so the host reads from chunk one.
       if (!capture_seams.create_ring || !capture_seams.new_capture_id) {
         return std::unexpected(
             acquisition::couldNotStartCapture(id, "nothing to make its bulk ring with - nothing was started"));
@@ -108,7 +109,7 @@ inline std::expected<void, std::string> runAction(const CliOptions& opts,
       } else {
         auto sized = acquisition::ringGeometryForMiB(opts.ring_mib);
         if (!sized) {
-          return std::unexpected("cannot size bulk ring - nothing was started: " + sized.error());
+          return std::unexpected(std::format("cannot size bulk ring - nothing was started: {}", sized.error()));
         }
         geometry = *sized;
       }
@@ -117,7 +118,6 @@ inline std::expected<void, std::string> runAction(const CliOptions& opts,
         return std::unexpected(
             acquisition::couldNotSetUpRing(id, ring ? acquisition::ringNotCreatedMessage() : ring.error()));
       }
-      // WHY: Declared before the summary so the summary and its thread are gone before this mutex is destroyed.
       std::mutex out_mutex;
       const auto say = [&out, &out_mutex](const std::string& line) {
         const std::lock_guard<std::mutex> lock(out_mutex);
@@ -125,17 +125,16 @@ inline std::expected<void, std::string> runAction(const CliOptions& opts,
       };
       auto summary = RingSummary::start(**ring, id, say, capture_seams.summary);
       if (!summary) {
-        return std::unexpected("could not start live summary for '" + id +
-                               "' - nothing was started: " + summary.error());
+        return std::unexpected(std::format("could not start live summary for '{}' - nothing was started: {}", id,
+                                           summary.error()));
       }
 
       if (!settings->empty()) {
-        // WHY: One setProperties for all settings, so a refusal never leaves the device with half of them applied.
         if (auto set = transport.setProperties(id, host::pipe::kLaAcquisitionFacetName, *settings);
             !set.has_value()) {
           return std::unexpected(acquisition::propertiesNotSet(id, set.error()));
         }
-        say("set on '" + id + "': " + describeAnalyzerSettings(*settings, session));
+        say(std::format("set on '{}': {}", id, describeAnalyzerSettings(*settings, session)));
       }
 
       request.capture_id = capture_id;
@@ -143,21 +142,23 @@ inline std::expected<void, std::string> runAction(const CliOptions& opts,
       if (auto started = la->start(request); !started.has_value()) {
         return std::unexpected(acquisition::couldNotStartCapture(id, started.error()));
       }
-      say("capture started on '" + id + "': " + std::to_string(opts.rate_hz) + " Hz, channel mask 0x" +
-          host::maskToHex(opts.channel_mask) + (opts.buffered ? ", buffered" : ", streaming"));
+      (*ring)->removeNames();
+      say(std::format("capture started on '{}': {}, channel mask 0x{}{}", id, display_text::formatFrequency(*rate),
+                      host::maskToHex(opts.channel_mask), opts.buffered ? ", buffered" : ", streaming"));
 
       hold();
 
       auto stopped = la->stop();
-      (void)(*summary)->finish(capture_seams.end_wait);
+      const RingSummaryTotals totals = (*summary)->finish(capture_seams.end_wait);
       if (!stopped.has_value()) {
         if (const auto gone = capture_seams.driver_closed ? capture_seams.driver_closed() : std::nullopt) {
-          return std::unexpected("driver ended during capture on '" + id + "': " + *gone);
+          return std::unexpected(std::format("capture on '{}' failed: {}", id, *gone));
         }
         return std::unexpected(acquisition::mayStillBeRunning(id, stopped.error()));
       }
       out << "capture stopped" << std::endl;
-      return {};
+      return resultOfLiveCapture(id, capture_seams.capture_ended ? capture_seams.capture_ended(capture_id) : std::nullopt,
+                                 totals, opts.sample_limit);
     }
 
     case Action::Stop: {
@@ -166,7 +167,7 @@ inline std::expected<void, std::string> runAction(const CliOptions& opts,
         return std::unexpected(la.error());
       }
       if (auto stopped = la->stop(); !stopped.has_value()) {
-        return std::unexpected("could not stop capture on '" + id + "': " + stopped.error());
+        return std::unexpected(std::format("could not stop capture on '{}': {}", id, stopped.error()));
       }
       out << "stop sent to '" << id << "'" << std::endl;
       return {};
@@ -183,17 +184,15 @@ inline std::expected<void, std::string> runAction(const CliOptions& opts,
       }
       if (auto configured = siggen->configureSquare(opts.port_mask, host::pipe::SquareWave{*frequency, opts.duty_percent});
           !configured.has_value()) {
-        return std::unexpected("could not configure PWM on '" + id + "': " + configured.error());
+        return std::unexpected(std::format("could not configure PWM on '{}': {}", id, configured.error()));
       }
-      // WHY: Independent, not Synchronized: ports may start one after another on devices that cannot start together.
       if (auto started = siggen->start(opts.port_mask, host::pipe::StartMode::Independent);
           !started.has_value()) {
-        return std::unexpected("PWM was configured on '" + id +
-                                "' but could not be started (ports are still off): " +
-                                started.error());
+        return std::unexpected(
+            std::format("PWM was configured on '{}' but could not be started: {}", id, started.error()));
       }
       out << "PWM started on '" << id << "': ports 0x" << host::maskToHex(opts.port_mask) << ", "
-          << opts.freq_hz << " Hz, " << opts.duty_percent << "% duty" << std::endl;
+          << display_text::formatFrequency(*frequency) << ", " << opts.duty_percent << "% duty" << std::endl;
       return {};
     }
 
@@ -203,7 +202,7 @@ inline std::expected<void, std::string> runAction(const CliOptions& opts,
         return std::unexpected(siggen.error());
       }
       if (auto stopped = siggen->stop(opts.port_mask); !stopped.has_value()) {
-        return std::unexpected("could not stop PWM on '" + id + "': " + stopped.error());
+        return std::unexpected(std::format("could not stop PWM on '{}': {}", id, stopped.error()));
       }
       out << "PWM stopped on '" << id << "': ports 0x" << host::maskToHex(opts.port_mask)
           << std::endl;
@@ -223,6 +222,8 @@ inline std::expected<void, std::string> runAction(const CliOptions& opts,
     case Action::WatchDevices:
     case Action::ListProperties:
     case Action::CheckDriver:
+    case Action::TriggerSchema:
+    case Action::Open:
       break;
   }
   return std::unexpected(

@@ -55,10 +55,9 @@ auto retrying(Call call) {
 }
 
 bool writeLine(int fd, const std::string& line) {
-  const std::string bytes = line + "\n";
+  const std::string bytes = std::format("{}\n", line);
   std::size_t sent = 0;
   while (sent < bytes.size()) {
-    // WHY: MSG_NOSIGNAL: a vanished client must be EPIPE here, not a SIGPIPE that ends the program.
     const ssize_t n = retrying([&] { return send(fd, bytes.data() + sent, bytes.size() - sent, MSG_NOSIGNAL); });
     if (n <= 0) {
       return false;
@@ -83,7 +82,6 @@ bool someoneListens(const sockaddr_un& address) {
 
 std::expected<void, std::string> ensurePrivateDirectory(const std::string& directory, uid_t uid) {
   if (mkdir(directory.c_str(), 0700) == 0) {
-    // WHY: mkdir applies the umask, which can only remove bits from 0700; chmod sets it exactly.
     if (chmod(directory.c_str(), 0700) != 0) {
       return std::unexpected(systemError("chmod", errno));
     }
@@ -190,7 +188,6 @@ std::expected<std::vector<int>, std::string> TestSocketServer::removeFileOnTermi
 
 void TestSocketServer::stop() {
   if (removalArmed_) {
-    // WHY: Disarm BEFORE the file is removed: from here a signal ends the program the default way.
     disarmFileRemovalOnSignal();
     removalArmed_ = false;
   }
@@ -206,11 +203,10 @@ void TestSocketServer::stop() {
     }
   }
   if (bound_) {
-    // WHY: Remove only the file this server bound: a successor may have bound the name since.
     struct stat now {};
-    if (lstat(path_.c_str(), &now) == 0 && now.st_dev == boundDevice_ && now.st_ino == boundInode_) {
-      unlink(path_.c_str());
-    }
+    const bool stillOurs =
+        lstat(path_.c_str(), &now) == 0 && now.st_dev == boundDevice_ && now.st_ino == boundInode_;
+    if (stillOurs) unlink(path_.c_str());
     bound_ = false;
   }
 }
@@ -267,7 +263,6 @@ void TestSocketServer::serve(int client) {
     if (fds[2].revents != 0) {
       return;
     }
-    // WHY: Read the client first: one that has left frees the hook for whoever connected next, who must be served.
     ssize_t read = 0;
     if (fds[0].revents != 0) {
       read = retrying([&] { return recv(client, chunk, sizeof(chunk), 0); });

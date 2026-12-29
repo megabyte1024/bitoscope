@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <span>
 #include <string>
 
@@ -28,10 +29,10 @@ inline std::expected<SampleIndex, std::string> encodeUart(LineTrace& tx, uint64_
                                                           const UartConfig& cfg = {},
                                                           uint32_t idle_bits_after = 2) {
   if (cfg.data_bits < 5 || cfg.data_bits > 8) {
-    return std::unexpected("UART data bits must be 5 to 8, got " + std::to_string(cfg.data_bits));
+    return std::unexpected(std::format("UART data bits must be 5 to 8, got {}", cfg.data_bits));
   }
   if (cfg.stop_bits < 1 || cfg.stop_bits > 2) {
-    return std::unexpected("UART stop bits must be 1 or 2, got " + std::to_string(cfg.stop_bits));
+    return std::unexpected(std::format("UART stop bits must be 1 or 2, got {}", cfg.stop_bits));
   }
   if (!tx.idleLevel()) {
     return std::unexpected("UART line idles high, but trace given idles low");

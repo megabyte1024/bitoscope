@@ -1,0 +1,11 @@
+{
+  "bitoscope_trigger": 1,
+  "name": "Second SPI transfer soon after first",
+  "note": "Demo driver at 1 MHz: finds start of transfer that begins within 500 us after end of one that took at most 200 us",
+  "lines": {"CS": 3},
+  "steps": [
+    {"edge": "CS", "direction": "falling"},
+    {"edge": "CS", "direction": "rising", "within": "200 us"},
+    {"edge": "CS", "direction": "falling", "within": "500 us"}
+  ]
+}

@@ -29,11 +29,14 @@
 #include <decoder_picker.h>
 #include <decoder_settings.h>
 #include <derivation_context.h>
+#include <display_text.h>
 #include <option_widget.h>
 #include <picker_height.h>
+#include <plugin_stderr_line.h>
 #include <option_text_buffers.h>
 #include <text_field.h>
 
+#include "drawn_parts.h"
 #include "gui_app.h"
 #include "platform_services.h"
 #include "theme.h"
@@ -46,13 +49,13 @@ namespace {
 namespace gd = gui_decode;
 
 bool comboOf(const char* label, int& index, const std::vector<std::string>& items) {
+  if (items.empty()) return false;
   bool changed = false;
   index = std::clamp(index, 0, static_cast<int>(items.size()) - 1);
-  if (items.empty()) return false;
   if (ImGui::BeginCombo(label, items[static_cast<std::size_t>(index)].c_str())) {
     for (int i = 0; i < static_cast<int>(items.size()); ++i) {
       const bool selected = i == index;
-      ImGui::PushID(i);  // WHY: Two channels may share a preset name: PushID keeps their combo items distinct.
+      ImGui::PushID(i);
       const bool clicked = ImGui::Selectable(items[static_cast<std::size_t>(i)].c_str(), selected);
       ImGui::PopID();
       if (clicked) {
@@ -64,34 +67,6 @@ bool comboOf(const char* label, int& index, const std::vector<std::string>& item
     ImGui::EndCombo();
   }
   return changed;
-}
-
-void drawChannelChoice(ImVec2 at, float width, std::uint32_t channel, std::string_view name,
-                       const waveform_view::ColorChoice& color, bool dark) {
-  const waveform_view::SelectorButtonColors button = waveform_view::selectorButtonColors(color, dark);
-  ImDrawList* draw = ImGui::GetWindowDrawList();
-  const float height = ImGui::GetTextLineHeight();
-  const std::string number = std::to_string(channel);
-  const ImVec2 numberSize = ImGui::CalcTextSize(number.c_str());
-  const float rounding = std::round(height * 0.3f);
-  const float outline = (std::max)(1.0f, std::round(ImGui::GetFontSize() / kFontSizeBase));
-  const ImVec2 max(at.x + width, at.y + height);
-  // WHY: Raw ImU32 colours skip the style alpha that BeginDisabled lowers, so apply it here.
-  draw->AddRectFilled(at, max, ImGui::GetColorU32(IM_COL32(button.fill.r, button.fill.g, button.fill.b, 255)),
-                      rounding);
-  if (button.outlined) {
-    addEdgeCentredOutline(draw, at, max,
-                          ImGui::GetColorU32(IM_COL32(button.outline.r, button.outline.g, button.outline.b, 255)),
-                          rounding, outline);
-  }
-  draw->AddText(ImVec2(at.x + std::round((width - numberSize.x) * 0.5f), at.y),
-                ImGui::GetColorU32(
-                  IM_COL32(button.selectedText.r, button.selectedText.g, button.selectedText.b, 255)),
-                number.c_str());
-  if (!name.empty()) {
-    draw->AddText(ImVec2(max.x + ImGui::GetStyle().ItemInnerSpacing.x, at.y), ImGui::GetColorU32(ImGuiCol_Text),
-                  name.data(), name.data() + name.size());
-  }
 }
 
 bool channelComboOf(const char* label, int& index, std::span<const gd::CapturedChannel> captured,
@@ -138,25 +113,7 @@ bool channelComboOf(const char* label, int& index, std::span<const gd::CapturedC
 }
 
 void showFieldError(const std::optional<std::string>& error, bool dark) {
-  if (!error) return;
-  ImGui::PushStyleColor(ImGuiCol_Text, errorTextColor(dark));
-  ImGui::TextWrapped("%s", error->c_str());
-  ImGui::PopStyleColor();
-}
-
-void boldText(const std::string& text) {
-  ImGui::TextUnformatted(text.c_str());
-  const ImVec2 at = ImGui::GetItemRectMin();
-  const float offset = (std::max)(1.0f, std::round(ImGui::GetFontSize() / kFontSizeBase));
-  ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + offset, at.y), ImGui::GetColorU32(ImGuiCol_Text), text.c_str());
-}
-
-std::string fieldMessageKey(std::string_view id, std::string_view field) { return std::format("{}/{}", id, field); }
-
-void copyToBuffer(gd::OptionTextBuffer& buffer, std::string_view text) {
-  const std::size_t n = (std::min)(text.size(), buffer.size() - 1);
-  std::copy_n(text.begin(), n, buffer.begin());
-  buffer[n] = '\0';
+  if (error) fieldRefusal(*error, dark);
 }
 
 std::string literalFormat(std::string_view text) {
@@ -183,21 +140,46 @@ log::LogLevel logLevelOf(gd::DecoderLogLine::Kind kind) {
 }
 
 void GuiApp::startDecoders() {
-  decoders_ = std::make_unique<gd::GuiDecoders>(gd::GuiDecoders::startBesideGui(platform_.executableDirectory()));
-  for (const gd::DecoderLogLine& line : decoders_->logLines()) {
+  gd::ProgramWatch watch;
+  watch.ended = [this](std::string_view program) {
+    logger_.logf(log::LogLevel::warning, "decoders", "{} did not answer: its program was ended", program);
+  };
+  watch.said = [this](std::string_view line) {
+    const log::PluginStderrLine parsed = log::parsePluginStderrLine(line);
+    logger_.log(parsed.level, "decoders", parsed.message);
+  };
+  decoderWorker_ = std::make_unique<gd::DecoderWorker>(
+    [directory = platform_.executableDirectory(), settings = platform_.configDirectory(), watch = std::move(watch)] {
+      return gd::findDecodersBesideGui(directory, settings, watch);
+    },
+    eventQueue_);
+}
+
+void GuiApp::decodersReady(std::shared_ptr<const gd::DecoderCatalog> catalog) {
+  decoders_ = std::move(catalog);
+  ++decodersArrived_;
+  pickerEntries_ = gd::decoderPickerEntries(decoderRegistry());
+  for (const gd::DecoderLogLine& line : decoders_->logLines) {
     logger_.log(logLevelOf(line.kind), "decoders", line.text);
+  }
+  for (auto& [id, ui] : sessionUi_) {
+    if (ui.decodersWait) {
+      bringBackDecoders(id, ui);
+    }
   }
 }
 
 void GuiApp::endDecoders() {
-  for (auto& [id, ui] : sessionUi_) ui.decodes.cancel();
-  decoders_.reset();
+  for (auto& [id, ui] : sessionUi_) {
+    ui.nextShown.drop();
+    ui.lanes.decodes.cancel();
+  }
+  if (decoderWorker_ && decoderWorker_->ended()) {
+    decoderWorker_.reset();
+  }
 }
 
-const decode::DecoderRegistry& GuiApp::decoderRegistry() const {
-  static const decode::DecoderRegistry none;
-  return decoders_ ? decoders_->registry() : none;
-}
+const decode::DecoderRegistry& GuiApp::decoderRegistry() const { return decoders_->registry; }
 
 std::vector<gd::CapturedChannel> GuiApp::capturedChannelsFor(const SessionUi& ui,
                                                              std::span<const std::uint32_t> devices) {
@@ -205,35 +187,34 @@ std::vector<gd::CapturedChannel> GuiApp::capturedChannelsFor(const SessionUi& ui
   return gd::bindableChannels(devices, noDeviceChannels, ui.channelNames);
 }
 
-GuiApp::SessionUi* GuiApp::decodeRunOwner(std::uint64_t run, gui_session::SessionId* id) {
-  for (auto& [sessionId, ui] : sessionUi_) {
-    if (run == 0 || ui.decoderAnnotations.run() != run) continue;
-    if (id != nullptr) *id = sessionId;
-    return &ui;
+std::optional<GuiApp::DecodeRunOwner> GuiApp::decodeRunOwner(std::uint64_t run) {
+  if (run == 0) return std::nullopt;
+  for (auto& [id, ui] : sessionUi_) {
+    for (gd::CaptureLanes* lanes : {&ui.lanes, &ui.nextShown.lanes()}) {
+      if (lanes->annotations.run() == run) return DecodeRunOwner{id, &ui, lanes};
+    }
   }
-  return nullptr;
+  return std::nullopt;
 }
 
 void GuiApp::letGoDecodes(SessionUi& ui) {
-  ui.decodes.cancel();
+  ui.lanes.letGo();
   ui.laneView.reset();
   ++ui.laneViewSerial;
-  ui.decoderAnnotations.captureLetGo();
 }
 
 void GuiApp::runDecodersForSession(gui_session::SessionId id, SessionUi& ui) {
-  // WHY: Cancel the old run first: its queued results carry the OLD run id and are dropped, never misapplied.
   letGoDecodes(ui);
   startDecodeRun(id, ui);
 }
 
 void GuiApp::decodeSessionAgain(gui_session::SessionId id, SessionUi& ui) {
-  ui.decodes.cancel();
+  ui.lanes.decodes.cancel();
   ui.laneView.reset();
   ++ui.laneViewSerial;
-  ui.decoderAnnotations.setAsideForRecompute();
+  ui.lanes.annotations.setAsideForRecompute();
   startDecodeRun(id, ui);
-  ui.decoderAnnotations.dropSetAside();
+  ui.lanes.annotations.dropSetAside();
 }
 
 void GuiApp::showCapturedLanes(SessionUi& ui) {
@@ -244,11 +225,26 @@ void GuiApp::showCapturedLanes(SessionUi& ui) {
 }
 
 void GuiApp::startDecodeRun(gui_session::SessionId id, SessionUi& ui) {
-  if (!ui.capture.kept() || !decoders_) {
+  if (!ui.capture.kept() || shownRun(ui) || !decoderWorker_) {
     return;
   }
+  showCapturedLanes(ui);
+  decodeCapture(id, ui, ui.lanes, *ui.capture.kept(), ui.keptDeviceChannels);
+}
+
+std::uint64_t GuiApp::memoryComingBack() const {
+  return freeWorker_.bytesLeft() + (decoderWorker_ ? decoderWorker_->leavingBytes() : 0);
+}
+
+std::uint64_t GuiApp::decoderBudget() const {
+  return gd::endedCaptureRunBudget(*memory_, gd::budgetMibFromEnvironment(), prefs_.decoderMemoryBudgetMib,
+                                   memoryComingBack());
+}
+
+void GuiApp::decodeCapture(gui_session::SessionId id, SessionUi& ui, gd::CaptureLanes& lanes,
+                           const gui_capture::CaptureOutcome& capture, std::span<const std::uint32_t> devices) {
   using MadeView = std::expected<std::shared_ptr<const decode::SignalView>, std::string>;
-  auto views = gd::signalViewSourceForOutcome(*ui.capture.kept());
+  auto views = gd::signalViewSourceForOutcome(capture);
   const MadeView view = views ? (*views)() : MadeView(std::unexpected(views.error()));
   if (!view) {
     const gui_session::Session* session = sessions_.find(id);
@@ -256,27 +252,66 @@ void GuiApp::startDecodeRun(gui_session::SessionId id, SessionUi& ui) {
                 session != nullptr ? session->name : std::to_string(id), view.error());
     return;
   }
-  showCapturedLanes(ui);
   const decode::CaptureFacts facts{(*view)->sampleRateMilliHz(), (*view)->channelCount(), (*view)->sampleCount()};
-  std::optional<PreparedRun> prepared =
-    prepareDecodeRun(id, ui, ui.keptDeviceChannels, facts, [this]() -> std::expected<std::uint64_t, std::string> {
-      const auto freeBytes = memoryProbe_->freePhysicalBytes();
-      return gd::decoderBudgetBytes(gd::budgetMibFromEnvironment(), prefs_.decoderMemoryBudgetMib,
-                                    freeBytes ? std::optional<std::uint64_t>(*freeBytes) : std::nullopt);
-    });
+  std::optional<PreparedRun> prepared = prepareDecodeRun(id, ui, lanes, devices, facts, [this] { return decoderBudget(); });
   if (!prepared) return;
-  auto capture = gd::runCaptureForOutcome(*ui.capture.kept());
-  ui.decodes.run(gd::DecodeRun{
-    prepared->id, std::make_unique<gd::DecoderRunner>(
-                    prepared->id, std::move(*views), std::move(prepared->plan), eventQueue_, std::move(prepared->memory),
-                    decoders_->threadSetup(), gd::ProgressClock{}, std::function<void(std::size_t)>{},
-                    capture ? std::optional<gd::RunCapture>(std::move(*capture)) : std::nullopt)});
+  lanes.decodes.run(decoderWorker_->start(
+    {prepared->id, std::move(prepared->plan), std::move(*views), std::move(prepared->memory)}));
+}
+
+void GuiApp::decodeOutOfSight(gui_session::SessionId id, SessionUi& ui, std::uint64_t capture) {
+  const gui_capture::HistoryEntry* entry = ui.history.find(capture);
+  if (entry == nullptr || !entry->capture || !decoderWorker_) return;
+  decodeCapture(id, ui, ui.nextShown.lanes(), *entry->capture, entry->deviceChannels);
+}
+
+bool GuiApp::pumpNextShown() {
+  bool changed = false;
+  for (auto& [id, ui] : sessionUi_) {
+    for (;;) {
+      if (const auto start = ui.nextShown.takeStart()) {
+        ui.history.hold(start);
+        decodeOutOfSight(id, ui, *start);
+      }
+      auto change = ui.nextShown.takeReady();
+      if (!change) break;
+      showCapture(id, ui, std::move(*change));
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+void GuiApp::showNewestNow(gui_session::SessionId id, SessionUi& ui) {
+  auto change = ui.nextShown.takeNewest();
+  if (!change) return;
+  const bool decodeStarted = change->decodeStarted;
+  showCapture(id, ui, std::move(*change));
+  if (!decodeStarted) startDecodeRun(id, ui);
+}
+
+void GuiApp::showCapture(gui_session::SessionId id, SessionUi& ui, gd::NextShown::Change change) {
+  const gui_capture::HistoryEntry* entry = ui.history.find(change.capture);
+  if (entry != nullptr && entry->capture) {
+    ui.laneView.reset();
+    ui.lanes = std::move(change.lanes);
+    takeCaptureFacts(ui, *entry);
+    if (const auto& file = entry->capture->saving->file()) {
+      sessions_.savedTo(id, file->path);
+    }
+    ui.capture.show(*entry->capture);
+    dropWaveformCapture(ui);
+    showCapturedLanes(ui);
+    ui.history.showing(change.capture);
+  }
+  ui.history.hold(std::nullopt);
 }
 
 std::optional<GuiApp::PreparedRun> GuiApp::prepareDecodeRun(gui_session::SessionId id, SessionUi& ui,
+                                                            gd::CaptureLanes& lanes,
                                                             std::span<const std::uint32_t> devices,
                                                             const decode::CaptureFacts& facts, const RunBudget& budget) {
-  if (ui.decoders.empty() || !decoders_) return std::nullopt;
+  if (ui.decoders.empty() || !decoderWorker_) return std::nullopt;
   const std::vector<gd::CapturedChannel> captured = capturedChannelsFor(ui, devices);
   gd::ValidatedChain chain = gd::validateForRun(ui.decoders, decoderRegistry(), captured, facts);
   if (chain.plan.instances.empty()) return std::nullopt;
@@ -299,9 +334,9 @@ std::optional<GuiApp::PreparedRun> GuiApp::prepareDecodeRun(gui_session::Session
     derivations.push_back(
       gd::runDerivationContext(ui.decoders[index], decoderRegistry(), captured, facts.sample_rate_milli_hz));
   }
-  ui.decoderAnnotations.beginRun(prepared.id, std::move(chain.configIndices), std::move(formats), std::move(derivations));
+  lanes.annotations.beginRun(prepared.id, std::move(chain.configIndices), std::move(formats), std::move(derivations));
   prepared.memory.budgetBytes = *budgetBytes;
-  prepared.memory.heldBytes = ui.decoderAnnotations.heldBytes();
+  prepared.memory.heldBytes = ui.lanes.annotations.heldBytes();
   logger_.logf(log::LogLevel::info, "decode", "{}: {}", name, gd::decodedResultsMayHoldText(prepared.memory.budgetBytes));
   prepared.plan = std::move(chain.plan);
   return prepared;
@@ -312,72 +347,97 @@ gd::DecodeRun GuiApp::startLiveRun(gui_session::SessionId id, SessionUi& ui,
   if (!ui.running) return {};
   const capture::CapturePlan& plan = capture->growing()->plan();
   const decode::CaptureFacts facts{plan.sampleRateMilliHz(), plan.channels(), capture->boundSamples()};
-  std::optional<PreparedRun> prepared = prepareDecodeRun(id, ui, ui.running->deviceChannels, facts, [this] {
-    return gd::liveRunBudget(*memoryProbe_, gd::budgetMibFromEnvironment(), prefs_.decoderMemoryBudgetMib,
-                             runningCaptures());
+  std::optional<PreparedRun> prepared = prepareDecodeRun(id, ui, ui.lanes, ui.running->deviceChannels, facts, [this] {
+    return gd::liveRunBudget(*memory_, gd::budgetMibFromEnvironment(), prefs_.decoderMemoryBudgetMib,
+                             memoryComingBack());
   });
   if (!prepared) return {};
-  return gd::DecodeRun{prepared->id, std::make_unique<gd::DecoderRunner>(
-                                       prepared->id, std::move(capture), std::move(prepared->plan), eventQueue_,
-                                       std::move(prepared->memory), decoders_->threadSetup())};
+  return decoderWorker_->start(
+    {prepared->id, std::move(prepared->plan), std::move(capture), std::move(prepared->memory)});
 }
 
-std::vector<std::shared_ptr<const capture::CaptureSession>> GuiApp::runningCaptures() {
-  std::vector<std::shared_ptr<const capture::CaptureSession>> running;
-  for (auto& [id, ui] : sessionUi_) {
-    if (!ui.runner || !ui.slot || !ui.running) continue;
-    std::shared_ptr<const capture::CaptureSession> session = ui.slot->view().session();
-    if (session) running.push_back(std::move(session));
+const std::optional<gui_capture::CaptureRequest>& GuiApp::shownRun(const SessionUi& ui) {
+  static const std::optional<gui_capture::CaptureRequest> none;
+  return ui.takeover.taken() || !ui.capture.kept() ? ui.running : none;
+}
+
+std::optional<gui_waveform_frame::LiveSource> GuiApp::followTakeover(gui_session::SessionId id, SessionUi& ui) {
+  if (!ui.slot || !ui.running || closeFlow_.ending()) return std::nullopt;
+  gui_waveform_frame::LiveSource live;
+  {
+    const auto view = ui.slot->view();
+    live.session = view.session();
+    live.generation = view.generation();
   }
-  return running;
+  live.requestedSamples = ui.running->requestedSamples;
+  live.deviceChannels = ui.running->deviceChannels;
+  live.sampleRateMilliHz = ui.running->request.sample_rate_milli_hz;
+  if (ui.runBehindShown) {
+    live.waits = true;
+    return live;
+  }
+  switch (ui.takeover.follow(live)) {
+    case gui_waveform_frame::TakeoverStep::TakesOver:
+      letGoDecodes(ui);
+      break;
+    case gui_waveform_frame::TakeoverStep::GoesBack:
+      runDecodersForSession(id, ui);
+      break;
+    case gui_waveform_frame::TakeoverStep::None:
+      break;
+  }
+  live.waits = !ui.takeover.taken();
+  return live;
 }
 
 void GuiApp::followLiveDecodes() {
   for (auto& [id, ui] : sessionUi_) {
-    if (!ui.runner || !ui.slot || !ui.running) continue;
-    gd::LiveAttempt attempt;
-    {
-      const auto view = ui.slot->view();
-      attempt.session = view.session();
-      attempt.generation = view.generation();
-    }
-    attempt.boundSamples = ui.running->requestedSamples;
+    const std::optional<gui_waveform_frame::LiveSource> live = followTakeover(id, ui);
+    if (!live || live->waits || !ui.run) continue;
+    const gd::LiveAttempt attempt{live->session, live->generation, live->requestedSamples};
     const gui_session::SessionId sessionId = id;
     SessionUi& panel = ui;
     const gd::LiveStep step =
-      ui.decodes.follow(attempt, gd::liveDecodingAllowed(*ui.running),
-                        [this, sessionId, &panel](std::shared_ptr<const gd::LiveRunCapture> capture) {
-                          return startLiveRun(sessionId, panel, std::move(capture));
-                        });
-    if (step == gd::LiveStep::Cancelled) ui.decoderAnnotations.captureLetGo();
+      ui.lanes.decodes.follow(attempt, gd::liveDecodingAllowed(*ui.running),
+                              [this, sessionId, &panel](std::shared_ptr<const gd::LiveRunCapture> capture) {
+                                return startLiveRun(sessionId, panel, std::move(capture));
+                              });
+    if (step == gd::LiveStep::Cancelled) ui.lanes.annotations.captureLetGo();
   }
 }
 
 void GuiApp::decoderResultReceived(std::uint64_t run, std::size_t decoderIndex,
                                    const std::expected<std::shared_ptr<const gd::DecodedAnnotations>, std::string>& result) {
-  gui_session::SessionId id = 0;
-  SessionUi* ui = decodeRunOwner(run, &id);
-  if (ui == nullptr) return;
-  if (!result.has_value() && ui->decodes.decodeAgainAfterCapture(run, decoderIndex)) {
-    const gui_session::Session* session = sessions_.find(id);
+  const std::optional<DecodeRunOwner> owner = decodeRunOwner(run);
+  if (!owner) return;
+  if (!result.has_value() && owner->lanes->decodes.decodeAgainAfterCapture(run, decoderIndex)) {
+    const gui_session::Session* session = sessions_.find(owner->id);
     logger_.logf(log::LogLevel::info, "decode",
                  "{}: decoding again after capture, live decoder could not finish beside capture",
-                 session != nullptr ? session->name : std::to_string(id));
-    decodeSessionAgain(id, *ui);
+                 session != nullptr ? session->name : std::to_string(owner->id));
+    decodeSessionAgain(owner->id, *owner->ui);
     return;
   }
-  if (!ui->decoderAnnotations.resultArrived(run, decoderIndex, result)) return;
+  if (!owner->lanes->annotations.resultArrived(run, decoderIndex, result)) return;
   if (!result.has_value()) {
+    decoderChecked(run, decoderIndex, std::nullopt);
     logger_.logf(log::LogLevel::error, "decode", "decoder failed: {}", result.error());
   }
 }
 
+void GuiApp::decoderChecked(std::uint64_t run, std::size_t decoderIndex, const std::optional<std::string>& refusal) {
+  const std::optional<DecodeRunOwner> owner = decodeRunOwner(run);
+  if (!owner) return;
+  if (owner->lanes->decoderChecked(run, decoderIndex, refusal, owner->ui->decoders, decoderRegistry())) {
+    decodeSessionAgain(owner->id, *owner->ui);
+  }
+}
+
 void GuiApp::decoderProgressReceived(std::uint64_t run, std::size_t decoderIndex, const gd::DecodeProgress& progress) {
-  if (SessionUi* ui = decodeRunOwner(run)) ui->decoderAnnotations.progressArrived(run, decoderIndex, progress);
+  if (const auto owner = decodeRunOwner(run)) owner->lanes->annotations.progressArrived(run, decoderIndex, progress);
 }
 
 bool GuiApp::drawDecoderPicker(SessionUi& ui) {
-  static const std::vector<gd::PickerEntry> entries = gd::decoderPickerEntries(decoderRegistry());
   const ImGuiStyle& style = ImGui::GetStyle();
   const float rowHeight = ImGui::GetTextLineHeightWithSpacing();
   const float em = ImGui::GetFontSize();
@@ -389,13 +449,14 @@ bool GuiApp::drawDecoderPicker(SessionUi& ui) {
   };
 
   ImGui::SetNextItemWidth(-1);
+  if (std::exchange(ui.decoderFilterFocus, false)) ImGui::SetKeyboardFocusHere();
   const bool filterEntered = ImGui::InputTextWithHint("##decoderFilter", tr("Filter decoders"), ui.decoderFilter.data(),
                                                       ui.decoderFilter.size(), ImGuiInputTextFlags_EnterReturnsTrue);
-  const std::vector<gd::PickerRow> rows = gd::pickerRows(entries, ui.decoderFilter.data());
+  const std::vector<gd::PickerRow> rows = gd::pickerRows(pickerEntries_, ui.decoderFilter.data());
 
   const float roomForList = ImGui::GetContentRegionAvail().y - 3.0f * rowHeight;
   const float listHeight = gd::clampPickerHeight(
-    roomForList, gui_prefs::pickerHeightPixels(decoderPickerHeightCentiEm_, em), rowHeight);
+    roomForList, gui_prefs::pickerHeightPixels(prefs_.decoderPickerHeightCentiEm, em), rowHeight);
 
   bool listEntered = false;
   if (ImGui::BeginChild("##decoderList", ImVec2(0, listHeight + 2.0f * style.WindowPadding.y), ImGuiChildFlags_Borders)) {
@@ -447,7 +508,7 @@ bool GuiApp::drawDecoderPicker(SessionUi& ui) {
     return !r.separator && r.entry.id == ui.addDecoderPick;
   });
   ImGui::BeginDisabled(!canAdd);
-  if (ImGui::SmallButton(tr("Add decoder"))) addPicked(ui.addDecoderPick);
+  if (ImGui::Button(tr("Add decoder"))) addPicked(ui.addDecoderPick);
   ImGui::EndDisabled();
 
   ImGui::InvisibleButton("##decoderSplitter", ImVec2(-1, (std::max)(4.0f, em * 0.4f)));
@@ -463,7 +524,7 @@ bool GuiApp::drawDecoderPicker(SessionUi& ui) {
                                       ImGui::GetColorU32(splitterLineColor(ImGui::GetStyle(), splitterState)));
   if (ImGui::IsItemActive() && ImGui::IsMousePosValid()) {
     const float dragged = gd::clampPickerHeight(roomForList, listHeight + ImGui::GetIO().MouseDelta.y, rowHeight);
-    decoderPickerHeightCentiEm_ = gui_prefs::pickerHeightFromPixels(dragged, em);
+    prefs_.decoderPickerHeightCentiEm = gui_prefs::pickerHeightFromPixels(dragged, em);
   }
   return added;
 }
@@ -472,7 +533,7 @@ GuiApp::DecoderChannelChoices GuiApp::decoderChannelChoices(const SessionUi& ui)
   DecoderChannelChoices choices;
   const std::size_t deviceChannels = ui.openedFrom.empty() && ui.settings ? ui.settings->channels.size() : 0;
   choices.captured =
-    gd::bindableChannels(gd::settingsChannels(ui.running, ui.keptDeviceChannels), deviceChannels, ui.channelNames);
+    gd::bindableChannels(gd::settingsChannels(shownRun(ui), ui.keptDeviceChannels), deviceChannels, ui.channelNames);
   for (const gd::CapturedChannel& c : choices.captured) {
     choices.names.push_back(gui_capture::shownChannelName(ui.channelUserNames, ui.channelNames, c.deviceChannel));
     choices.colors.push_back(gui_capture::channelColorOrPalette(ui.channelColors, c.deviceChannel));
@@ -513,11 +574,6 @@ GuiApp::DecoderSettingsChange GuiApp::drawDecoderSettings(SessionUi& ui, std::si
     }
     ImGui::SetNextItemWidth(-FLT_MIN);
   };
-  const auto fieldMessage = [&](std::string_view field) -> std::optional<std::string> {
-    const auto found = ui.decoderFieldMessages.find(fieldMessageKey(config.id(), field));
-    if (found == ui.decoderFieldMessages.end()) return std::nullopt;
-    return found->second;
-  };
 
   showFieldError(config.errorFor(""), dark);
   showFieldError(config.errorFor(gd::idFieldKey()), dark);
@@ -528,7 +584,7 @@ GuiApp::DecoderSettingsChange GuiApp::drawDecoderSettings(SessionUi& ui, std::si
   for (const decode::ChannelSpec& spec : channelSpecs) {
     ImGui::PushID(spec.name.c_str());
     const gd::FieldLine line = gd::channelLine(spec);
-    label(line.bold ? line.label + " *" : line.label, line.bold, line.tooltip);
+    label(line.bold ? std::format("{} *", line.label) : line.label, line.bold, line.tooltip);
     const std::optional<std::uint32_t> bound = config.channelBinding(spec.name);
     int choice = 0;
     if (bound) {
@@ -536,7 +592,7 @@ GuiApp::DecoderSettingsChange GuiApp::drawDecoderSettings(SessionUi& ui, std::si
         if (channels.captured[c].deviceChannel == *bound) choice = static_cast<int>(c) + 1;
       }
     }
-    ImGui::BeginDisabled(ui.decodes.runsLive());
+    ImGui::BeginDisabled(shownRun(ui) && ui.lanes.decodes.runsLive());
     const bool channelChosen = channelComboOf("##ch", choice, channels.captured, channels.names, channels.colors, dark);
     ImGui::EndDisabled();
     if (channelChosen) {
@@ -544,7 +600,7 @@ GuiApp::DecoderSettingsChange GuiApp::drawDecoderSettings(SessionUi& ui, std::si
         choice == 0 ? std::nullopt
                     : std::optional<std::uint32_t>(channels.captured[static_cast<std::size_t>(choice) - 1].deviceChannel);
       config.setChannelBinding(spec.name, picked);
-      if (picked && ui.openedFrom.empty() && ui.settings && !ui.capture.running()) {
+      if (picked && ui.openedFrom.empty() && ui.settings && !runsOrRepeats(ui)) {
         gd::selectForNextCapture(ui.settings->channels, *picked);
       }
       change.setup = true;
@@ -574,7 +630,7 @@ GuiApp::DecoderSettingsChange GuiApp::drawDecoderSettings(SessionUi& ui, std::si
     std::vector<std::string> items{tr("(none)")};
     for (std::size_t b = 0; b < bindings.size(); ++b) {
       std::string text = gd::bindingLabel(bindings[b], ui.decoders, registry);
-      if (notDesignedFor[b]) text += std::string(" ") + tr("(not designed for)");
+      if (notDesignedFor[b]) text += std::format(" {}", tr("(not designed for)"));
       items.push_back(std::move(text));
     }
     int choice = 0;
@@ -597,7 +653,6 @@ GuiApp::DecoderSettingsChange GuiApp::drawDecoderSettings(SessionUi& ui, std::si
   const std::vector<decode::OptionSpec> optionSpecs = (*decoder)->options();
   if (!optionSpecs.empty()) ImGui::Separator();
   for (const decode::OptionSpec& spec : optionSpecs) {
-    // WHY: The GUI forces this option to no for every run: one global setting shows and hides the bits rows.
     if (gd::isDerivedRowEnableOption(registry, config.decoderName(), spec.name)) continue;
     ImGui::PushID(spec.name.c_str());
     const gd::OptionWidget widget = gd::widgetFor(spec);
@@ -656,36 +711,27 @@ GuiApp::DecoderSettingsChange GuiApp::drawDecoderSettings(SessionUi& ui, std::si
       break;
     }
     case gd::WidgetKind::NumberBox: {
-      gd::OptionTextBuffer& buffer = gd::optionTextBuffer(ui.decoderOptionBuffers, ui.decoders, index, spec.name, value);
+      gui_text_field::CheckedField& field = ui.decoderNumbers[gd::optionFieldName(config, spec.name)];
       const float arrow = ImGui::GetFrameHeight();
       ImGui::SetNextItemWidth((std::max)(arrow, ImGui::GetContentRegionAvail().x - 2.0f * (arrow + style.ItemInnerSpacing.x)));
-      const std::string key = fieldMessageKey(config.id(), spec.name);
-      if (gui_text_field::committedInputText("##opt", buffer.data(), buffer.size(), ImGuiInputTextFlags_CharsDecimal) !=
-          gui_text_field::Commit::None) {
-        const auto clamped = gd::clampedIntegerText(spec, buffer.data());
-        if (clamped) {
-          ui.decoderFieldMessages.erase(key);
-          setValue(*clamped);
-          copyToBuffer(buffer, *clamped);
-        } else {
-          ui.decoderFieldMessages[key] = clamped.error();
-          copyToBuffer(buffer, value);
-        }
-      }
+      const auto take = [&](std::string_view typed) {
+        return gd::clampedIntegerText(spec, typed).transform([&](const std::string& clamped) { setValue(clamped); });
+      };
+      field.draw("##opt", gd::groupedIntegerText(value), errorTextColor(dark), take);
       for (const auto& [text, delta] : {std::pair{"-", std::int64_t{-1}}, std::pair{"+", std::int64_t{1}}}) {
         ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
         if (ImGui::Button(text, ImVec2(arrow, arrow))) {
-          const std::string stepped = gd::steppedIntegerText(spec, value, delta);
-          ui.decoderFieldMessages.erase(key);
-          setValue(stepped);
-          copyToBuffer(buffer, stepped);
+          setValue(gd::steppedIntegerText(spec, value, delta));
+          field.forgetRefusal();
         }
       }
-      showFieldError(fieldMessage(spec.name), dark);
+      fieldRefusal(field.refusal(), dark);
       break;
     }
     case gd::WidgetKind::Text: {
       gd::OptionTextBuffer& buffer = gd::optionTextBuffer(ui.decoderOptionBuffers, ui.decoders, index, spec.name, value);
+      const gui_text_field::RefusedLook look(config.errorFor(gd::optionFieldKey(spec.name)).has_value(),
+                                             errorTextColor(dark));
       if (gui_text_field::committedInputText("##opt", buffer.data(), buffer.size()) != gui_text_field::Commit::None) {
         config.setOptionValue(spec.name, buffer.data());
         change.setup = true;
@@ -701,9 +747,15 @@ GuiApp::DecoderSettingsChange GuiApp::drawDecoderSettings(SessionUi& ui, std::si
 
 void GuiApp::applyDecoderSettingsChange(gui_session::SessionId id, SessionUi& ui, const DecoderSettingsChange& change) {
   if (change.setup) {
-    gd::pruneOptionTextBuffers(ui.decoderOptionBuffers, ui.decoders);
+    followTriggerAndLanes(ui);
+    gd::pruneOptionTexts(ui.decoderOptionBuffers, ui.decoders);
+    gd::pruneOptionTexts(ui.decoderNumbers, ui.decoders);
     ui.capture.markDecodersEdited();
     decodeSessionAgain(id, ui);
+    if (const auto capture = ui.nextShown.decoding()) {
+      ui.nextShown.lanes().letGo();
+      decodeOutOfSight(id, ui, *capture);
+    }
   } else if (change.presentation) {
     ui.capture.markDecodersEdited();
   }
@@ -718,19 +770,30 @@ void GuiApp::drawDecodersProperties(SessionUi& ui) {
   int removeIndex = -1;
   DecoderSettingsChange change;
 
-  if (names.empty()) {
+  const auto disabledText = [](const std::string& text) {
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped("%s", tr("No decoders yet"));
+    ImGui::TextWrapped("%s", text.c_str());
     ImGui::PopStyleColor();
-  } else {
+  };
+  if (!decoders_->complete) {
+    disabledText(tr("Decoders are starting"));
+  } else if (names.empty()) {
+    disabledText(tr("No decoders yet"));
+  }
+  if (ui.decodersWait) {
+    for (const auto& [name, settings] : ui.loadedDecoderSetup) {
+      std::string shown = display_text::displayName(name);
+      std::ranges::replace(shown, '_', ' ');
+      disabledText(std::format("{}: {}", shown, tr("waiting for decoders")));
+    }
+  } else if (!names.empty()) {
     added = drawDecoderPicker(ui);
   }
 
   for (std::size_t i = 0; i < ui.decoders.size(); ++i) {
-    // WHY: Key open state by instance id, not index (a removal shifts indexes); '###' keeps state across label changes.
     const std::string idBefore = ui.decoders[i].id();
     ImGui::PushID(idBefore.c_str());
-    const std::string header = gd::decoderBarName(ui.decoders, i, decoderRegistry()) + "###decoder";
+    const std::string header = std::format("{}###decoder", gd::decoderBarName(ui.decoders, i, decoderRegistry()));
     const ImGuiID headerId = ImGui::GetID("###decoder");
     ImGuiWindow* const window = ImGui::GetCurrentWindow();
     const float removeWidth = ImGui::CalcTextSize(tr("Remove")).x + 2.0f * ImGui::GetStyle().FramePadding.x;
@@ -742,7 +805,7 @@ void GuiApp::drawDecodersProperties(SessionUi& ui) {
     const float headerY = ImGui::GetItemRectMin().y;
     ImGui::SameLine(0.0f, 0.0f);
     ImGui::SetCursorScreenPos(ImVec2(rightEdge - removeWidth, headerY));
-    if (ImGui::SmallButton(tr("Remove"))) {
+    if (ImGui::Button(tr("Remove"))) {
       removeIndex = static_cast<int>(i);
       ImGui::GetStateStorage()->SetInt(headerId, -1);
     }
@@ -761,7 +824,7 @@ void GuiApp::drawDecodersProperties(SessionUi& ui) {
   if (removeIndex >= 0) {
     ui.decoders.erase(ui.decoders.begin() + removeIndex);
     ui.laneOrder.removeDecoder(static_cast<std::size_t>(removeIndex));
-    ui.decoderAnnotations.removeDecoder(static_cast<std::size_t>(removeIndex));
+    ui.lanes.annotations.removeDecoder(static_cast<std::size_t>(removeIndex));
     change.setup = true;
   }
 

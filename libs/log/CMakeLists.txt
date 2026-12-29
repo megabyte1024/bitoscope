@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: MIT
 
-# WHY: Only the ipc_messages.h include directory is used: linking bitoscope_plugin_ipc would drag Cap'n Proto
-# into the GUI.
 add_library(bitoscope_log STATIC
     log_ring.cpp
     log_file_sink.cpp

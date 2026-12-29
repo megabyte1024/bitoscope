@@ -18,6 +18,8 @@ ReasonWords reasonWords(bitoscope::ipc::UnavailableReason reason) {
     return ReasonWords::NoPermission;
   case bitoscope::ipc::UnavailableReason::firmwareLoading:
     return ReasonWords::FirmwareLoading;
+  case bitoscope::ipc::UnavailableReason::noAnswerYet:
+    return ReasonWords::NoAnswerYet;
   case bitoscope::ipc::UnavailableReason::other:
     break;
   }
@@ -35,6 +37,8 @@ ReasonWords reasonWords(bitoscope::gui_session::DeviceUnavailable reason) {
     return ReasonWords::NoPermission;
   case DeviceUnavailable::FirmwareLoading:
     return ReasonWords::FirmwareLoading;
+  case DeviceUnavailable::DriverEnded:
+    return ReasonWords::DriverEnded;
   case DeviceUnavailable::Other:
     break;
   }
@@ -77,7 +81,9 @@ HeaderStatus sessionHeaderStatus(const DeviceRouter& router, const bitoscope::gu
     if (session.waitsForDevice()) {
       return {.kind = HeaderKind::Waiting, .reason = reasonWords(session.unavailable), .detail = session.lostReason};
     }
-    return {.kind = HeaderKind::Lost, .detail = session.lostReason};
+    return {.kind = HeaderKind::Lost,
+            .detail = session.lostReason,
+            .canConnectAgain = router.canConnectAgain(session)};
   case DeviceState::Connecting:
     break;
   }

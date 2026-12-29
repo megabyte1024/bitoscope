@@ -1,0 +1,11 @@
+{
+  "bitoscope_trigger": 1,
+  "name": "I\u00b2C read of register 00 at address 50",
+  "note": "Demo driver, I\u00b2C 1. Register number is written, then same address is read.",
+  "lines": {"SCL": 13, "SDA": 14},
+  "decoders": {"eeprom": {"decoder": "i2c", "scl": "SCL", "sda": "SDA"}},
+  "steps": [
+    {"decoded": "eeprom", "row": "Bytes",
+     "items": ["Address write 50", "Data write 00", "Address read 50"]}
+  ]
+}

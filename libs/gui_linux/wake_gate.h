@@ -4,9 +4,6 @@
 
 #pragma once
 
-// WHY: The wake function runs with the gate's lock held: it must be quick and must not call back into the gate,
-// and close() must return only once no call runs so glfwTerminate() cannot race one.
-
 #include <functional>
 #include <mutex>
 

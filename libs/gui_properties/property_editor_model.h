@@ -59,8 +59,6 @@ struct PropertyTreeNode {
 
 std::vector<PropertyTreeNode> buildPropertyTree(const std::vector<props::PropertyNode>& nodes);
 
-std::vector<const PropertyDisplay*> flattenProperties(const std::vector<PropertyTreeNode>& tree);
-
 class FacetPropertiesModel {
  public:
   explicit FacetPropertiesModel(std::vector<props::PropertyNode> tree);
@@ -82,9 +80,14 @@ class FacetPropertiesModel {
 
   void resetToDefault(std::string_view id);
   void resetAllToDefault();
+  void resetBooleansToDefault();
+
+  void putBack(const PropertyValue& value);
+  void keepValuesOf(const FacetPropertiesModel& before);
 
   void markBooleansUnknown();
-  void endUnknownState();
+  void markUnknown(const std::vector<std::string>& ids);
+  std::vector<std::string> takeUnknownState();
   bool isStateUnknown(std::string_view id) const;
   bool anyStateUnknown() const;
 
@@ -109,6 +112,8 @@ class DevicePropertiesModel {
 
   FacetPropertiesModel* facet(std::string_view name);
   const FacetPropertiesModel* facet(std::string_view name) const;
+
+  void keepValuesOf(const DevicePropertiesModel& before);
 
   std::map<std::string, std::vector<PropertyValue>> valuesToSend() const;
 

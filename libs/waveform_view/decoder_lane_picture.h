@@ -21,6 +21,7 @@
 #include "decoder_visibility.h"
 #include "decoding_prefix.h"
 #include "derived_lane_rows.h"
+#include "error_lines.h"
 #include "viewport.h"
 
 namespace bitoscope::waveform_view {
@@ -57,7 +58,7 @@ struct LanePictureGeometry {
 };
 
 struct LanePictureInput {
-  const AnnotationGroups* groups = nullptr;
+  const annotation_groups::AnnotationGroups* groups = nullptr;
   const DerivedRows* derived = nullptr;
   std::span<const decode::AnnotationRow> rows;
   const DecoderVisibility* visibility = nullptr;
@@ -97,6 +98,7 @@ struct LanePicture {
   float lineWidth = 1.0f;
   bool summarized = false;
   std::vector<RowLayout> rowLayouts;
+  ErrorLines errorLines;
   std::optional<HatchedColumns> hatched;
   bool operator==(const LanePicture&) const = default;
   std::string_view textOf(const LanePrimitive& primitive) const;

@@ -42,7 +42,6 @@ struct DerivationContext {
   std::vector<DerivedRow> derived;
 };
 
-const DerivedRow* derivedRow(const DerivationContext& context, std::uint32_t row);
 
 DerivationContext runDerivationContext(const DecoderConfig& config, const bitoscope::decode::DecoderRegistry& registry,
                                        std::span<const CapturedChannel> captured, std::uint64_t sampleRateMilliHz);

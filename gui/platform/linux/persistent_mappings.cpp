@@ -17,7 +17,6 @@ VkResult PersistentMappings::map(VkDevice device, VkDeviceMemory memory, VkDevic
   auto it = std::ranges::find(held_, memory, &Held::memory);
   if (it == held_.end()) {
     void* base = nullptr;
-    // WHY: The whole memory is mapped: a later map of the same memory may ask for any of its ranges.
     if (const VkResult r = driver_.mapMemory(device, memory, 0, VK_WHOLE_SIZE, flags, &base); r != VK_SUCCESS) {
       return r;
     }

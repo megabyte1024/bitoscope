@@ -8,14 +8,18 @@
 #include <knownfolders.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <shellapi.h>
 #include <wrl/client.h>
 
 #include <algorithm>
 #include <format>
 #include <system_error>
+#include <utility>
 
 #ifdef BITOSCOPE_GUI_TEST_HOOK
 #include <save_name.h>
+
+#include "path_text.h"
 #endif
 
 namespace bitoscope::gui::win32 {
@@ -32,16 +36,6 @@ std::string toUtf8(const wchar_t* text, int length) {
   return out;
 }
 
-}
-
-std::filesystem::path roamingConfigDirectory() {
-  PWSTR folder = nullptr;
-  std::filesystem::path path;
-  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, nullptr, &folder))) {
-    path = std::filesystem::path(folder) / L"bitoscope";
-  }
-  CoTaskMemFree(folder);
-  return path;
 }
 
 std::optional<std::filesystem::path> systemUiFontFile() {
@@ -63,8 +57,8 @@ std::optional<std::filesystem::path> systemUiFontFile() {
   }
 
   std::wstring bestFile;
-  const std::wstring exactTrueType = faceName + L" (TrueType)";
-  const std::wstring exactOpenType = faceName + L" (OpenType)";
+  const std::wstring exactTrueType = std::format(L"{} (TrueType)", faceName);
+  const std::wstring exactOpenType = std::format(L"{} (OpenType)", faceName);
   for (DWORD index = 0;; ++index) {
     wchar_t name[512];
     DWORD nameLength = static_cast<DWORD>(std::size(name));
@@ -134,11 +128,12 @@ std::vector<gui_prefs::ScreenRect> monitorWorkAreas() {
 
 Win32PlatformServices::Win32PlatformServices(HWND hwnd, ID3D11Device* device,
                                              ID3D11DeviceContext* context, const RECT* normalRect,
-                                             bool* fullScreen)
+                                             bool* fullScreen, std::filesystem::path configDirectory)
     : hwnd_(hwnd),
       device_(device),
       normalRect_(normalRect),
       fullScreen_(fullScreen),
+      configDirectory_(std::move(configDirectory)),
       waveform_(device, context) {}
 
 bool Win32PlatformServices::systemUsesDarkTheme() {
@@ -219,8 +214,8 @@ std::filesystem::path Win32PlatformServices::executableDirectory() {
   }
 }
 
-std::filesystem::path Win32PlatformServices::configDirectory() {
-  return roamingConfigDirectory();
+std::filesystem::path Win32PlatformServices::systemConfigDirectory() {
+  return configDirectory_;
 }
 
 std::optional<gui_prefs::WindowPlacement> Win32PlatformServices::windowPlacement() {
@@ -261,15 +256,12 @@ void Win32PlatformServices::setFullScreen(bool fullScreen) {
       return;
     }
     savedStyle_ = GetWindowLongPtrW(hwnd_, GWL_STYLE);
-    // WHY: Set fullScreen_ BEFORE the resizing SetWindowPos so WM_WINDOWPOSCHANGED stops updating the normal rectangle.
-    *fullScreen_ = true;
+    keepNormalRectFromNowOn();
     SetWindowLongPtrW(hwnd_, GWL_STYLE, WS_POPUP | WS_VISIBLE);
     const RECT& r = monitor.rcMonitor;
     SetWindowPos(hwnd_, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
                 SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
   } else {
-    // WHY: Clear fullScreen_ BEFORE restoring so the WM_WINDOWPOSCHANGED the
-    // restore triggers updates the normal rectangle again.
     *fullScreen_ = false;
     SetWindowLongPtrW(hwnd_, GWL_STYLE, savedStyle_);
     SetWindowPlacement(hwnd_, &savedPlacement_);
@@ -303,6 +295,9 @@ std::expected<ImTextureID, std::string> Win32PlatformServices::createTexture(
   data.SysMemPitch = width * 4;
 
   Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+  if (device_ == nullptr) {
+    return std::unexpected(std::string("no graphics device"));
+  }
   HRESULT hr = device_->CreateTexture2D(&desc, &data, &texture);
   if (FAILED(hr)) {
     return std::unexpected(std::format("CreateTexture2D failed (HRESULT 0x{:08X})",
@@ -321,6 +316,11 @@ void Win32PlatformServices::destroyTexture(ImTextureID texture) {
   if (texture != ImTextureID_Invalid) {
     reinterpret_cast<ID3D11ShaderResourceView*>(static_cast<std::uintptr_t>(texture))->Release();
   }
+}
+
+void Win32PlatformServices::setGraphicsDevice(ID3D11Device* device, ID3D11DeviceContext* context) {
+  device_ = device;
+  waveform_.setDevice(device, context);
 }
 
 WaveformRenderer* Win32PlatformServices::waveformRenderer() {
@@ -392,8 +392,8 @@ std::expected<std::optional<std::filesystem::path>, std::string> showFileDialog(
     return std::unexpected(hresultText("Creating file dialog", hr));
   }
   const std::wstring extension = toWide(dialog.extension);
-  const std::wstring pattern = L"*." + extension;
-  const std::wstring typeName = toWide(dialog.fileTypeName) + L" (" + pattern + L")";
+  const std::wstring pattern = std::format(L"*.{}", extension);
+  const std::wstring typeName = std::format(L"{} ({})", toWide(dialog.fileTypeName), pattern);
   const std::wstring allName = toWide(dialog.allFilesName.empty() ? std::string("*.*") : dialog.allFilesName);
   const COMDLG_FILTERSPEC types[] = {{typeName.c_str(), pattern.c_str()}, {allName.c_str(), L"*.*"}};
   fileDialog->SetFileTypes(save ? 1u : 2u, types);
@@ -407,8 +407,7 @@ std::expected<std::optional<std::filesystem::path>, std::string> showFileDialog(
     options |= save ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST;
     fileDialog->SetOptions(options);
   }
-  std::error_code ec;
-  if (!dialog.folder.empty() && std::filesystem::is_directory(dialog.folder, ec)) {
+  if (!dialog.folder.empty()) {
     Microsoft::WRL::ComPtr<IShellItem> folder;
     if (SUCCEEDED(SHCreateItemFromParsingName(dialog.folder.c_str(), nullptr, IID_PPV_ARGS(&folder)))) {
       fileDialog->SetFolder(folder.Get());
@@ -443,20 +442,7 @@ std::expected<std::optional<std::filesystem::path>, std::string> showFileDialog(
 
 }
 
-std::filesystem::path Win32PlatformServices::preferencesFile() {
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-  if (preferencesFileOverride_) {
-    return *preferencesFileOverride_;
-  }
-#endif
-  return PlatformServices::preferencesFile();
-}
-
-#ifdef BITOSCOPE_GUI_TEST_HOOK
-void Win32PlatformServices::setPreferencesFile(std::filesystem::path file) {
-  preferencesFileOverride_ = std::move(file);
-}
-
 void Win32PlatformServices::setTestDialogAnswers(bitoscope::gui_test_input::DialogAnswers* answers,
                                                  std::function<void(std::string_view)> log) {
   testDialogAnswers_ = answers;
@@ -467,34 +453,56 @@ namespace {
 
 std::expected<std::optional<std::filesystem::path>, std::string> answeredByTestHook(
   bitoscope::gui_test_input::DialogAnswers& answers, bitoscope::gui_test_input::DialogKind kind,
-  const std::function<void(std::string_view)>& log) {
+  const std::function<void(std::string_view)>& log, std::string_view extension = "h5") {
   const bitoscope::gui_test_input::DialogDecision decision = answers.take(kind);
   if (log) {
-    log("test hook: " + decision.note);
+    log(std::format("test hook: {}", decision.note));
   }
   if (!decision.path) {
     return std::optional<std::filesystem::path>();
   }
   const std::string path = kind == bitoscope::gui_test_input::DialogKind::Save
-                             ? bitoscope::gui_save_name::withSessionExtension(*decision.path)
+                             ? bitoscope::save_name::withExtension(*decision.path, extension)
                              : *decision.path;
-  return std::optional<std::filesystem::path>(std::filesystem::path(std::u8string(path.begin(), path.end())));
+  return display_text::pathOf(path);
 }
 
 }
 #endif
 
-std::expected<std::optional<std::filesystem::path>, std::string> Win32PlatformServices::askSavePath(
+namespace {
+
+std::expected<void, std::string> openWithExplorer(const std::filesystem::path& folder) {
+  const auto result = reinterpret_cast<INT_PTR>(
+    ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+  if (result <= 32) {
+    return std::unexpected(std::format("ShellExecute failed with code {}", result));
+  }
+  return {};
+}
+
+}
+
+std::expected<void, std::string> Win32PlatformServices::openFolder(const std::filesystem::path& folder) {
+  return openWithExplorer(folder);
+}
+
+std::expected<std::optional<gui_file_work::ChosenFile>, std::string> Win32PlatformServices::askSavePath(
   const FileDialog& dialog) {
+  const auto withAnswer = [](const std::optional<std::filesystem::path>& path) {
+    constexpr bool dialogAskedIfThere = true;
+    return path ? std::optional(gui_file_work::ChosenFile{*path, dialogAskedIfThere}) : std::nullopt;
+  };
 #ifdef BITOSCOPE_GUI_TEST_HOOK
   if (testDialogAnswers_ != nullptr) {
-    return answeredByTestHook(*testDialogAnswers_, bitoscope::gui_test_input::DialogKind::Save, testDialogLog_);
+    return answeredByTestHook(*testDialogAnswers_, bitoscope::gui_test_input::DialogKind::Save, testDialogLog_,
+                              dialog.extension).transform(withAnswer);
   }
 #endif
   if (dialogVeil_) {
     dialogVeil_();
   }
-  return showFileDialog(hwnd_, CLSID_FileSaveDialog, dialog, true);
+  return showFileDialog(hwnd_, CLSID_FileSaveDialog, dialog, true).transform(withAnswer);
 }
 
 std::expected<std::optional<std::filesystem::path>, std::string> Win32PlatformServices::askOpenPath(

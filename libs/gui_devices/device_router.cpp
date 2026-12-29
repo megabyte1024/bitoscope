@@ -5,9 +5,14 @@
 #include "device_router.h"
 
 #include <algorithm>
+#include <chrono>
 #include <format>
 
+#include "path_text.h"
+
 namespace bitoscope::gui_devices {
+
+using display_text::pathText;
 
 namespace gs = bitoscope::gui_session;
 
@@ -24,6 +29,7 @@ gs::DeviceUnavailable unavailableKind(bitoscope::ipc::UnavailableReason why) {
     case bitoscope::ipc::UnavailableReason::firmwareLoading:
       return gs::DeviceUnavailable::FirmwareLoading;
     case bitoscope::ipc::UnavailableReason::other:
+    case bitoscope::ipc::UnavailableReason::noAnswerYet:
       return gs::DeviceUnavailable::Other;
   }
   return gs::DeviceUnavailable::Other;
@@ -41,6 +47,8 @@ std::string unavailableWords(const bitoscope::ipc::DeviceInfo& device) {
       return "firmware loading";
     case bitoscope::ipc::UnavailableReason::other:
       return device.unavailableDetail.empty() ? std::string("driver gave no reason") : device.unavailableDetail;
+    case bitoscope::ipc::UnavailableReason::noAnswerYet:
+      return "no answer yet";
   }
   return std::format("unknown reason (code {})", static_cast<unsigned>(device.unavailable));
 }
@@ -83,23 +91,33 @@ std::optional<std::pair<std::string, std::string>> splitDriverDeviceId(std::stri
                                              std::string(driverDeviceId.substr(slash + 1))};
 }
 
-DeviceRouter::DeviceRouter(gs::SessionList& sessions) : sessions_(sessions) {}
-
-void DeviceRouter::requestOpen(const Key& key, bool replug, RouterOutput& out) {
-  if (replug) {
-    replug_.insert(key);
-  }
-  if (pending_.insert(key).second) {
-    if (drivers_.contains(key)) {
-      closing_.insert(key);
-    }
-    out.open.push_back(DeviceRequest{key.first, key.second});
-    out.log.push_back(std::format("Opening {}/{}", key.first, key.second));
-  }
+std::uint64_t steadyMs() {
+  const auto now = std::chrono::steady_clock::now().time_since_epoch();
+  return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
 }
 
-bool DeviceRouter::heldHere(const Key& key) const {
-  return open_.contains(key) || pending_.contains(key) || drivers_.contains(key);
+DeviceRouter::DeviceRouter(gs::SessionList& sessions, std::function<std::uint64_t()> nowMs)
+    : sessions_(sessions), nowMs_(std::move(nowMs)) {}
+
+const DeviceRouter::Device* DeviceRouter::known(std::string_view driver, std::string_view deviceId) const {
+  const auto it = devices_.find(Key{std::string(driver), std::string(deviceId)});
+  return it == devices_.end() ? nullptr : &it->second;
+}
+
+bool DeviceRouter::heldHere(std::string_view driver, std::string_view deviceId) const {
+  const Device* const device = known(driver, deviceId);
+  return device != nullptr && device->heldHere();
+}
+
+void DeviceRouter::requestOpen(const Key& key, bool replug, RouterOutput& out) {
+  Device& device = devices_[key];
+  if (device.asked) {
+    device.asked->replug = device.asked->replug || replug;
+    return;
+  }
+  device.asked = Asked{.replug = replug};
+  out.open.push_back(DeviceRequest{key.first, key.second});
+  out.log.push_back(std::format("Opening {}/{}", key.first, key.second));
 }
 
 bool DeviceRouter::watching(std::string_view driver) const {
@@ -108,8 +126,11 @@ bool DeviceRouter::watching(std::string_view driver) const {
 }
 
 bool DeviceRouter::pendingFor(const gs::Session& session) const {
-  return session.device.has_value() &&
-         pending_.contains(Key{session.device->driver, session.device->id});
+  if (!session.device.has_value()) {
+    return false;
+  }
+  const Device* const device = known(session.device->driver, session.device->id);
+  return device != nullptr && device->asked.has_value();
 }
 
 RouterOutput DeviceRouter::bindSession(gs::SessionId session, std::string_view driver,
@@ -117,11 +138,13 @@ RouterOutput DeviceRouter::bindSession(gs::SessionId session, std::string_view d
   RouterOutput out;
   sessions_.setDevice(session, identityOf(driver, device));
   const Key key{std::string(driver), device.id};
-  if (open_.contains(key)) {
+  Device& record = devices_[key];
+  if (record.isOpen()) {
     return out;
   }
-  if (device.unavailable != bitoscope::ipc::UnavailableReason::none && !heldHere(key) && watching(driver)) {
-    sessions_.deviceUnavailable(driver, device.id, unavailableKind(device.unavailable), unavailableWords(device));
+  record.ends = {};
+  if (device.unavailable != bitoscope::ipc::UnavailableReason::none && !record.heldHere() && watching(driver)) {
+    markUnavailable(identityOf(driver, device), device);
     return out;
   }
   sessions_.deviceConnecting(driver, device.id);
@@ -140,11 +163,32 @@ RouterOutput DeviceRouter::restoreSession(gs::SessionId session, const gs::Devic
   if (entry == nullptr) {
     sessions_.deviceLost(identity.driver, identity.id,
                          std::format("no driver \"{}\" in {}", identity.driver,
-                                     catalog_.directory().string()));
+                                     pathText(catalog_.directory())));
   } else if (entry->state != ListingState::Listing) {
     settleDriver(identity.driver, out);
   }
   return out;
+}
+
+const bitoscope::ipc::DeviceInfo* DeviceRouter::listedFor(const gs::DeviceIdentity& identity) const {
+  const std::vector<gs::DeviceIdentity> now = present();
+  const auto found = gs::findReplugged(identity, now);
+  return found ? catalog_.find(now[*found].driver, now[*found].id) : nullptr;
+}
+
+bool DeviceRouter::canConnectAgain(const gs::Session& session) const {
+  return session.device.has_value() && session.deviceState == gs::DeviceState::Lost && !session.waitsForDevice() &&
+         listedFor(*session.device) != nullptr;
+}
+
+RouterOutput DeviceRouter::connectAgain(gs::SessionId session) {
+  const gs::Session* known = sessions_.find(session);
+  if (known == nullptr || !canConnectAgain(*known)) {
+    return {};
+  }
+  const std::string driver = known->device->driver;
+  const bitoscope::ipc::DeviceInfo device = *listedFor(*known->device);
+  return bindSession(session, driver, device);
 }
 
 RouterOutput DeviceRouter::driversFound(const std::filesystem::path& directory,
@@ -152,20 +196,20 @@ RouterOutput DeviceRouter::driversFound(const std::filesystem::path& directory,
   RouterOutput out;
   catalog_.driversFound(directory, drivers);
   if (drivers.empty()) {
-    out.log.push_back(std::format("No driver found in {}", directory.string()));
+    out.log.push_back(std::format("No driver found in {}", pathText(directory)));
   } else {
     std::string names;
     for (const std::string& name : drivers) {
-      names += (names.empty() ? "" : ", ") + name;
+      names += std::format("{}{}", names.empty() ? "" : ", ", name);
     }
-    out.log.push_back(std::format("Drivers in {}: {}", directory.string(), names));
+    out.log.push_back(std::format("Drivers in {}: {}", pathText(directory), names));
   }
   for (const gs::Session& session : std::vector<gs::Session>(sessions_.sessions())) {
     if (session.device.has_value() && session.deviceState == gs::DeviceState::Connecting &&
         !pendingFor(session) && std::ranges::find(drivers, session.device->driver) == drivers.end()) {
       sessions_.deviceLost(session.device->driver, session.device->id,
                            std::format("no driver \"{}\" in {}", session.device->driver,
-                                       directory.string()));
+                                       pathText(directory)));
     }
   }
   return out;
@@ -174,6 +218,11 @@ RouterOutput DeviceRouter::driversFound(const std::filesystem::path& directory,
 RouterOutput DeviceRouter::devicesListed(
     std::string_view driver, const std::expected<bitoscope::ipc::DeviceList, std::string>& list) {
   RouterOutput out;
+  if (list) {
+    for (const auto& device : list->devices) {
+      noteNew(driver, device.id);
+    }
+  }
   catalog_.listed(driver, list);
   if (!list) {
     out.log.push_back(std::format("{}: could not list its devices: {}", driver, list.error()));
@@ -204,6 +253,14 @@ bool DeviceRouter::isFor(const gs::Session& session, const gs::DeviceIdentity& i
   return found.has_value() && present[*found] == identity;
 }
 
+void DeviceRouter::markUnavailable(const gs::DeviceIdentity& own, const bitoscope::ipc::DeviceInfo& device) {
+  if (device.unavailable == bitoscope::ipc::UnavailableReason::noAnswerYet) {
+    sessions_.deviceConnecting(own.driver, own.id);
+    return;
+  }
+  sessions_.deviceUnavailable(own.driver, own.id, unavailableKind(device.unavailable), unavailableWords(device));
+}
+
 void DeviceRouter::offerDevice(std::string_view driver, const bitoscope::ipc::DeviceInfo& device,
                                RouterOutput& out, std::set<gs::SessionId>* matched) {
   const gs::DeviceIdentity identity = identityOf(driver, device);
@@ -230,20 +287,25 @@ void DeviceRouter::offerDevice(std::string_view driver, const bitoscope::ipc::De
     }
     waiting.push_back(*session.device);
   }
-  if (!wanted || pending_.contains(key)) {
+  Device& record = devices_[key];
+  if (!wanted || record.asked || record.ends.heldOff()) {
     return;
   }
-  if (open_.contains(key)) {
+  if (record.driver == Driver::OpenedWhileGone) {
+    record.driver = Driver::HasDevice;
+  }
+  if (record.isOpen()) {
     sessions_.deviceReappeared(identity, now);
     out.log.push_back(std::format("{}/{} reconnected", driver, device.id));
     return;
   }
-  if (device.unavailable != bitoscope::ipc::UnavailableReason::none && !heldHere(key) && watching(driver)) {
-    const std::string why = unavailableWords(device);
+  if (device.unavailable != bitoscope::ipc::UnavailableReason::none && !record.heldHere() && watching(driver)) {
     for (const gs::DeviceIdentity& own : waiting) {
-      sessions_.deviceUnavailable(own.driver, own.id, unavailableKind(device.unavailable), why);
+      markUnavailable(own, device);
     }
-    out.log.push_back(std::format("{}/{} unavailable: {}", driver, device.id, why));
+    if (device.unavailable != bitoscope::ipc::UnavailableReason::noAnswerYet) {
+      out.log.push_back(std::format("{}/{} unavailable: {}", driver, device.id, unavailableWords(device)));
+    }
     return;
   }
   for (const gs::DeviceIdentity& own : waiting) {
@@ -276,36 +338,60 @@ void DeviceRouter::settleDriver(std::string_view driver, RouterOutput& out) {
   }
 }
 
+void DeviceRouter::noteNew(std::string_view driver, std::string_view deviceId) {
+  const auto it = devices_.find(Key{std::string(driver), std::string(deviceId)});
+  if (it == devices_.end() || catalog_.find(driver, deviceId) != nullptr) {
+    return;
+  }
+  it->second.ends.pauseOver();
+  if (it->second.asked && std::exchange(it->second.asked->driverWaitsForDevice, false)) {
+    it->second.asked->goneMeanwhile.reset();
+  }
+}
+
 RouterOutput DeviceRouter::deviceAppeared(std::string_view driver,
                                           const bitoscope::ipc::DeviceInfo& device) {
   RouterOutput out;
+  noteNew(driver, device.id);
   catalog_.deviceAppeared(driver, device);
   offerDevice(driver, device, out, nullptr);
   return out;
 }
 
-void DeviceRouter::markLost(std::string_view driver, std::string_view deviceId,
-                            std::string_view reason, RouterOutput& out) {
-  const Key key{std::string(driver), std::string(deviceId)};
-  open_.erase(key);
-  held_.erase(key);
-  sessions_.deviceLost(driver, deviceId, reason);
-  out.log.push_back(std::format("{}/{} lost: {}", driver, deviceId, reason));
+void DeviceRouter::markLost(const Key& key, std::string_view reason, RouterOutput& out) {
+  Device& device = devices_[key];
+  if (device.driver != Driver::None) {
+    device.driver = Driver::WithoutDevice;
+  }
+  sessions_.deviceLost(key.first, key.second, reason);
+  out.log.push_back(std::format("{}/{} lost: {}", key.first, key.second, reason));
+}
+
+void DeviceRouter::keepNewest(std::optional<ToldOfDriver>& told, std::uint64_t opening, std::string_view reason) {
+  if (!told || opening > told->opening) {
+    told = ToldOfDriver{opening, std::string(reason)};
+  }
 }
 
 RouterOutput DeviceRouter::deviceLost(std::string_view driver, std::string_view deviceId,
                                       std::string_view reason) {
   RouterOutput out;
   catalog_.deviceLost(driver, deviceId);
-  if (held_.contains(Key{std::string(driver), std::string(deviceId)})) {
+  const Key key{std::string(driver), std::string(deviceId)};
+  Device& device = devices_[key];
+  if (device.driver == Driver::HeldOpen) {
     out.log.push_back(std::format("{}/{} left while held open: {}", driver, deviceId, reason));
     return out;
   }
-  markLost(driver, deviceId, reason, out);
+  if (device.asked) {
+    device.asked->goneMeanwhile = std::string(reason);
+  }
+  markLost(key, reason, out);
   return out;
 }
 
-RouterOutput DeviceRouter::hostDeviceLost(std::string_view driverDeviceId, std::string_view reason) {
+RouterOutput DeviceRouter::hostDeviceLost(std::string_view driverDeviceId, std::uint64_t opening,
+                                          std::string_view reason) {
   RouterOutput out;
   const auto split = splitDriverDeviceId(driverDeviceId);
   if (!split) {
@@ -314,7 +400,13 @@ RouterOutput DeviceRouter::hostDeviceLost(std::string_view driverDeviceId, std::
                                   driverDeviceId, reason));
     return out;
   }
-  markLost(split->first, split->second, reason, out);
+  const Key key{split->first, split->second};
+  Device& device = devices_[key];
+  if (device.runsDriverOf(opening)) {
+    markLost(key, reason, out);
+  } else if (device.asked) {
+    keepNewest(device.asked->lostEarly, opening, reason);
+  }
   return out;
 }
 
@@ -324,15 +416,21 @@ RouterOutput DeviceRouter::watchEnded(std::string_view driver, std::string_view 
   out.log.push_back(std::format("{}: no longer watched for devices: {}", driver, reason));
   const std::vector<gs::DeviceIdentity> now = present();
   for (const gs::Session& session : std::vector<gs::Session>(sessions_.sessions())) {
-    if (!session.waitsForDevice() || session.device->driver != driver) {
+    const bool waits =
+      session.waitsForDevice() || (session.deviceState == gs::DeviceState::Connecting && !pendingFor(session));
+    if (!session.device.has_value() || !waits || session.device->driver != driver) {
       continue;
     }
     const auto found = gs::findReplugged(*session.device, now);
     if (!found) {
       continue;
     }
+    const Key key{std::string(driver), now[*found].id};
+    if (devices_[key].ends.heldOff()) {
+      continue;
+    }
     sessions_.deviceConnecting(session.device->driver, session.device->id);
-    requestOpen(Key{std::string(driver), now[*found].id}, true, out);
+    requestOpen(key, true, out);
   }
   return out;
 }
@@ -342,15 +440,14 @@ RouterOutput DeviceRouter::deviceOpened(
     const std::expected<bitoscope::host::OpenedDevice, bitoscope::host::OpenRefusal>& opened) {
   RouterOutput out;
   const Key key{std::string(driver), std::string(deviceId)};
-  pending_.erase(key);
-  progress_.erase(key);
-  const bool replug = replug_.erase(key) > 0;
-  closing_.erase(key);
+  Device& device = devices_[key];
+  const Asked asked = std::exchange(device.asked, std::nullopt).value_or(Asked{});
   if (opened) {
-    drivers_.insert(key);
-    opened_[key] = *opened;
+    device.driver = Driver::HasDevice;
+    device.lastOpened = *opened;
+    device.ends.opened(nowMs_());
   } else {
-    drivers_.erase(key);
+    device.driver = Driver::None;
   }
   const bitoscope::ipc::DeviceInfo* listed = catalog_.find(driver, deviceId);
   gs::DeviceIdentity identity =
@@ -370,8 +467,16 @@ RouterOutput DeviceRouter::deviceOpened(
     now.push_back(identity);
   }
   if (!opened) {
-    const std::string why = std::format("could not be opened: {}", opened.error().message);
+    std::string why = std::format("could not be opened: {}", opened.error().message);
     gs::DeviceUnavailable kind = unavailableKind(opened.error().unavailable);
+    if (opened.error().driverEnded) {
+      AfterDriverEnd after = afterDriverEnd(key, std::move(why), out);
+      kind = after.kind;
+      why = std::move(after.reason);
+    } else {
+      device.ends.pauseOver();
+      out.log.push_back(std::format("{}/{} {}", driver, deviceId, why));
+    }
     if (waitedFor(kind) && !watching(driver)) {
       kind = gs::DeviceUnavailable::None;
     }
@@ -389,33 +494,79 @@ RouterOutput DeviceRouter::deviceOpened(
         }
       }
     }
-    out.log.push_back(std::format("{}/{} {}", driver, deviceId, why));
     return out;
   }
-  open_.insert(key);
   sessions_.deviceReappeared(identity, now);
-  out.log.push_back(replug ? std::format("{}/{} reconnected: {}", driver, deviceId, opened->device.name)
-                           : std::format("{}/{} opened: {}", driver, deviceId, opened->device.name));
+  out.log.push_back(asked.replug ? std::format("{}/{} reconnected: {}", driver, deviceId, opened->device.name)
+                                 : std::format("{}/{} opened: {}", driver, deviceId, opened->device.name));
+  if (asked.lostEarly && asked.lostEarly->opening == opened->opening) {
+    markLost(key, asked.lostEarly->reason, out);
+  } else if (asked.goneMeanwhile) {
+    markLost(key, *asked.goneMeanwhile, out);
+    if (asked.driverWaitsForDevice) {
+      device.driver = Driver::OpenedWhileGone;
+    }
+  }
+  if (asked.endedEarly && asked.endedEarly->opening == opened->opening) {
+    markDriverEnded(key, asked.endedEarly->reason, out);
+  }
+  if (asked.goneMeanwhile && listed != nullptr) {
+    offerDevice(driver, *listed, out, nullptr);
+  }
   return out;
 }
 
-RouterOutput DeviceRouter::driverClosed(std::string_view driverDeviceId, std::string_view reason) {
+DeviceRouter::AfterDriverEnd DeviceRouter::afterDriverEnd(const Key& key, std::string why, RouterOutput& out) {
+  if (catalog_.find(key.first, key.second) == nullptr) {
+    out.log.push_back(std::format("{}/{}: {}", key.first, key.second, why));
+    return {gs::DeviceUnavailable::None, std::move(why)};
+  }
+  if (devices_[key].ends.endedAndMayStartAgain(nowMs_())) {
+    out.log.push_back(std::format("{}/{}: {}; it is started again", key.first, key.second, why));
+    return {gs::DeviceUnavailable::DriverEnded, std::move(why)};
+  }
+  why += std::format(", {} times in succession", kDriverEndsInARow);
+  out.log.push_back(std::format("{}/{}: {}; it is not started again by itself", key.first, key.second, why));
+  return {gs::DeviceUnavailable::None, std::move(why)};
+}
+
+RouterOutput DeviceRouter::driverClosed(std::string_view driverDeviceId, std::uint64_t opening,
+                                        std::string_view reason) {
   RouterOutput out;
   const auto split = splitDriverDeviceId(driverDeviceId);
   if (!split) {
     return out;
   }
   const Key key{split->first, split->second};
-  if (!drivers_.contains(key)) {
+  Device& device = devices_[key];
+  if (!device.runsDriverOf(opening)) {
+    if (device.asked) {
+      keepNewest(device.asked->endedEarly, opening, reason);
+    }
     return out;
   }
-  drivers_.erase(key);
-  if (closing_.erase(key) > 0) {
+  if (device.asked) {
+    device.driver = Driver::None;
     out.log.push_back(std::format("{}/{}: its driver was closed to open device afresh", key.first, key.second));
     return out;
   }
-  markLost(key.first, key.second, std::format("driver ended: {}", reason), out);
+  markDriverEnded(key, reason, out);
   return out;
+}
+
+void DeviceRouter::markDriverEnded(const Key& key, std::string_view reason, RouterOutput& out) {
+  devices_[key].driver = Driver::None;
+  std::string why(reason);
+  const bool lostBefore = std::ranges::any_of(sessions_.sessions(), [&](const gs::Session& session) {
+    return session.device.has_value() && session.device->driver == key.first && session.device->id == key.second &&
+           session.deviceState == gs::DeviceState::Lost;
+  });
+  if (lostBefore) {
+    out.log.push_back(std::format("{}/{}: {}", key.first, key.second, why));
+    return;
+  }
+  const AfterDriverEnd after = afterDriverEnd(key, std::move(why), out);
+  sessions_.deviceUnavailable(key.first, key.second, after.kind, after.reason);
 }
 
 RouterOutput DeviceRouter::retryWaiting(std::string_view driver) {
@@ -430,11 +581,17 @@ RouterOutput DeviceRouter::retryWaiting(std::string_view driver) {
       continue;
     }
     const bitoscope::ipc::DeviceInfo* listed = catalog_.find(driver, now[*found].id);
-    if (listed == nullptr || listed->unavailable != bitoscope::ipc::UnavailableReason::none) {
+    if (listed == nullptr) {
+      continue;
+    }
+    const Key key{std::string(driver), listed->id};
+    devices_[key].ends.pauseOver();
+    if (listed->unavailable != bitoscope::ipc::UnavailableReason::none && watching(driver)) {
+      markUnavailable(*session.device, *listed);
       continue;
     }
     sessions_.deviceConnecting(session.device->driver, session.device->id);
-    requestOpen(Key{std::string(driver), listed->id}, true, out);
+    requestOpen(key, true, out);
   }
   return out;
 }
@@ -442,11 +599,12 @@ RouterOutput DeviceRouter::retryWaiting(std::string_view driver) {
 RouterOutput DeviceRouter::holdOpen(std::string_view driver, std::string_view deviceId) {
   RouterOutput out;
   const Key key{std::string(driver), std::string(deviceId)};
-  if (!open_.contains(key)) {
+  Device& device = devices_[key];
+  if (!device.isOpen()) {
     out.log.push_back(std::format("{}/{} is not open, so it is not held", key.first, key.second));
     return out;
   }
-  held_.insert(key);
+  device.driver = Driver::HeldOpen;
   out.log.push_back(std::format("{}/{} held open while device restarts", key.first, key.second));
   return out;
 }
@@ -454,10 +612,11 @@ RouterOutput DeviceRouter::holdOpen(std::string_view driver, std::string_view de
 RouterOutput DeviceRouter::releaseHold(std::string_view driver, std::string_view deviceId) {
   RouterOutput out;
   const Key key{std::string(driver), std::string(deviceId)};
-  if (held_.erase(key) == 0) {
+  Device& device = devices_[key];
+  if (device.driver != Driver::HeldOpen) {
     return out;
   }
-  open_.erase(key);
+  device.driver = Driver::WithoutDevice;
   sessions_.deviceConnecting(key.first, key.second);
   out.log.push_back(std::format("{}/{} released: opening it afresh", key.first, key.second));
   requestOpen(key, true, out);
@@ -471,18 +630,21 @@ RouterOutput DeviceRouter::progressReported(std::string_view driverDeviceId, con
     return out;
   }
   const Key key{split->first, split->second};
-  if (!pending_.contains(key)) {
+  Device& device = devices_[key];
+  if (!device.asked) {
     return out;
   }
-  progress_[key] = progress;
+  device.asked->progress = progress;
+  device.asked->driverWaitsForDevice =
+      device.asked->driverWaitsForDevice || progress.code != bitoscope::ipc::OpenProgressCode::other;
   out.log.push_back(std::format("{}/{} opening: {}", key.first, key.second, progressWords(progress)));
   return out;
 }
 
 const bitoscope::ipc::OpenProgress* DeviceRouter::openingProgress(std::string_view driver,
                                                                   std::string_view deviceId) const {
-  const auto it = progress_.find(Key{std::string(driver), std::string(deviceId)});
-  return it == progress_.end() ? nullptr : &it->second;
+  const Device* const device = known(driver, deviceId);
+  return device == nullptr || !device->asked || !device->asked->progress ? nullptr : &*device->asked->progress;
 }
 
 const bitoscope::ipc::OpenProgress* DeviceRouter::openingProgressFor(const gs::DeviceIdentity& identity) const {
@@ -496,7 +658,7 @@ const bitoscope::ipc::OpenProgress* DeviceRouter::openingProgressFor(const gs::D
 
 bool DeviceRouter::pickable(std::string_view driver, const bitoscope::ipc::DeviceInfo& listed) const {
   return listed.unavailable == bitoscope::ipc::UnavailableReason::none ||
-         heldHere(Key{std::string(driver), listed.id});
+         heldHere(driver, listed.id);
 }
 
 std::vector<DeviceRouter::FacetDevice> DeviceRouter::devicesOffering(std::string_view facetName) const {
@@ -505,7 +667,7 @@ std::vector<DeviceRouter::FacetDevice> DeviceRouter::devicesOffering(std::string
     for (const bitoscope::ipc::DeviceInfo& listed : entry.devices) {
       const bitoscope::ipc::DeviceInfo* info = &listed;
       if (listed.unavailable != bitoscope::ipc::UnavailableReason::none) {
-        if (!heldHere(Key{entry.name, listed.id})) {
+        if (!heldHere(entry.name, listed.id)) {
           continue;
         }
         if (const bitoscope::host::OpenedDevice* here = opened(entry.name, listed.id)) {
@@ -526,28 +688,33 @@ std::vector<bitoscope::gui_wizard::WizardDriver> DeviceRouter::wizardDrivers() c
   const std::vector<DriverEntry>& drivers = catalog_.drivers();
   for (std::size_t i = 0; i < out.size() && i < drivers.size(); ++i) {
     std::erase_if(out[i].unavailable,
-                  [&](const std::string& id) { return heldHere(Key{drivers[i].name, id}); });
+                  [&](const std::string& id) { return heldHere(drivers[i].name, id); });
   }
   return out;
 }
 
 const bitoscope::host::OpenedDevice* DeviceRouter::opened(std::string_view driver, std::string_view deviceId) const {
-  const auto it = opened_.find(Key{std::string(driver), std::string(deviceId)});
-  return it == opened_.end() ? nullptr : &it->second;
+  const Device* const device = known(driver, deviceId);
+  return device == nullptr || !device->lastOpened ? nullptr : &*device->lastOpened;
+}
+
+const bitoscope::host::OpenedDevice* DeviceRouter::openedNow(std::string_view driver, std::string_view deviceId) const {
+  return isOpen(driver, deviceId) ? opened(driver, deviceId) : nullptr;
 }
 
 const bitoscope::host::OpenedDevice* DeviceRouter::openedFor(const gs::DeviceIdentity& identity) const {
   if (!identity.serialNumber.empty()) {
     const bitoscope::host::OpenedDevice* lost = nullptr;
-    for (const auto& [key, info] : opened_) {
-      if (key.first != identity.driver || info.device.serialNumber != identity.serialNumber) {
+    for (const auto& [key, device] : devices_) {
+      if (key.first != identity.driver || !device.lastOpened ||
+          device.lastOpened->device.serialNumber != identity.serialNumber) {
         continue;
       }
-      if (open_.contains(key)) {
-        return &info;
+      if (device.isOpen()) {
+        return &*device.lastOpened;
       }
       if (lost == nullptr || key.second == identity.id) {
-        lost = &info;
+        lost = &*device.lastOpened;
       }
     }
     if (lost != nullptr) {
@@ -568,7 +735,8 @@ const bitoscope::ipc::DeviceInfo* DeviceRouter::openedDeviceFor(const gs::Device
 }
 
 bool DeviceRouter::isOpen(std::string_view driver, std::string_view deviceId) const {
-  return open_.contains(Key{std::string(driver), std::string(deviceId)});
+  const Device* const device = known(driver, deviceId);
+  return device != nullptr && device->isOpen();
 }
 
 }

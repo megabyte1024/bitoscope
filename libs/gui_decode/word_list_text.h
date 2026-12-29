@@ -31,12 +31,12 @@ struct WordListText {
   std::size_t probes = 0;
 };
 
-WordListText composeWordListText(const bitoscope::waveform_view::AnnotationGroups& groups, WordListSource source,
+WordListText composeWordListText(const bitoscope::annotation_groups::AnnotationGroups& groups, WordListSource source,
                                  std::uint64_t begin, std::uint64_t end,
                                  const std::vector<bitoscope::decode::AnnotationClass>& classes,
                                  const bitoscope::decode::OptionMap& options,
                                  const bitoscope::decode::NumberFormat& format, std::size_t maxChars);
-WordListText composeWordListText(bitoscope::waveform_view::AnnotationReader& reader, WordListSource source,
+WordListText composeWordListText(bitoscope::annotation_groups::AnnotationReader& reader, WordListSource source,
                                  std::uint64_t begin, std::uint64_t end,
                                  const std::vector<bitoscope::decode::AnnotationClass>& classes,
                                  const bitoscope::decode::OptionMap& options,

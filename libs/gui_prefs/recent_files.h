@@ -4,9 +4,6 @@
 
 #pragma once
 
-// WHY: A file that no longer exists is SHOWN greyed and removed only when chosen: never silently dropped
-// (owner decision).
-
 #include <cstddef>
 #include <functional>
 #include <span>
@@ -18,9 +15,13 @@ namespace bitoscope::gui_prefs {
 
 inline constexpr std::size_t kRecentFilesLimit = 10;
 
+bool canNameFile(std::string_view path);
 bool sameFilePath(std::string_view a, std::string_view b);
 
 std::vector<std::string> withRecentFile(std::vector<std::string> list, std::string_view path);
+
+std::vector<std::string> withRecentFileReplacing(std::vector<std::string> list, std::string_view path,
+                                                std::string_view replaced);
 
 std::vector<std::string> withoutRecentFile(std::vector<std::string> list, std::string_view path);
 

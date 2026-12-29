@@ -23,7 +23,6 @@ struct PointPx {
   friend bool operator==(const PointPx&, const PointPx&) = default;
 };
 
-// WHY: Key ranges stay contiguous: the Dear ImGui bridge maps letters, digits, F-keys and NumPad by arithmetic.
 enum class KeyId : std::uint8_t {
   None = 0,
   A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
@@ -80,6 +79,7 @@ struct DialogSave { std::string path; };
 struct DialogOpen { std::string path; };
 struct DialogCancel {};
 struct Capture {};
+struct Trigger {};
 struct WaitUntil {
   WaitCondition condition;
   std::uint32_t timeoutMs = 0;
@@ -95,8 +95,8 @@ using Command = std::variant<command::Move, command::Down, command::Up, command:
                              command::KeyUp, command::Text, command::Frames, command::Wait,
                              command::Screenshot, command::Windows, command::Hover, command::Info,
                              command::Quit, command::Close, command::DialogSave, command::DialogOpen, command::DialogCancel,
-                             command::Capture, command::WaitUntil, command::FrameMark, command::FrameTimesQuery,
-                             command::PresentMode>;
+                             command::Capture, command::Trigger, command::WaitUntil, command::FrameMark,
+                             command::FrameTimesQuery, command::PresentMode>;
 
 constexpr std::int32_t kMaxCoordinate = 100000;
 constexpr std::int32_t kMaxWheelNotches = 1000;

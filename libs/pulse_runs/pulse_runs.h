@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <optional>
 #include <span>
 #include <string>
@@ -31,9 +32,8 @@ struct PulseDifference {
   uint64_t actual_length = 0;
 
   std::string describe() const {
-    return "channel " + std::to_string(channel) + " pulse " + std::to_string(pulse) + " (" +
-           (level ? "high" : "low") + "): expected " + std::to_string(expected_length) +
-           " samples, got " + std::to_string(actual_length);
+    return std::format("channel {} pulse {} ({}): expected {} samples, got {}", channel, pulse, level ? "high" : "low",
+                       expected_length, actual_length);
   }
 };
 
@@ -44,7 +44,7 @@ inline std::expected<Runs, std::string> runsFromLengths(bool first_level,
   bool level = first_level;
   for (size_t i = 0; i < lengths.size(); ++i) {
     if (lengths[i] == 0) {
-      return std::unexpected("pulse " + std::to_string(i) + " has length 0");
+      return std::unexpected(std::format("pulse {} has length 0", i));
     }
     out.push_back(Run{level, lengths[i]});
     level = !level;
@@ -93,8 +93,7 @@ inline Runs runsOfWords(std::span<const Word> samples, uint32_t channel) {
 inline std::expected<Runs, std::string> runsOfChannelBytes(std::span<const uint8_t> bytes,
                                                            uint64_t num_samples) {
   if (bytes.size() < (num_samples + 7) / 8) {
-    return std::unexpected(std::to_string(bytes.size()) + " bytes cannot hold " +
-                           std::to_string(num_samples) + " samples");
+    return std::unexpected(std::format("{} bytes cannot hold {} samples", bytes.size(), num_samples));
   }
   Runs runs;
   for (uint64_t s = 0; s < num_samples; ++s) {

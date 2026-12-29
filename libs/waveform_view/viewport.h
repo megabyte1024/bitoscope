@@ -19,7 +19,7 @@ class Viewport {
   Viewport(uint64_t sampleRateMilliHz, uint32_t widthPixels);
 
   uint32_t widthPixels() const { return widthPixels_; }
-  void setWidthPixels(uint32_t widthPixels) { widthPixels_ = widthPixels; }
+  void setWidthPixels(uint32_t widthPixels);
 
   uint64_t sampleRateMilliHz() const { return sampleRateMilliHz_; }
 
@@ -53,19 +53,20 @@ class Viewport {
   void setTimeOriginSample(int64_t sample) { timeOriginSample_ = sample; }
   int64_t timeOriginSample() const { return timeOriginSample_; }
 
-  int64_t sampleToTimePicoseconds(int64_t sample) const;
   int64_t timePicosecondsToSample(int64_t picoseconds) const;
 
   static double marginSamples(uint64_t totalSamples);
 
  private:
   double maxSamplesPerPixelFor(uint64_t totalSamples) const;
+  void place(double samplesPerPixel, double firstVisibleSample, uint64_t totalSamples);
 
   uint64_t sampleRateMilliHz_;
   uint32_t widthPixels_;
   double firstVisibleSample_ = 0.0;
   double samplesPerPixel_ = 1.0;
   int64_t timeOriginSample_ = 0;
+  bool showsWhole_ = false;
 };
 
 double overlayColumnX(double traceLeft, double framebufferScale, double columnX);

@@ -4,9 +4,6 @@
 
 #pragma once
 
-// WHY: This algorithm is mirrored by an independent Python capture checker;
-// change both and their golden values, or neither.
-
 #include <cstdint>
 #include <expected>
 #include <optional>

@@ -4,17 +4,33 @@
 
 #include "pulse_measurement.h"
 
+#include <algorithm>
+#include <cmath>
+
+#include "channel_render.h"
 #include "fixed_time.h"
 #include "viewport.h"
 
 namespace bitoscope::waveform_view {
+
+namespace {
+
+uint64_t searchedFrom(const WaveformSource& source, const Viewport& viewport) {
+  const uint64_t pending = source.summaryPendingBefore();
+  const uint64_t wideColumn = source.summaryBlockSamples() * kBlockColumnMinBlocks;
+  if (wideColumn != 0 && viewport.samplesPerPixel() >= static_cast<double>(wideColumn)) return pending;
+  const double firstOnScreen = (std::max)(std::floor(viewport.pixelToSample(0.0)), 0.0);
+  return firstOnScreen < static_cast<double>(pending) ? static_cast<uint64_t>(firstOnScreen) : pending;
+}
+
+}
 
 std::optional<PulseMeasurement> measurePulse(const WaveformSource& source, const Viewport& viewport,
                                               uint32_t channel, uint64_t sample) {
   if (channel >= source.channelCount() || sample >= source.sampleCount()) return std::nullopt;
   if (sample < source.summaryPendingBefore()) return std::nullopt;
 
-  const std::optional<uint64_t> e0 = source.previousEdge(channel, sample);
+  const std::optional<uint64_t> e0 = source.previousEdgeAfter(channel, sample, searchedFrom(source, viewport));
   if (!e0.has_value()) return std::nullopt;
   const std::optional<uint64_t> e1 = source.nextEdge(channel, sample);
   if (!e1.has_value()) return std::nullopt;

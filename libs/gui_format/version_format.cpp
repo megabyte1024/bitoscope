@@ -4,6 +4,8 @@
 
 #include "version_format.h"
 
+#include <format>
+
 #include <bitoscope_git_version.h>
 
 namespace bitoscope::gui_format {
@@ -16,7 +18,7 @@ std::string formatVersion(std::string_view version, const VersionBuildInfo& buil
   if (build.dirty) {
     commit += "-dirty";
   }
-  return std::string(version) + " (" + commit + ")";
+  return std::format("{} ({})", version, commit);
 }
 
 std::string currentVersionString() {

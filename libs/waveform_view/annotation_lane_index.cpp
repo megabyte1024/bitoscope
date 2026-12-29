@@ -7,14 +7,17 @@
 #include <algorithm>
 #include <cmath>
 
+#include "column_of_sample.h"
+
 namespace bitoscope::waveform_view {
 
-namespace {
+using annotation_groups::AnnotationGroups;
+using annotation_groups::AnnotationReader;
+using annotation_groups::AnnotationRef;
+using annotation_groups::CoverageBounds;
+using annotation_groups::firstEndingAfter;
 
-// WHY: Same quotient as layoutAnnotationLane() on the same doubles: a rank and a column must not differ by rounding.
-double quotient(std::uint64_t sample, double firstVisibleSample, double samplesPerPixel) {
-  return (static_cast<double>(sample) - firstVisibleSample) / samplesPerPixel;
-}
+namespace {
 
 template <class Before>
 std::size_t firstNotBefore(std::size_t from, std::size_t n, Before before) {
@@ -41,7 +44,7 @@ std::size_t firstNotBefore(std::size_t from, std::size_t n, Before before) {
 
 template <class Groups>
 std::optional<AnnotationRef> firstEndingPast(Groups& groups, double column, double first, double spp) {
-  return firstEndingAfter(groups, [&](std::uint64_t end) { return quotient(end, first, spp) > column; });
+  return firstEndingAfter(groups, [&](std::uint64_t end) { return columnOfSample(end, first, spp) > column; });
 }
 
 constexpr std::int8_t kUnknownColumn = -1;
@@ -77,7 +80,6 @@ AnnotationLaneSummary summarizeColumns(AnnotationReader& reader, std::vector<std
   const AnnotationGroups& groups = reader.groups();
   AnnotationLaneSummary out;
   const std::size_t width = widthPixels;
-  // WHY: Raw pointers in loops: a Debug build checks every vector access and ran these passes several times slower.
   std::vector<std::size_t> startedStorage(width + 1, 0);
   std::vector<std::size_t> endedStorage(width + 1, 0);
   std::vector<char> neededStorage(width + 1, 0);
@@ -99,15 +101,14 @@ AnnotationLaneSummary summarizeColumns(AnnotationReader& reader, std::vector<std
       if (needed[k] == 0) continue;
       const double column = static_cast<double>(k);
       atStart = reader.firstBeginNotBefore(
-        g, atStart, [&](std::uint64_t begin) { return quotient(begin, first, spp) < column; }, probes);
+        g, atStart, [&](std::uint64_t begin) { return columnOfSample(begin, first, spp) < column; }, probes);
       if (regular) {
-        // WHY: No search of ends: in a regular group spans ending by the edge are those beginning by it,
-        // less the last one when it reaches past the edge.
         const std::size_t past = reader.firstBeginNotBefore(
-          g, atStart, [&](std::uint64_t begin) { return quotient(begin, first, spp) <= column; }, probes);
-        atEnd = past > 0 && quotient(reader.end(g, past - 1), first, spp) > column ? past - 1 : past;
+          g, atStart, [&](std::uint64_t begin) { return columnOfSample(begin, first, spp) <= column; }, probes);
+        atEnd = past > 0 && columnOfSample(reader.end(g, past - 1), first, spp) > column ? past - 1 : past;
       } else {
-        atEnd = firstNotBefore(atEnd, n, [&](std::size_t i) { return quotient(groups.sortedEnd(g, i), first, spp) <= column; });
+        atEnd = firstNotBefore(
+          atEnd, n, [&](std::size_t i) { return columnOfSample(groups.sortedEnd(g, i), first, spp) <= column; });
       }
       started[k] += atStart;
       ended[k] += atEnd;
@@ -182,24 +183,6 @@ AnnotationLaneSummary summarizeLane(AnnotationReader& reader, const LaneCoverage
                                                widthPixels, minTextColumns);
   out.decided = decided;
   return out;
-}
-
-std::optional<AnnotationRef> annotationAtColumn(const AnnotationGroups& groups, double firstVisibleSample,
-                                                double samplesPerPixel, std::uint32_t widthPixels,
-                                                std::uint32_t column) {
-  AnnotationReader reader(groups);
-  return annotationAtColumn(reader, firstVisibleSample, samplesPerPixel, widthPixels, column);
-}
-
-std::optional<AnnotationRef> annotationAtColumn(AnnotationReader& reader, double firstVisibleSample,
-                                                double samplesPerPixel, std::uint32_t widthPixels,
-                                                std::uint32_t column) {
-  if (!reader.groups().usable() || column >= widthPixels || samplesPerPixel <= 0.0) return std::nullopt;
-  const double c = static_cast<double>(column);
-  const auto which = firstEndingPast(reader, c, firstVisibleSample, samplesPerPixel);
-  if (!which) return std::nullopt;
-  if (quotient(reader.begin(which->group, which->index), firstVisibleSample, samplesPerPixel) < c + 1.0) return which;
-  return std::nullopt;
 }
 
 }

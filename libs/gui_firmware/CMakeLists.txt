@@ -8,7 +8,8 @@ add_library(bitoscope_gui_firmware STATIC
 )
 
 target_include_directories(bitoscope_gui_firmware PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(bitoscope_gui_firmware PUBLIC bitoscope_pipe_clients bitoscope_plugin_host)
-target_link_libraries(bitoscope_gui_firmware PRIVATE Threads::Threads)
+target_link_libraries(bitoscope_gui_firmware PUBLIC bitoscope_pipe_clients bitoscope_plugin_host bitoscope_wait_guard)
+target_link_libraries(bitoscope_gui_firmware PRIVATE bitoscope_display_text bitoscope_firmware_file bitoscope_gui_file_work
+    Threads::Threads)
 target_compile_features(bitoscope_gui_firmware PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_gui_firmware)

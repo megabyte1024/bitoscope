@@ -13,7 +13,6 @@
 
 #include "acquisition.h"
 #include "cli_args.h"
-// WHY: Kept for users that rely on this header bringing in command sequencing, output check, buffer and ring pump.
 #include "cli_commands.h"
 #include "cli_exit_codes.h"
 #include "cli_output_check.h"
@@ -27,11 +26,15 @@ namespace bitoscope::cli {
 
 struct AcquireSeams : acquisition::AcquisitionSeams {
   std::ostream* err = nullptr;
+  TerminalLine* terminal = nullptr;
   std::function<std::optional<uint32_t>()> stderr_columns{};
+  std::function<std::optional<std::string>()> driver_closed{};
+  std::function<std::optional<std::string>()> device_lost{};
+  std::function<std::optional<ipc::la::CaptureEnded>(uint64_t capture_id)> capture_ended{};
 };
 
 inline int exitCodeFor(const acquisition::AcquireResult& result) {
-  return result.memory_shortfall.has_value() ? kExitMemoryFull : kExitComplete;
+  return result.shortfall.has_value() ? kExitMemoryFull : kExitComplete;
 }
 
 namespace acquire_detail {
@@ -45,6 +48,12 @@ void reportShort(std::ostream& out, const bitoscope::capture::CaptureSummary& su
                  const bitoscope::capture::CapturePlan& plan, const bitoscope::capture::CaptureSession& session);
 
 }
+
+std::expected<void, std::string> checkTriggerDecoders(const CliOptions& opts, const AcquireSeams& seams);
+
+std::expected<void, std::string> checkStart(const CliOptions& opts,
+                                            const bitoscope::host::pipe::DriverDevice& session,
+                                            bitoscope::host::FacetTransport& transport, const AcquireSeams& seams);
 
 std::expected<acquisition::AcquireResult, std::string> runAcquire(const CliOptions& opts,
                                                                   const bitoscope::host::pipe::DriverDevice& session,

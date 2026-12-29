@@ -22,7 +22,6 @@ std::optional<PortalValue> valueInVariants(DBusMessageIter* iter) {
       return out;
     }
     if (type == DBUS_TYPE_INT32) {
-      // WHY: org.gnome.desktop.interface cursor-size answers int32, not uint32; a negative size counts as no number.
       dbus_int32_t value = 0;
       dbus_message_iter_get_basic(iter, &value);
       if (value < 0) {
@@ -99,7 +98,7 @@ std::expected<PortalValue, std::string> readPortalSetting(const char* ns, const 
   BusError error;
   DBusConnection* connection = dbus_bus_get_private(DBUS_BUS_SESSION, &error.error);
   if (connection == nullptr) {
-    return std::unexpected("no session D-Bus (" + error.text() + ")");
+    return std::unexpected(std::format("no session D-Bus ({})", error.text()));
   }
   dbus_connection_set_exit_on_disconnect(connection, FALSE);
   auto value = readPortalSetting(connection, ns, key);

@@ -15,6 +15,7 @@
 #include "vulkan_pass_host.h"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -32,6 +33,8 @@ class VulkanDevice final : public VulkanPassHost {
  public:
   static std::expected<std::unique_ptr<VulkanDevice>, std::string> create(GLFWwindow* window,
                                                                           bool readableSwapchain = false);
+
+  std::expected<void, std::string> rebuild(GLFWwindow* window);
 
   ~VulkanDevice() override;
   VulkanDevice(const VulkanDevice&) = delete;
@@ -51,11 +54,12 @@ class VulkanDevice final : public VulkanPassHost {
   enum class FrameStart {
     Recording,
     Skipped,
+    NotTakenYet,
   };
 
   std::uint32_t frameSlot() const override { return frameSlot_; }
 
-  std::expected<void, std::string> waitForFrameSlot();
+  std::expected<bool, std::string> frameSlotIsFree();
 
   std::expected<FrameStart, std::string> beginFrame(std::uint32_t width, std::uint32_t height,
                                                     const std::array<float, 4>& clearRgba);
@@ -71,7 +75,7 @@ class VulkanDevice final : public VulkanPassHost {
   std::optional<std::uint32_t> memoryType(std::uint32_t typeBits,
                                           VkMemoryPropertyFlags properties) const override;
 
-  void waitIdleAndRelease();
+  bool releaseAllWithin(std::chrono::milliseconds limit);
 
 #ifdef BITOSCOPE_GUI_TEST_HOOK
   std::expected<void, std::string> setVsync(bool vsync, std::uint32_t width, std::uint32_t height);
@@ -97,6 +101,8 @@ class VulkanDevice final : public VulkanPassHost {
   };
 
   VulkanDevice() = default;
+  std::expected<void, std::string> build(GLFWwindow* window);
+  void tearDown();
   std::expected<void, std::string> createInstanceAndSurface(GLFWwindow* window);
   std::expected<void, std::string> pickPhysicalDevice();
   std::expected<void, std::string> createDeviceAndQueue();
@@ -106,7 +112,8 @@ class VulkanDevice final : public VulkanPassHost {
   void destroyReadbackBuffer();
 #endif
   std::expected<void, std::string> createFrames();
-  std::expected<bool, std::string> rebuildSwapchain(std::uint32_t width, std::uint32_t height);
+  bool finishedWithin(std::chrono::milliseconds limit);
+  std::expected<FrameStart, std::string> rebuildSwapchain(std::uint32_t width, std::uint32_t height);
   void destroySwapchainImages();
 
   VkInstance instance_ = VK_NULL_HANDLE;
@@ -121,6 +128,8 @@ class VulkanDevice final : public VulkanPassHost {
   VkRenderPass renderPass_ = VK_NULL_HANDLE;
   VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
   VkCommandPool oneTimePool_ = VK_NULL_HANDLE;
+  VkFence allFinished_ = VK_NULL_HANDLE;
+  bool allFinishedAsked_ = false;
 
   VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
   VkExtent2D extent_{};

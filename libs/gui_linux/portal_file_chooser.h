@@ -4,9 +4,6 @@
 
 #pragma once
 
-// WHY: Subscribe to Response BEFORE calling SaveFile or OpenFile: the Request path is predictable and an
-// answer could slip in.
-
 #include <chrono>
 #include <cstdint>
 #include <expected>
@@ -20,18 +17,12 @@ namespace bitoscope::gui_linux {
 
 std::expected<std::string, std::string> pathFromFileUri(std::string_view uri);
 
-bool hasFileExtension(std::string_view fileName);
-
-std::string withSessionExtension(std::string_view path);
-
 struct SaveAnswer {
   std::string path;
   bool extensionAdded = false;
   bool operator==(const SaveAnswer&) const = default;
 };
-SaveAnswer saveAnswer(std::string_view chosenPath);
-
-bool saveNeedsReplaceQuestion(const SaveAnswer& answered, std::string_view path, bool pathExists);
+SaveAnswer saveAnswer(std::string_view chosenPath, std::string_view extension = "h5");
 
 enum class FileChooserKind { Save, Open };
 
@@ -88,6 +79,8 @@ std::string fileChooserCallError(std::string_view errorName, std::string_view er
 
 std::string noSessionBusError(std::string_view detail);
 
+std::string noFileChooserReplyError();
+
 inline constexpr std::chrono::milliseconds kFileChooserReplyTimeout{25000};
 
 class FileChooserExchange {
@@ -101,8 +94,6 @@ class FileChooserExchange {
   void responseArrived(std::string_view path, std::uint32_t response, std::span<const std::string> uris);
 
   void busLost();
-
-  void waited(std::chrono::milliseconds sinceCall);
 
   std::optional<std::string> abandon();
 

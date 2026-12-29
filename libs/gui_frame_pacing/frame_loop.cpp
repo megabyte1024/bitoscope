@@ -4,6 +4,8 @@
 
 #include "frame_loop.h"
 
+#include <utility>
+
 namespace bitoscope::gui_frame_pacing {
 
 WindowVisibility windowVisibility(bool iconified, bool occluded, int framebufferWidth, int framebufferHeight) {
@@ -32,34 +34,40 @@ FramePacingInput framePacingInput(const WindowObservation& window, const AppObse
   return input;
 }
 
-int runFrameLoop(const FrameLoopHooks& hooks, FramePacer& pacer) {
-  int lastDrawnWidth = 0;
-  int lastDrawnHeight = 0;
+FrameLoop::FrameLoop(FrameLoopHooks hooks) : hooks_(std::move(hooks)) {}
+
+void FrameLoop::run() {
   for (;;) {
-    hooks.handleEvents();
-    if (hooks.closeRequested()) {
-      return 0;
+    hooks_.handleEvents();
+    if (hooks_.closeRequested()) {
+      return;
     }
-    const WindowObservation window = hooks.observeWindow();
-    // WHY: Pump the background in every window state, minimized included.
-    const AppObservation app = hooks.pumpBackground();
-    if (hooks.failed()) {
-      return 1;
+    if (const std::optional<std::uint32_t> pauseMs = pass()) {
+      hooks_.wait(*pauseMs);
     }
-    const FrameDecision decision =
-      pacer.decide(framePacingInput(window, app, lastDrawnWidth, lastDrawnHeight), hooks.nowMs());
-    if (decision.render) {
-      hooks.drawFrame();
-      if (hooks.failed()) {
-        return 1;
-      }
-      pacer.frameRendered();
-      lastDrawnWidth = window.framebufferWidth;
-      lastDrawnHeight = window.framebufferHeight;
-      continue;
-    }
-    hooks.wait(decision.waitTimeoutMs);
   }
+}
+
+void FrameLoop::passWhileSystemHoldsWindow() {
+  if (!inPass_ && !hooks_.closeRequested()) {
+    pass();
+  }
+}
+
+std::optional<std::uint32_t> FrameLoop::pass() {
+  inPass_ = true;
+  const WindowObservation window = hooks_.observeWindow();
+  const AppObservation app = hooks_.pumpBackground();
+  const FrameDecision decision =
+    pacer_.decide(framePacingInput(window, app, lastDrawnWidth_, lastDrawnHeight_), hooks_.nowMs());
+  if (decision.render) {
+    hooks_.drawFrame();
+    pacer_.frameRendered();
+    lastDrawnWidth_ = window.framebufferWidth;
+    lastDrawnHeight_ = window.framebufferHeight;
+  }
+  inPass_ = false;
+  return decision.render ? std::nullopt : std::optional(decision.waitTimeoutMs);
 }
 
 }

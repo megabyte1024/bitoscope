@@ -17,7 +17,7 @@ namespace bitoscope::gui_decode {
 
 namespace {
 
-namespace wv = bitoscope::waveform_view;
+namespace ag = bitoscope::annotation_groups;
 
 constexpr std::uint64_t kLargestByte = 0xFF;
 constexpr std::size_t kBytesOf16 = 2;
@@ -32,17 +32,17 @@ struct Stream {
   bool split = false;
 };
 
-std::size_t firstAtOrAfter(wv::AnnotationReader& reader, std::size_t group, std::uint64_t begin) {
+std::size_t firstAtOrAfter(ag::AnnotationReader& reader, std::size_t group, std::uint64_t begin) {
   std::size_t probes = 0;
   return reader.firstBeginNotBefore(group, 0, [&](std::uint64_t b) { return b < begin; }, probes);
 }
 
-std::size_t firstAfter(wv::AnnotationReader& reader, std::size_t group, std::uint64_t begin) {
+std::size_t firstAfter(ag::AnnotationReader& reader, std::size_t group, std::uint64_t begin) {
   std::size_t probes = 0;
   return reader.firstBeginNotBefore(group, 0, [&](std::uint64_t b) { return b <= begin; }, probes);
 }
 
-std::optional<std::size_t> indexOfHovered(wv::AnnotationReader& reader, std::size_t group,
+std::optional<std::size_t> indexOfHovered(ag::AnnotationReader& reader, std::size_t group,
                                           const decode::Annotation& hovered) {
   const std::size_t size = reader.groups().groupSize(group);
   for (std::size_t i = firstAtOrAfter(reader, group, hovered.begin); i < size && reader.begin(group, i) == hovered.begin;
@@ -54,7 +54,7 @@ std::optional<std::size_t> indexOfHovered(wv::AnnotationReader& reader, std::siz
 
 std::string integerText(std::uint32_t unsignedValue, std::int32_t signedValue, bool topBit) {
   std::string text = std::to_string(unsignedValue);
-  if (topBit) text += " (" + std::to_string(signedValue) + ")";
+  if (topBit) text += std::format(" ({})", signedValue);
   return text;
 }
 
@@ -93,13 +93,13 @@ ValueBytes bytesFrom(const ShownResult& shown, std::uint32_t row, const decode::
   const std::vector<ByteRow> rows = byteRows(shown);
   const auto byteRow = std::find_if(rows.begin(), rows.end(), [&](const ByteRow& r) { return r.row == row; });
   if (byteRow == rows.end()) return out;
-  const wv::AnnotationGroups& groups = shown.annotations->groups();
+  const ag::AnnotationGroups& groups = shown.annotations->groups();
   const std::optional<std::size_t> hoveredGroup = groups.findGroup(row, hovered.cls);
   if (!hoveredGroup) return out;
   const auto hoveredStream = std::find(byteRow->groups.begin(), byteRow->groups.end(), *hoveredGroup);
   if (hoveredStream == byteRow->groups.end()) return out;
 
-  wv::AnnotationReader reader(groups);
+  ag::AnnotationReader reader(groups);
   const std::optional<std::size_t> hoveredIndex = indexOfHovered(reader, *hoveredGroup, hovered);
   if (!hoveredIndex) return out;
   out.values[out.size++] = static_cast<std::uint8_t>(hovered.value);

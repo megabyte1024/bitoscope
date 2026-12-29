@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
+#include <format>
 #include <map>
 #include <optional>
 
@@ -57,7 +58,7 @@ std::string presentationText(const DecoderConfig& config) {
   };
   if (config.color()) append(kColor, waveform_view::toText(*config.color()));
   for (const auto& [row, format] : config.rowDataFormats()) {
-    append(std::string(kFormatPrefix) + std::to_string(row), dataFormatWord(format));
+    append(std::format("{}{}", kFormatPrefix, row), dataFormatWord(format));
   }
   return out;
 }

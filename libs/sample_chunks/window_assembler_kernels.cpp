@@ -11,17 +11,22 @@
 
 #include "sample_window.h"
 
-// WHY: Preprocessor guard, not if constexpr: <emmintrin.h> is absent off x86 and a discarded branch must still parse.
-#ifndef BITOSCOPE_WINDOW_ASSEMBLER_SSE2
-#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
-#define BITOSCOPE_WINDOW_ASSEMBLER_SSE2 1
+#ifndef BITOSCOPE_WINDOW_ASSEMBLER_SIMD
+#if defined(__SSSE3__) || defined(_M_X64)
+#define BITOSCOPE_WINDOW_ASSEMBLER_SIMD 1
 #else
-#define BITOSCOPE_WINDOW_ASSEMBLER_SSE2 0
+#define BITOSCOPE_WINDOW_ASSEMBLER_SIMD 0
 #endif
 #endif
 
-#if BITOSCOPE_WINDOW_ASSEMBLER_SSE2
-#include <emmintrin.h>
+#if BITOSCOPE_WINDOW_ASSEMBLER_SIMD
+#include <tmmintrin.h>
+#endif
+
+#if defined(_MSC_VER)
+#define BITOSCOPE_FASTER_WHEN_NOT_INLINED __declspec(noinline)
+#else
+#define BITOSCOPE_FASTER_WHEN_NOT_INLINED [[gnu::noinline]]
 #endif
 
 namespace bitoscope::host::assembler_kernels {
@@ -72,7 +77,6 @@ inline void loadRowsAllLanes(const uint8_t* g, std::array<uint64_t, kBytesPerSam
   if constexpr (kBytesPerSample == 1 && std::endian::native == std::endian::little) {
     std::memcpy(&rows[0], g, 8);
   } else {
-    // WHY: Byte loads, deliberately: native-integer loads plus shifts were tried for 2 and 4 bytes and measured slower.
     rows.fill(0);
     for (unsigned k = 0; k < 8; ++k) {
       const unsigned shift = 8 * k;
@@ -135,7 +139,6 @@ inline void scalarGroupSampleMajor(const CopyJob& job, uint32_t src_index, uint3
                                    uint32_t count) {
   const size_t bytes_per_sample = (job.num_channels + 7) / 8;
   const size_t groups = count / 8;
-  // WHY: Tile first, then copy out per channel: channels a power of two apart would evict each other's cache sets.
   constexpr size_t kBlockGroups = 64;
   std::array<uint8_t, 8 * kBlockGroups> tile;
   for (uint32_t first = 0; first < job.num_channels; first += 8) {
@@ -191,9 +194,7 @@ inline void scalarSampleMajor(const CopyJob& job, uint32_t src_index, uint32_t d
   }
 }
 
-#if BITOSCOPE_WINDOW_ASSEMBLER_SSE2
-// WHY: Bit 7 is a lane's highest channel, so the ladder walks channels downwards; 16-bit shifts spill a bit into
-// the neighbour byte but cannot reach its bit 7 within the eight shifts.
+#if BITOSCOPE_WINDOW_ASSEMBLER_SIMD
 inline void emitLane(__m128i v, uint32_t take, uint16_t* tile, size_t pitch, size_t p) {
   v = _mm_sll_epi16(v, _mm_cvtsi32_si128(static_cast<int>(8 - take)));
   for (uint32_t k = 0; k < take; ++k) {
@@ -203,13 +204,22 @@ inline void emitLane(__m128i v, uint32_t take, uint16_t* tile, size_t pitch, siz
   }
 }
 
+constexpr std::array<int8_t, 48> laneOfThree(size_t lane) {
+  std::array<int8_t, 48> from{};
+  from.fill(-1);
+  for (size_t row = 0; row < 16; ++row) {
+    const size_t byte = 3 * row + lane;
+    from[byte / 16 * 16 + row] = static_cast<int8_t>(byte % 16);
+  }
+  return from;
+}
+alignas(16) constexpr std::array<std::array<int8_t, 48>, 3> kLanesOfThree{laneOfThree(0), laneOfThree(1),
+                                                                         laneOfThree(2)};
 
-// WHY: Stride 3 and above 4 stay scalar: extracting a stride-3 lane needs pshufb, which is SSSE3 and not baseline.
 template <unsigned kBytesPerSample>
 inline void sseSampleMajor(const CopyJob& job, uint32_t src_index, uint32_t dst_bit,
                      size_t pairs) {
-  static_assert(kBytesPerSample == 1 || kBytesPerSample == 2 || kBytesPerSample == 4,
-                "SSE2 can only split a lane out cheaply at a power-of-two stride");
+  static_assert(kBytesPerSample >= 1 && kBytesPerSample <= 4);
   constexpr size_t kTileBytes = 8192;
   alignas(16) std::array<uint16_t, kTileBytes / 2> tile;
   const size_t block_pairs = std::max<size_t>(1, kTileBytes / (2 * job.num_channels));
@@ -230,6 +240,18 @@ inline void sseSampleMajor(const CopyJob& job, uint32_t src_index, uint32_t dst_
                  tile.data(), pitch, p);
         emitLane(_mm_packus_epi16(_mm_srli_epi16(a, 8), _mm_srli_epi16(b, 8)),
                  job.num_channels - 8, tile.data() + 8 * pitch, pitch, p);
+      } else if constexpr (kBytesPerSample == 3) {
+        const auto load = [](const void* from) { return _mm_loadu_si128(static_cast<const __m128i*>(from)); };
+        const __m128i a = load(src);
+        const __m128i b = load(src + 16);
+        const __m128i c = load(src + 32);
+        for (uint32_t l = 0; l < 3; ++l) {
+          const int8_t* from = kLanesOfThree[l].data();
+          const __m128i v = _mm_or_si128(_mm_or_si128(_mm_shuffle_epi8(a, load(from)), _mm_shuffle_epi8(b, load(from + 16))),
+                                         _mm_shuffle_epi8(c, load(from + 32)));
+          emitLane(v, std::min<uint32_t>(8, job.num_channels - 8 * l),
+                   tile.data() + static_cast<size_t>(l) * 8 * pitch, pitch, p);
+        }
       } else {
         const __m128i low = _mm_set1_epi32(0x000000FF);
         const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src));
@@ -258,7 +280,7 @@ inline void sseSampleMajor(const CopyJob& job, uint32_t src_index, uint32_t dst_
   }
 }
 #endif
-#if !BITOSCOPE_WINDOW_ASSEMBLER_SSE2
+#if !BITOSCOPE_WINDOW_ASSEMBLER_SIMD
 inline uint64_t load8(const uint8_t* src) {
   uint64_t v = 0;
   if constexpr (std::endian::native == std::endian::little) {
@@ -279,8 +301,6 @@ inline void channelMajorBytes(const uint8_t* src, uint32_t n, uint32_t first, ui
   }
 }
 
-// WHY: A lane under 8 channels loads 8 bytes per row, up to 7 past it: rows whose load would cross payload end
-// go to the byte loop (safeRows).
 inline size_t safeRows(const uint8_t* src, const uint8_t* end, uint32_t n, uint32_t first,
                        size_t len, size_t block) {
   const size_t avail = static_cast<size_t>(end - src);
@@ -289,8 +309,7 @@ inline size_t safeRows(const uint8_t* src, const uint8_t* end, uint32_t n, uint3
   return (std::min)(len, rows) / block * block;
 }
 
-#if !BITOSCOPE_WINDOW_ASSEMBLER_SSE2
-// WHY: Eight named words, not an array: MSVC keeps them in registers where it spilled the array.
+#if !BITOSCOPE_WINDOW_ASSEMBLER_SIMD
 inline void scalarLane8(const uint8_t* src, uint32_t n, uint32_t first, uint8_t* stage,
                         size_t pitch, size_t rows) {
   constexpr uint64_t k32 = 0x00000000FFFFFFFFull;
@@ -330,7 +349,7 @@ inline void scalarLane8(const uint8_t* src, uint32_t n, uint32_t first, uint8_t*
 }
 #endif
 
-#if BITOSCOPE_WINDOW_ASSEMBLER_SSE2
+#if BITOSCOPE_WINDOW_ASSEMBLER_SIMD
 struct Xmm8 {
   __m128i reg[8];
   __m128i& operator[](size_t i) { return reg[i]; }
@@ -428,8 +447,7 @@ inline void sseLane16(const uint8_t* src, uint32_t n, uint32_t first, uint8_t* s
 
 }
 
-// WHY: Transpose into a stage, not the window: measured 1.4-1.6x faster at 16 and 32 channels (cache sets, inferred).
-// WHY: Not in the unnamed namespace on purpose: GCC then inlines it and 4 to 16 channels run 10-40% slower.
+BITOSCOPE_FASTER_WHEN_NOT_INLINED
 void channelMajorTile(const CopyJob& job, const uint8_t* src, const uint8_t* end, size_t dst_byte,
                       size_t len, uint8_t* stage, size_t pitch) {
   const uint32_t n = job.num_channels;
@@ -440,7 +458,7 @@ void channelMajorTile(const CopyJob& job, const uint8_t* src, const uint8_t* end
   };
   uint32_t first = 0;
 
-#if BITOSCOPE_WINDOW_ASSEMBLER_SSE2
+#if BITOSCOPE_WINDOW_ASSEMBLER_SIMD
   if (n == 2 || n == 4) {
     const size_t fast = len / 16 * 16;
     if (n == 2) {
@@ -467,7 +485,7 @@ void channelMajorTile(const CopyJob& job, const uint8_t* src, const uint8_t* end
     const uint32_t take = (std::min)(8u, n - first);
     size_t fast = safeRows(src, end, n, first, len, kBlock);
 
-#if BITOSCOPE_WINDOW_ASSEMBLER_SSE2
+#if BITOSCOPE_WINDOW_ASSEMBLER_SIMD
     sseLane8(src, n, first, take, stage, pitch, fast);
 #else
     fast = take == 8 ? fast : 0;
@@ -503,15 +521,17 @@ void alignedSampleMajor(const CopyJob& job, uint32_t src_index, uint32_t dst_bit
                          uint32_t count) {
   uint32_t consumed = 0;
 
-#if BITOSCOPE_WINDOW_ASSEMBLER_SSE2
+#if BITOSCOPE_WINDOW_ASSEMBLER_SIMD
   const uint32_t bytes_per_sample = (job.num_channels + 7) / 8;
-  if (count >= 16 && (bytes_per_sample == 1 || bytes_per_sample == 2 || bytes_per_sample == 4)) {
+  if (count >= 16 && bytes_per_sample <= 4) {
     const size_t pairs = count / 16;
     consumed = static_cast<uint32_t>(pairs) * 16;
     if (bytes_per_sample == 1) {
       sseSampleMajor<1>(job, src_index, dst_bit, pairs);
     } else if (bytes_per_sample == 2) {
       sseSampleMajor<2>(job, src_index, dst_bit, pairs);
+    } else if (bytes_per_sample == 3) {
+      sseSampleMajor<3>(job, src_index, dst_bit, pairs);
     } else {
       sseSampleMajor<4>(job, src_index, dst_bit, pairs);
     }

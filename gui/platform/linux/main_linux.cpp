@@ -2,12 +2,11 @@
  * SPDX-License-Identifier: MIT
  */
 
-// WHY: Vulkan renderer backend is initialized BEFORE GuiApp::configure(), against gui_app.h's contract:
-// configure() makes icon textures, and a Vulkan texture is a descriptor set allocated by that backend.
-
-#include "vulkan_device.h"  // WHY: Include vulkan.h before glfw3.h, so GLFW declares its Vulkan functions.
+#include "vulkan_device.h"
 
 #include <GLFW/glfw3.h>
+#define GLFW_EXPOSE_NATIVE_WAYLAND
+#include <GLFW/glfw3native.h>
 
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
@@ -17,11 +16,14 @@
 #include <window_placement.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <expected>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -29,37 +31,36 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <cursor_theme.h>
 #include <frame_loop.h>
-#include <frame_pacer.h>
 #include <wake_gate.h>
 #include <wayland_output.h>
 #include <wayland_restore_size.h>
+#include <paste_into_field.h>
 #include <window_system.h>
 #include <xdg_config.h>
 
+#include "clipboard_thread.h"
 #include "color_scheme_watcher.h"
 #include "gui_app.h"
+#include "hang_up_watch.h"
 #include "linux_platform.h"
 #include "persistent_mappings.h"
-#include "portal_settings.h"
+#include "renderer_backend.h"
 #include "tr.h"
+#include "unfinished_write.h"
 #include "vulkan_waveform_renderer.h"
+#include "wayland_clipboard.h"
+#include "wayland_connection.h"
+#include "wayland_frames.h"
 #include "window_icon.h"
+#include "x11_clipboard.h"
 
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-#include <capture_status.h>
-#include <frame_times.h>
-#include <frame_times_probe.h>
-#include <imgui_bridge.h>
-
 #include "test_hook.h"
-
-#define BITOSCOPE_HOOK_STAMP(hook, phase)                                                               \
-  ((hook) != nullptr ? (hook)->frameTimes().endPhase(bitoscope::gui_test_input::FramePhase::phase, steadyNs()) \
-                     : void())
 #else
 #define BITOSCOPE_HOOK_STAMP(hook, phase) ((void)0)
 #endif
@@ -67,36 +68,81 @@
 namespace {
 
 using bitoscope::gui::GuiApp;
+using bitoscope::gui::tr;
 using bitoscope::gui::linux_platform::ColorSchemeWatcher;
+using bitoscope::gui::linux_platform::DialogStage;
+using bitoscope::gui::linux_platform::HangUpWatch;
 using bitoscope::gui::linux_platform::LinuxPlatformServices;
 using bitoscope::gui::linux_platform::onWayland;
 using bitoscope::gui::linux_platform::TrackedPlacement;
 using bitoscope::gui::linux_platform::VulkanDevice;
 using bitoscope::gui::linux_platform::VulkanWaveformRenderer;
+using bitoscope::gui::linux_platform::WaylandConnection;
 
 constexpr char kWindowTitle[] = "bitoscope";
 constexpr int kInitialWidth = 1280;
 constexpr int kInitialHeight = 800;
+constexpr std::chrono::milliseconds kDialogNoteDelay{500};
+constexpr std::chrono::milliseconds kLongestWaitAtEnd{2000};
+
+class GraphicsRecovery;
 
 struct WindowState {
   TrackedPlacement placement;
   bitoscope::gui_linux::WaylandRestoreSize restoreSize;
   float newDpiScale = 0;
   std::atomic<bool> systemThemeChanged{false};
-  std::string fatalError;
+  std::string graphicsProblem;
+  bool pictureIsDue = false;
   std::uint64_t events = 0;
+  bitoscope::gui_clipboard::PasteIntoField* paste = nullptr;
+  GraphicsRecovery* graphics = nullptr;
+  const WaylandConnection* display = nullptr;
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-  bitoscope::gui::linux_platform::TestHook* testHook = nullptr;
+  bitoscope::gui::TestHook* testHook = nullptr;
   bool hookQuit = false;
 #endif
 };
 
-#ifdef BITOSCOPE_GUI_TEST_HOOK
-std::uint64_t steadyNs() {
-  return static_cast<std::uint64_t>(
-    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+bool displayIsGone(const WindowState& state) { return state.display != nullptr && state.display->isGone(); }
+
+void takeEvents(const WindowState& state) {
+  const bool pollingWouldNeverReturn = displayIsGone(state);
+  if (!pollingWouldNeverReturn) glfwPollEvents();
 }
-#endif
+
+void waitForEvents(const WindowState& state, std::chrono::duration<double> limit) {
+  if (!displayIsGone(state)) glfwWaitEventsTimeout(limit.count());
+}
+
+std::atomic<bool> gEndAskedBySystem{false};
+static_assert(std::atomic<bool>::is_always_lock_free);
+
+class EndsOnTerminationSignals {
+ public:
+  EndsOnTerminationSignals() {
+    struct sigaction ends {};
+    ends.sa_handler = [](int) { gEndAskedBySystem = true; };
+    for (std::size_t i = 0; i < kSignals.size(); ++i) {
+      sigaction(kSignals[i], nullptr, &before_[i]);
+      const bool startedWithNohup = before_[i].sa_handler == SIG_IGN;
+      if (!startedWithNohup) {
+        sigaction(kSignals[i], &ends, nullptr);
+      }
+    }
+  }
+  ~EndsOnTerminationSignals() {
+    for (std::size_t i = 0; i < kSignals.size(); ++i) {
+      sigaction(kSignals[i], &before_[i], nullptr);
+    }
+  }
+  EndsOnTerminationSignals(const EndsOnTerminationSignals&) = delete;
+  EndsOnTerminationSignals& operator=(const EndsOnTerminationSignals&) = delete;
+
+ private:
+  static constexpr std::array kSignals{SIGTERM, SIGINT, SIGHUP};
+  std::array<struct sigaction, kSignals.size()> before_{};
+};
 
 std::vector<std::string> gGlfwErrors;
 
@@ -106,9 +152,7 @@ void onGlfwError(int code, const char* description) {
   gGlfwErrors.push_back(std::move(line));
 }
 
-// WHY: Call only when GLFW will choose Wayland: on X11 Xcursor reads these variables ahead of its resources.
-// Runs first in main(): setenv() must not race the colour scheme watcher's thread.
-void applyWaylandCursorThemeWorkaround() {
+void applyWaylandCursorThemeWorkaround(const bitoscope::gui_prefs::Preferences& lastTime) {
   const bool themeSet = std::getenv("XCURSOR_THEME") != nullptr;
   const bool sizeSet = std::getenv("XCURSOR_SIZE") != nullptr;
   if (themeSet && sizeSet) {
@@ -136,28 +180,10 @@ void applyWaylandCursorThemeWorkaround() {
   const std::optional<std::string_view> kcminputrcView =
     kcminputrcText ? std::optional<std::string_view>(*kcminputrcText) : std::nullopt;
 
-  const bool kde = bitoscope::gui_linux::isKdeDesktop(xdgCurrentDesktop);
-
-  bitoscope::gui_linux::DesktopCursor cursor =
-    kde ? bitoscope::gui_linux::desktopCursor(xdgCurrentDesktop, kcminputrcView, std::nullopt, std::nullopt)
-        : bitoscope::gui_linux::DesktopCursor{};
-  if (!cursor.theme) {
-    std::optional<std::string> portalTheme;
-    std::optional<std::uint32_t> portalSize;
-    if (const auto reply = bitoscope::gui::linux_platform::readPortalSetting(
-          "org.gnome.desktop.interface", "cursor-theme");
-        reply && reply->text) {
-      portalTheme = reply->text;
-    }
-    if (const auto reply = bitoscope::gui::linux_platform::readPortalSetting(
-          "org.gnome.desktop.interface", "cursor-size");
-        reply && reply->number) {
-      portalSize = reply->number;
-    }
-    cursor = bitoscope::gui_linux::desktopCursor(
-      xdgCurrentDesktop, kcminputrcView,
-      portalTheme ? std::optional<std::string_view>(*portalTheme) : std::nullopt, portalSize);
-  }
+  const bitoscope::gui_linux::DesktopCursor cursor = bitoscope::gui_linux::desktopCursor(
+    xdgCurrentDesktop, kcminputrcView,
+    lastTime.systemCursorTheme.empty() ? std::nullopt : std::optional<std::string_view>(lastTime.systemCursorTheme),
+    lastTime.systemCursorSize == 0 ? std::nullopt : std::optional<std::uint32_t>(lastTime.systemCursorSize));
 
   if (!themeSet && cursor.theme) {
     setenv("XCURSOR_THEME", cursor.theme->c_str(), 0);
@@ -211,15 +237,13 @@ void onWindowPos(GLFWwindow* window, int x, int y) {
 
 void onWindowSize(GLFWwindow* window, int width, int height) {
   countEvent(window);
-  // WHY: Until the restore resize is applied, the size reported is still the maximized one.
-  if (width > 0 && height > 0 && isNormal(window) && !stateOf(window).restoreSize.resizePending()) {
+  const bool reportsSizeOfMaximized = stateOf(window).restoreSize.resizePending();
+  if (width > 0 && height > 0 && isNormal(window) && !reportsSizeOfMaximized) {
     stateOf(window).placement.normal.width = width;
     stateOf(window).placement.normal.height = height;
   }
 }
 
-// WHY: On Wayland, ask for the normal size on restore: a window created maximized has none,
-// and KWin kept the maximized size.
 void onWindowMaximize(GLFWwindow* window, int maximized) {
   countEvent(window);
   WindowState& state = stateOf(window);
@@ -230,7 +254,6 @@ void onWindowMaximize(GLFWwindow* window, int maximized) {
   if (maximized == GLFW_TRUE) {
     state.restoreSize.remember({state.placement.normal.width, state.placement.normal.height});
   } else if (onWayland()) {
-    // WHY: Resize in applyRestoreSize(), not here: GLFW applies the configure's own size after this callback.
     state.restoreSize.windowRestored();
   }
 }
@@ -246,8 +269,7 @@ void onContentScale(GLFWwindow* window, float, float) {
   stateOf(window).newDpiScale = dpiScaleOf(window);
 }
 
-// WHY: Install these before Dear ImGui's GLFW backend, which chains the callbacks installed before it.
-void installEventCounters(GLFWwindow* window) {
+void installEventCountersThatImGuiCallsOn(GLFWwindow* window) {
   glfwSetFramebufferSizeCallback(window, [](GLFWwindow* w, int, int) { countEvent(w); });
   glfwSetWindowIconifyCallback(window, [](GLFWwindow* w, int) { countEvent(w); });
   glfwSetWindowRefreshCallback(window, [](GLFWwindow* w) { countEvent(w); });
@@ -270,12 +292,52 @@ void onVulkanBackendResult(VkResult result) {
   }
 }
 
+class ImGuiVulkanBackend {
+ public:
+  explicit ImGuiVulkanBackend(VulkanDevice& device) : device_(device) {}
+
+  std::expected<void, std::string> start() {
+    bitoscope::gui::linux_platform::BackendFunctionLoader loader{
+      &mappings_,
+      [](const char* name, void* instance) { return vkGetInstanceProcAddr(static_cast<VkInstance>(instance), name); },
+      device_.instance()};
+    if (!ImGui_ImplVulkan_LoadFunctions(VK_API_VERSION_1_0, bitoscope::gui::linux_platform::loadBackendFunction,
+                                        &loader)) {
+      return std::unexpected(std::string("function needed by Dear ImGui's Vulkan backend is missing"));
+    }
+    ImGui_ImplVulkan_InitInfo init{};
+    init.ApiVersion = VK_API_VERSION_1_0;
+    init.Instance = device_.instance();
+    init.PhysicalDevice = device_.physicalDevice();
+    init.Device = device_.device();
+    init.QueueFamily = device_.queueFamily();
+    init.Queue = device_.queue();
+    init.DescriptorPool = device_.descriptorPool();
+    init.MinImageCount = device_.minImageCount();
+    init.ImageCount = std::max(device_.imageCount(), device_.minImageCount());
+    init.PipelineInfoMain.RenderPass = device_.renderPass();
+    init.PipelineInfoMain.Subpass = 0;
+    init.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+    init.CheckVkResultFn = onVulkanBackendResult;
+    ImGui_ImplVulkan_Init(&init);
+    started_ = true;
+    return {};
+  }
+
+  void stop() {
+    if (std::exchange(started_, false)) bitoscope::gui::shutRendererBackendDown(ImGui_ImplVulkan_Shutdown);
+  }
+
+ private:
+  VulkanDevice& device_;
+  bitoscope::gui::linux_platform::PersistentMappings mappings_{{vkMapMemory, vkUnmapMemory, vkFreeMemory}};
+  bool started_ = false;
+};
+
 void showError(const std::string& text) {
   std::fprintf(stderr, "bitoscope: %s\n", text.c_str());
 }
 
-// WHY: On Wayland GLFW reports an output's mode size as work area and an INTEGER scale,
-// while windows are sized in logical pixels.
 std::optional<bitoscope::gui_prefs::ScreenRect> primaryWorkArea(std::optional<float> windowScale) {
   GLFWmonitor* monitor = glfwGetPrimaryMonitor();
   if (monitor == nullptr) {
@@ -304,7 +366,8 @@ std::optional<bitoscope::gui_prefs::ScreenRect> primaryWorkArea(std::optional<fl
   return bitoscope::gui_prefs::ScreenRect{x, y, x + width, y + height};
 }
 
-void drawAndPresent(GLFWwindow* window, WindowState& state, VulkanDevice& vulkan, GuiApp& app, bool dialogOpen);
+void drawAndPresent(GLFWwindow* window, WindowState& state, VulkanDevice& vulkan, GuiApp& app,
+                    const DialogStage* dialog = nullptr);
 
 void takePlatformNotes(GuiApp& app, ColorSchemeWatcher& colorScheme, LinuxPlatformServices& platform) {
   for (const std::string& line : colorScheme.takeNotes()) {
@@ -323,11 +386,71 @@ void takePlatformNotes(GuiApp& app, ColorSchemeWatcher& colorScheme, LinuxPlatfo
   gVulkanBackendErrors.clear();
 }
 
+class GraphicsRecovery {
+ public:
+  GraphicsRecovery(GLFWwindow* window, VulkanDevice& device, ImGuiVulkanBackend& backend,
+                   VulkanWaveformRenderer& waveform, GuiApp& app)
+      : window_(window), device_(device), backend_(backend), waveform_(waveform), app_(app) {}
+
+  bool canDraw(WindowState& state) {
+    std::string& problem = state.graphicsProblem;
+    if (problem.empty()) return true;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < nextTry_) {
+      waitForEvents(state, kPause);
+      return false;
+    }
+    nextTry_ = now + kBetweenTries;
+    if (problem != logged_) {
+      app_.logger().logf(bitoscope::log::LogLevel::error, "gui", "Graphics failed and is started anew: {}", problem);
+      logged_ = problem;
+    }
+    app_.graphicsLost();
+    waveform_.forgetDevice();
+    if (!device_.releaseAllWithin(kLongestWait)) return false;
+    backend_.stop();
+    if (auto built = device_.rebuild(window_).and_then([this] { return backend_.start(); }); !built) {
+      problem = built.error();
+      return false;
+    }
+    app_.logger().logf(bitoscope::log::LogLevel::info, "gui", "Graphics works again: {}", device_.description());
+    problem.clear();
+    logged_.clear();
+    return true;
+  }
+
+ private:
+  static constexpr std::chrono::milliseconds kPause{50};
+  static constexpr std::chrono::milliseconds kBetweenTries{1000};
+  static constexpr std::chrono::milliseconds kLongestWait{100};
+
+  GLFWwindow* window_;
+  VulkanDevice& device_;
+  ImGuiVulkanBackend& backend_;
+  VulkanWaveformRenderer& waveform_;
+  GuiApp& app_;
+  std::chrono::steady_clock::time_point nextTry_{};
+  std::string logged_;
+};
+
+bool canBeginFrame(WindowState& state, VulkanDevice& vulkan) {
+  const auto slotIsFree = vulkan.frameSlotIsFree();
+  if (!slotIsFree) {
+    state.graphicsProblem = slotIsFree.error();
+    return false;
+  }
+  state.pictureIsDue = !*slotIsFree;
+  return *slotIsFree;
+}
+
 void renderFrame(GLFWwindow* window, WindowState& state, VulkanDevice& vulkan, GuiApp& app) {
+  if (!state.graphics->canDraw(state)) {
+    return;
+  }
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-  bitoscope::gui::linux_platform::TestHook* const hook = state.testHook;
+  bitoscope::gui::TestHook* const hook = state.testHook;
   if (hook != nullptr) {
-    hook->frameTimes().beginFrame(steadyNs());
+    hook->frameTimes().beginFrame(bitoscope::gui::steadyNs());
   }
 #endif
   if (state.newDpiScale != 0) {
@@ -338,25 +461,23 @@ void renderFrame(GLFWwindow* window, WindowState& state, VulkanDevice& vulkan, G
     app.systemThemeChanged();
   }
   BITOSCOPE_HOOK_STAMP(hook, AppBegin);
-  if (auto waited = vulkan.waitForFrameSlot(); !waited) {
-    state.fatalError = "Graphics device was lost (" + waited.error() + "); bitoscope must close.";
+  if (!canBeginFrame(state, vulkan)) {
     return;
   }
   BITOSCOPE_HOOK_STAMP(hook, SlotWait);
   app.beginFrame();
   BITOSCOPE_HOOK_STAMP(hook, AppBegin);
-  if (!state.fatalError.empty()) {
-    return;
-  }
-  drawAndPresent(window, state, vulkan, app, false);
+  drawAndPresent(window, state, vulkan, app);
 }
 
-// WHY: A whole frame is drawn: a docking layout not submitted for a frame is lost, and old draw data fits old size.
-// Never call GuiApp::beginFrame() or pumpBackground() here: this runs inside pumpBackground().
-bool pumpDialogFrame(GLFWwindow* window, WindowState& state, VulkanDevice& vulkan, GuiApp& app) {
-  glfwPollEvents();
+bool drawFrameInsidePumpBackground(GLFWwindow* window, WindowState& state, VulkanDevice& vulkan, GuiApp& app,
+                                   const DialogStage& stage) {
+  takeEvents(state);
   applyRestoreSize(window, state);
-  if (glfwWindowShouldClose(window) || !state.fatalError.empty()) {
+  if (!stage.open && glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
+    return false;
+  }
+  if (glfwWindowShouldClose(window) || gEndAskedBySystem || displayIsGone(state)) {
     return false;
   }
   int width = 0;
@@ -365,45 +486,49 @@ bool pumpDialogFrame(GLFWwindow* window, WindowState& state, VulkanDevice& vulka
   if (glfwGetWindowAttrib(window, GLFW_ICONIFIED) == GLFW_TRUE || width == 0 || height == 0) {
     return true;
   }
-  if (auto waited = vulkan.waitForFrameSlot(); !waited) {
-    state.fatalError = "Graphics device was lost (" + waited.error() + "); bitoscope must close.";
-    return false;
+  if (!state.graphics->canDraw(state)) {
+    return true;
   }
-  drawAndPresent(window, state, vulkan, app, true);
-  if (!state.fatalError.empty()) {
-    return false;
-  }
-  if (auto waited = vulkan.waitForFrameSlot(); !waited) {
-    state.fatalError = "Graphics device was lost (" + waited.error() + "); bitoscope must close.";
-    return false;
+  if (canBeginFrame(state, vulkan)) {
+    drawAndPresent(window, state, vulkan, app, &stage);
   }
   return true;
 }
 
-// WHY: The veil shows no text: the dialog is the system's and says what is going on.
-void drawDialogVeil() {
+void drawDialogVeil(const DialogStage& stage) {
   const ImGuiViewport* viewport = ImGui::GetMainViewport();
   const ImVec2 max(viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y);
-  ImGui::GetForegroundDrawList()->AddRectFilled(viewport->Pos, max, ImGui::GetColorU32(ImGuiCol_ModalWindowDimBg));
+  ImDrawList* const draw = ImGui::GetForegroundDrawList();
+  draw->AddRectFilled(viewport->Pos, max, ImGui::GetColorU32(ImGuiCol_ModalWindowDimBg));
+  if (stage.open || stage.sinceAsked < kDialogNoteDelay) {
+    return;
+  }
+  const char* const text = tr("Waiting for file dialog of desktop. Press Escape to go on without it.");
+  const ImVec2 size = ImGui::CalcTextSize(text);
+  const float margin = ImGui::GetFontSize();
+  const ImVec2 at(std::round(viewport->GetCenter().x - size.x / 2), std::round(viewport->GetCenter().y - size.y / 2));
+  draw->AddRectFilled(ImVec2(at.x - margin, at.y - margin), ImVec2(at.x + size.x + margin, at.y + size.y + margin),
+                      ImGui::GetColorU32(ImGuiCol_PopupBg), ImGui::GetStyle().PopupRounding);
+  draw->AddText(at, ImGui::GetColorU32(ImGuiCol_Text), text);
 }
 
-void drawAndPresent(GLFWwindow* window, WindowState& state, VulkanDevice& vulkan, GuiApp& app, bool dialogOpen) {
+void drawAndPresent(GLFWwindow* window, WindowState& state, VulkanDevice& vulkan, GuiApp& app,
+                    const DialogStage* dialog) {
   ImGui_ImplVulkan_NewFrame();
   ImGui_ImplGlfw_NewFrame();
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-  bitoscope::gui::linux_platform::TestHook* const hook = dialogOpen ? nullptr : state.testHook;
-  const auto hookNowMs = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                                      std::chrono::steady_clock::now().time_since_epoch())
-                                                      .count());
+  bitoscope::gui::TestHook* const hook = dialog != nullptr ? nullptr : state.testHook;
   if (hook != nullptr) {
-    hook->injectInput(ImGui::GetIO(), hookNowMs);
+    hook->injectInput(ImGui::GetIO());
   }
 #endif
   ImGui::NewFrame();
+  state.paste->frameBegun();
   BITOSCOPE_HOOK_STAMP(hook, NewFrame);
   app.drawFrame();
-  if (dialogOpen) {
-    drawDialogVeil();
+  state.paste->frameDrawn();
+  if (dialog != nullptr) {
+    drawDialogVeil(*dialog);
   }
   BITOSCOPE_HOOK_STAMP(hook, Draw);
   ImGui::Render();
@@ -417,10 +542,10 @@ void drawAndPresent(GLFWwindow* window, WindowState& state, VulkanDevice& vulkan
                                          app.clearColor());
   BITOSCOPE_HOOK_STAMP(hook, Acquire);
   if (!started) {
-    state.fatalError = "Graphics device was lost or window's surface is gone (" +
-                       started.error() + "); bitoscope must close.";
+    state.graphicsProblem = started.error();
     return;
   }
+  state.pictureIsDue = *started == VulkanDevice::FrameStart::NotTakenYet;
   if (*started == VulkanDevice::FrameStart::Recording) {
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), vulkan.commandBuffer());
 #ifdef BITOSCOPE_GUI_TEST_HOOK
@@ -430,19 +555,16 @@ void drawAndPresent(GLFWwindow* window, WindowState& state, VulkanDevice& vulkan
 #endif
     BITOSCOPE_HOOK_STAMP(hook, Record);
     if (auto ended = vulkan.endFrame(); !ended) {
-      state.fatalError = "Graphics device was lost or window's surface is gone (" +
-                         ended.error() + "); bitoscope must close.";
+      state.graphicsProblem = ended.error();
       return;
     }
     BITOSCOPE_HOOK_STAMP(hook, Present);
   }
 #ifdef BITOSCOPE_GUI_TEST_HOOK
   if (hook != nullptr) {
-    const bool distorted = hook->frameDistorted();
-    hook->answerQuery(*ImGui::GetCurrentContext(), [&vulkan] { return vulkan.takeReadback(); });
-    hook->finishFrame(hookNowMs);
-    hook->frameTimes().endPhase(bitoscope::gui_test_input::FramePhase::Hook, steadyNs());
-    hook->frameTimes().commitFrame(static_cast<std::uint64_t>(ImGui::GetFrameCount()), distorted);
+    if (hook->wantsScreenshot()) hook->frameTimes().discardRound();
+    hook->answerQuery([&vulkan] { return vulkan.takeReadback(); });
+    hook->finishFrame();
     if (hook->quitRequested()) {
       state.hookQuit = true;
     }
@@ -453,37 +575,53 @@ void drawAndPresent(GLFWwindow* window, WindowState& state, VulkanDevice& vulkan
 #endif
 }
 
-int runFrames(GLFWwindow* window, WindowState& state, VulkanDevice& vulkan, GuiApp& app,
-              ColorSchemeWatcher& colorScheme, LinuxPlatformServices& platform) {
+enum class LoopEnd { Closed, DisplayGone };
+
+constexpr std::chrono::milliseconds kLongestWithoutDisplay{3000};
+
+LoopEnd runFrames(GLFWwindow* window, WindowState& state, VulkanDevice& vulkan, GuiApp& app,
+                  ColorSchemeWatcher& colorScheme, LinuxPlatformServices& platform) {
+  const HangUpWatch endsWithoutDisplay(state.display->socket(), kLongestWithoutDisplay, [] {
+    if (bitoscope::gui_events::anyWriteIsUnfinished()) return false;
+    showError("Display is gone and window did not end by itself: bitoscope ends, captures not saved are lost.");
+    std::_Exit(1);
+  });
+  LoopEnd end = LoopEnd::Closed;
   std::uint64_t eventsSeen = state.events;
   bitoscope::gui_frame_pacing::FrameLoopHooks hooks;
   hooks.handleEvents = [window, &state] {
-    glfwPollEvents();
+#ifdef BITOSCOPE_GUI_TEST_HOOK
+    if (state.testHook != nullptr) state.testHook->frameTimes().beginRound(bitoscope::gui::steadyNs());
+#endif
+    takeEvents(state);
     applyRestoreSize(window, state);
   };
-  hooks.closeRequested = [window, &state, &app] {
-#ifdef BITOSCOPE_GUI_TEST_HOOK
-    if (state.hookQuit) {
+  hooks.closeRequested = [window, &state, &app, &end] {
+    if (displayIsGone(state)) {
+      end = LoopEnd::DisplayGone;
       return true;
     }
-#else
-    (void)state;
+#ifdef BITOSCOPE_GUI_TEST_HOOK
+    if (std::exchange(state.hookQuit, false)) {
+      app.requestAppEnd();
+    }
 #endif
+    if (gEndAskedBySystem.exchange(false)) {
+      app.requestAppEnd();
+    }
     if (glfwWindowShouldClose(window) == GLFW_TRUE) {
-      glfwSetWindowShouldClose(window, GLFW_FALSE);  // WHY: Cancel the close request: GuiApp asks about unsaved panels, and the loop ends only once it confirms.
+      glfwSetWindowShouldClose(window, GLFW_FALSE);
       app.requestAppClose();
     }
     return app.closeConfirmed();
   };
   hooks.observeWindow = [&] {
     bitoscope::gui_frame_pacing::WindowObservation observed;
-    // WHY: GLFW's Wayland backend always reports not iconified, so a minimized Wayland window counts as Visible;
-    // GLFW has no occlusion query, so occluded stays false.
     observed.iconified = glfwGetWindowAttrib(window, GLFW_ICONIFIED) == GLFW_TRUE;
     glfwGetFramebufferSize(window, &observed.framebufferWidth, &observed.framebufferHeight);
     observed.eventsHandled = state.events != eventsSeen;
     eventsSeen = state.events;
-    observed.changePending = state.newDpiScale != 0 || state.systemThemeChanged.load();
+    observed.changePending = state.newDpiScale != 0 || state.systemThemeChanged.load() || state.pictureIsDue;
 #ifdef BITOSCOPE_GUI_TEST_HOOK
     observed.testHookBusy = state.testHook != nullptr && state.testHook->busy();
 #endif
@@ -508,53 +646,66 @@ int runFrames(GLFWwindow* window, WindowState& state, VulkanDevice& vulkan, GuiA
       shownTitle = std::move(title);
     }
   };
-  hooks.failed = [&state] { return !state.fatalError.empty(); };
-  hooks.wait = [](std::uint32_t timeoutMs) { glfwWaitEventsTimeout(static_cast<double>(timeoutMs) / 1000.0); };
+  hooks.wait = [&state](std::uint32_t timeoutMs) {
+#ifdef BITOSCOPE_GUI_TEST_HOOK
+    if (state.testHook != nullptr) state.testHook->frameTimes().endRound(bitoscope::gui::steadyNs());
+#endif
+    waitForEvents(state, std::chrono::milliseconds(timeoutMs));
+  };
   hooks.nowMs = [] {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                         std::chrono::steady_clock::now().time_since_epoch())
                                         .count());
   };
-  bitoscope::gui_frame_pacing::FramePacer pacer;
-  const int exitCode = bitoscope::gui_frame_pacing::runFrameLoop(hooks, pacer);
-  if (exitCode != 0) {
-    showError(state.fatalError);
-  }
-  return exitCode;
+  const EndsOnTerminationSignals endsOnTerminationSignals;
+  bitoscope::gui_frame_pacing::FrameLoop(std::move(hooks)).run();
+  return end;
 }
+
+void skipLibdecorPluginThatCanHangGlfwInit() { setenv("LIBDECOR_PLUGIN_DIR", "/dev/null", 0); }
+
+void setEnvironmentBeforeThreadsAndGlfwInit(const bitoscope::gui_prefs::Preferences& lastTime) {
+  if (expectedGlfwWindowSystemFromEnvironment() != bitoscope::gui_linux::GlfwWindowSystem::Wayland) return;
+  applyWaylandCursorThemeWorkaround(lastTime);
+  if (bitoscope::gui::linux_platform::compositorDrawsWindowFrames()) skipLibdecorPluginThatCanHangGlfwInit();
+}
+
+void trackSizeThatWaylandDoesNotReport(WindowState& state, bitoscope::gui_linux::WindowSize size) {
+  state.restoreSize.remember(size);
+  state.placement.normal.width = size.width;
+  state.placement.normal.height = size.height;
+}
+
+[[noreturn]] void exitWhileThreadsMayStillRun(int code) { std::_Exit(code); }
 
 }
 
 int main() {
-  // WHY: Before glfwInit() and before any thread starts: GLFW reads XCURSOR_THEME at init,
-  // and setenv() is unsafe beside threads.
-  if (expectedGlfwWindowSystemFromEnvironment() == bitoscope::gui_linux::GlfwWindowSystem::Wayland) {
-    applyWaylandCursorThemeWorkaround();
-  }
-
-  WindowState state;
-  // WHY: Declared before the colour scheme watcher and app, whose threads call it, so it outlives them.
-  bitoscope::gui_linux::WakeGate wake([] { glfwPostEmptyEvent(); });
-  ColorSchemeWatcher colorScheme([&state, &wake] {
-    state.systemThemeChanged = true;
-    wake.wake();
-  });
-
   const std::filesystem::path configDir =
     bitoscope::gui::linux_platform::configDirectoryFromEnvironment();
   std::filesystem::path preferencesFile = configDir.empty() ? configDir : configDir / "preferences.json";
 #ifdef BITOSCOPE_GUI_TEST_HOOK
   const bitoscope::gui_test_input::PreferencesChoice preferencesChoice =
-    bitoscope::gui::linux_platform::TestHook::choosePreferencesFile(preferencesFile);
+    bitoscope::gui::TestHook::choosePreferencesFile(preferencesFile);
   const bool preferencesOverridden = preferencesChoice.file != preferencesFile;
   preferencesFile = preferencesChoice.file;
   const std::string preferencesNote = preferencesChoice.note;
 #endif
   bitoscope::gui_prefs::StartupPreferences startup;
   if (!preferencesFile.empty()) {
-    startup = bitoscope::gui_prefs::loadPreferencesOrDefaults(
-      preferencesFile, bitoscope::gui_prefs::LegacyPlacementTarget::Drop);
+    startup = bitoscope::gui_prefs::loadPreferencesOrDefaults(preferencesFile);
   }
+  setEnvironmentBeforeThreadsAndGlfwInit(startup.preferences);
+
+  WindowState state;
+  bitoscope::gui_linux::WakeGate wake([] { glfwPostEmptyEvent(); });
+  ColorSchemeWatcher colorScheme([&state, &wake] {
+    state.systemThemeChanged = true;
+    wake.wake();
+  });
+
+  colorScheme.assume(startup.preferences.systemThemeDark ? bitoscope::gui_linux::ColorScheme::PreferDark
+                                                         : bitoscope::gui_linux::ColorScheme::NoPreference);
 
   glfwSetErrorCallback(onGlfwError);
   if (glfwInit() == GLFW_FALSE) {
@@ -587,8 +738,7 @@ int main() {
   glfwDefaultWindowHints();
   glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
   glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-  glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_FALSE);  // WHY: Sizes below are already scaled.
-  // WHY: GLFW_AUTO_ICONIFY is off: borderless full screen must not minimize when it loses focus.
+  glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_FALSE);
   glfwWindowHint(GLFW_AUTO_ICONIFY, GLFW_FALSE);
   glfwWindowHintString(GLFW_WAYLAND_APP_ID, "bitoscope");
   glfwWindowHintString(GLFW_X11_CLASS_NAME, "bitoscope");
@@ -632,16 +782,16 @@ int main() {
   glfwSetWindowSizeCallback(window, onWindowSize);
   glfwSetWindowMaximizeCallback(window, onWindowMaximize);
   glfwSetWindowContentScaleCallback(window, onContentScale);
-  installEventCounters(window);  // WHY: Before Dear ImGui's backend, which chains the input callbacks.
+  installEventCountersThatImGuiCallsOn(window);
   wake.open();
 
   bool readableSwapchain = false;
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-  readableSwapchain = bitoscope::gui::linux_platform::TestHook::requested();
+  readableSwapchain = bitoscope::gui::TestHook::requested();
 #endif
   auto vulkan = VulkanDevice::create(window, readableSwapchain);
   if (!vulkan) {
-    showError("Vulkan could not be started: " + vulkan.error());
+    showError(std::format("Vulkan could not be started: {}", vulkan.error()));
     glfwDestroyWindow(window);
     wake.close();
     glfwTerminate();
@@ -651,14 +801,9 @@ int main() {
 
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
-  bitoscope::gui::linux_platform::PersistentMappings backendMappings({vkMapMemory, vkUnmapMemory, vkFreeMemory});
-  bitoscope::gui::linux_platform::BackendFunctionLoader backendLoader{
-    &backendMappings,
-    [](const char* name, void* instance) { return vkGetInstanceProcAddr(static_cast<VkInstance>(instance), name); },
-    device.instance()};
-  if (!ImGui_ImplVulkan_LoadFunctions(VK_API_VERSION_1_0, bitoscope::gui::linux_platform::loadBackendFunction,
-                                      &backendLoader)) {
-    showError("Vulkan could not be started: function needed by Dear ImGui's Vulkan backend is missing.");
+  ImGuiVulkanBackend backend(device);
+  if (auto started = backend.start(); !started) {
+    showError(std::format("Vulkan could not be started: {}", started.error()));
     ImGui::DestroyContext();
     vulkan->reset();
     glfwDestroyWindow(window);
@@ -666,28 +811,19 @@ int main() {
     glfwTerminate();
     return 1;
   }
-  ImGui_ImplVulkan_InitInfo init{};
-  init.ApiVersion = VK_API_VERSION_1_0;
-  init.Instance = device.instance();
-  init.PhysicalDevice = device.physicalDevice();
-  init.Device = device.device();
-  init.QueueFamily = device.queueFamily();
-  init.Queue = device.queue();
-  init.DescriptorPool = device.descriptorPool();
-  init.MinImageCount = device.minImageCount();
-  init.ImageCount = std::max(device.imageCount(), device.minImageCount());
-  init.PipelineInfoMain.RenderPass = device.renderPass();
-  init.PipelineInfoMain.Subpass = 0;
-  init.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
-  init.CheckVkResultFn = onVulkanBackendResult;
-  ImGui_ImplVulkan_Init(&init);
 
   const bool startFullScreen = startup.preferences.fullScreen;
   std::optional<VulkanWaveformRenderer> waveform(std::in_place, device);
   LinuxPlatformServices platform(window, device, &state.placement, colorScheme, &*waveform);
+#ifdef BITOSCOPE_GUI_TEST_HOOK
+  platform.setPreferencesFile(preferencesFile);
+#endif
   GuiApp app(platform, std::move(startup));
   app.setWakeCallback([&wake] { wake.wake(); });
-  platform.setDialogPump([&] { return pumpDialogFrame(window, state, device, app); });
+  GraphicsRecovery graphics(window, device, backend, *waveform, app);
+  state.graphics = &graphics;
+  platform.setDialogPump(
+    [&](const DialogStage& stage) { return drawFrameInsidePumpBackground(window, state, device, app, stage); });
   app.logger().logf(bitoscope::log::LogLevel::info, "gui", "Window system: {} (GLFW {}); Vulkan device: {}",
                     wayland ? "Wayland" : "X11", glfwGetVersionString(), device.description());
   if (!wayland) {
@@ -701,7 +837,6 @@ int main() {
     app.logger().log(bitoscope::log::LogLevel::warning, "gui", placementNote);
   }
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-  platform.setPreferencesFile(preferencesFile);
   if (!preferencesNote.empty()) {
     app.logger().log(preferencesOverridden ? bitoscope::log::LogLevel::info : bitoscope::log::LogLevel::warning, "gui",
                      preferencesNote);
@@ -709,58 +844,43 @@ int main() {
 #endif
   app.configure(dpiScaleOf(window));
   ImGui_ImplGlfw_InitForVulkan(window, true);
+  bitoscope::gui::linux_platform::ClipboardThread clipboard(
+    wayland ? bitoscope::gui::linux_platform::makeWaylandClipboard(glfwGetWaylandDisplay())
+            : bitoscope::gui::linux_platform::makeX11Clipboard(),
+    [&app](const std::string& line) { app.logger().log(bitoscope::log::LogLevel::warning, "gui", line); });
+  std::optional<bitoscope::gui_clipboard::PasteIntoField> pasteInsteadOfGlfwClipboard(std::in_place, clipboard,
+                                                                                      [&wake] { wake.wake(); });
+  state.paste = &*pasteInsteadOfGlfwClipboard;
 
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-  // WHY: Destroyed before wake and app: its socket thread must never wake something that is gone.
-  std::string hookNote;
-  std::unique_ptr<bitoscope::gui::linux_platform::TestHook> testHook =
-    bitoscope::gui::linux_platform::TestHook::createFromEnvironment(hookNote);
-  std::optional<bitoscope::gui_test_input::FrameTimesProbe> frameProbe;
+  std::unique_ptr<bitoscope::gui::TestHook> testHook = bitoscope::gui::TestHook::start(
+    app, [&wake] { wake.wake(); },
+    {.apply = [window, &device](bitoscope::gui_test_input::PresentModeRequest request)
+       -> std::expected<std::string, std::string> {
+       int width = 0;
+       int height = 0;
+       glfwGetFramebufferSize(window, &width, &height);
+       if (auto set = device.setVsync(request == bitoscope::gui_test_input::PresentModeRequest::Normal,
+                                      static_cast<std::uint32_t>(std::max(width, 0)),
+                                      static_cast<std::uint32_t>(std::max(height, 0)));
+           !set) {
+         return std::unexpected(set.error());
+       }
+       return device.presentModeName();
+     },
+     .current = [&device] { return device.presentModeName(); }});
   if (testHook) {
-    testHook->setWakeCallback([&wake] { wake.wake(); });
     state.testHook = testHook.get();
-    frameProbe.emplace(testHook->frameTimes(), steadyNs);
-    app.setFrameProbe(&*frameProbe);
     platform.setTestDialogAnswers(&testHook->dialogAnswers(), [&app](std::string_view message) {
       app.logger().log(bitoscope::log::LogLevel::info, "gui", std::string(message));
+      std::fprintf(stderr, "bitoscope: %.*s\n", static_cast<int>(message.size()), message.data());
     });
-    testHook->setCaptureSource([&app] {
-      std::vector<bitoscope::gui_test_input::SessionCapture> captures;
-      for (const auto& panel : app.panelCaptureStatuses()) {
-        bitoscope::gui_test_input::SessionCapture capture;
-        capture.name = panel.name;
-        capture.state = std::string(bitoscope::gui_capture::captureStateName(panel.status.state));
-        capture.stored = panel.status.storedSamples;
-        capture.requested = panel.status.requestedSamples;
-        capture.reason = panel.status.reason;
-        captures.push_back(std::move(capture));
-      }
-      return captures;
-    });
-    testHook->setPresentModeControl(
-      {.apply = [window, &device](bitoscope::gui_test_input::PresentModeRequest request)
-         -> std::expected<std::string, std::string> {
-         int width = 0;
-         int height = 0;
-         glfwGetFramebufferSize(window, &width, &height);
-         if (auto set = device.setVsync(request == bitoscope::gui_test_input::PresentModeRequest::Normal,
-                                        static_cast<std::uint32_t>(std::max(width, 0)),
-                                        static_cast<std::uint32_t>(std::max(height, 0)));
-             !set) {
-           return std::unexpected(set.error());
-         }
-         return device.presentModeName();
-       },
-       .current = [&device] { return device.presentModeName(); }});
     device.setSubmitStamp([&state] {
       if (state.testHook != nullptr) {
-        state.testHook->frameTimes().endPhase(bitoscope::gui_test_input::FramePhase::Submit, steadyNs());
+        state.testHook->frameTimes().endPhase(bitoscope::gui_test_input::FramePhase::Submit,
+                                              bitoscope::gui::steadyNs());
       }
     });
-    bitoscope::gui_test_input::blockRealInput(ImGui::GetIO());
-  }
-  if (!hookNote.empty()) {
-    app.logger().log(testHook ? bitoscope::log::LogLevel::info : bitoscope::log::LogLevel::warning, "gui", hookNote);
   }
 #endif
 
@@ -773,10 +893,7 @@ int main() {
       const bitoscope::gui_prefs::WindowRectPlan finePlan =
         bitoscope::gui_prefs::windowRectPlan(placement, fine, defaultWidth, defaultHeight);
       if (finePlan.width != rectPlan.width || finePlan.height != rectPlan.height) {
-        // WHY: GLFW's Wayland backend does not report a size the client set itself, so it is tracked here.
-        state.restoreSize.remember({finePlan.width, finePlan.height});
-        state.placement.normal.width = finePlan.width;
-        state.placement.normal.height = finePlan.height;
+        trackSizeThatWaylandDoesNotReport(state, {finePlan.width, finePlan.height});
         if (!(placement && placement->maximized)) {
           glfwSetWindowSize(window, finePlan.width, finePlan.height);
         }
@@ -787,26 +904,34 @@ int main() {
     platform.setFullScreen(true);
   }
 
-  const int exitCode = runFrames(window, state, device, app, colorScheme, platform);
+  const WaylandConnection display(wayland ? glfwGetWaylandDisplay() : nullptr);
+  state.display = &display;
+  const LoopEnd end = runFrames(window, state, device, app, colorScheme, platform);
+  if (end == LoopEnd::DisplayGone) {
+    showError("Display is gone (connection to Wayland ended): bitoscope ends, captures not saved are lost.");
+  }
 
 #ifdef BITOSCOPE_GUI_TEST_HOOK
   state.testHook = nullptr;
-  app.setFrameProbe(nullptr);
-  frameProbe.reset();
-  platform.setTestDialogAnswers(nullptr, {});  // WHY: Clear the answers before the hook, which owns them, is destroyed.
+  platform.setTestDialogAnswers(nullptr, {});
   testHook.reset();
 #endif
 
-  app.shutdown();  // WHY: app.shutdown() needs the window and the renderer backend alive: it saves preferences and releases textures.
+  app.shutdown();
   app.setWakeCallback({});
   waveform.reset();
-  device.waitIdleAndRelease();
-  ImGui_ImplVulkan_Shutdown();
+  const bool displayGone = end == LoopEnd::DisplayGone;
+  const bool handingBackWouldHang = displayGone || !device.releaseAllWithin(kLongestWaitAtEnd);
+  if (handingBackWouldHang) exitWhileThreadsMayStillRun(displayGone ? 1 : 0);
+  state.paste = nullptr;
+  pasteInsteadOfGlfwClipboard.reset();
+  backend.stop();
   ImGui_ImplGlfw_Shutdown();
   ImGui::DestroyContext();
   vulkan->reset();
   glfwDestroyWindow(window);
-  wake.close();  // WHY: No glfwPostEmptyEvent() after this: the colour scheme watcher's thread still runs.
+  clipboard.handTextOverNowThatWindowIsGone();
+  wake.close();
   glfwTerminate();
-  return exitCode;
+  exitWhileThreadsMayStillRun(0);
 }

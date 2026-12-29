@@ -7,15 +7,21 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <format>
 #include <memory>
 #include <utility>
 
 #include "demo_pacer.h"
 #include "display_text.h"
+#include "numbers_as_text.h"
 
+namespace display_text = bitoscope::display_text;
+namespace plugin = bitoscope::plugin;
 namespace sim = bitoscope::sim;
+using display_text::withThousands;
 using bitoscope::plugin::Capture;
 using bitoscope::plugin::Layout;
+using bitoscope::plugin::LogLevel;
 using bitoscope::plugin::PropertyNode;
 using bitoscope::plugin::Sink;
 
@@ -57,7 +63,7 @@ PropertyNode node(std::string id, std::string name, bitoscope::plugin::PropertyT
 
 std::expected<uint32_t, std::string> itemOf(const Capture& capture, std::string_view id, size_t items) {
   const uint32_t item = capture.enumIndex(id);
-  if (item >= items) return std::unexpected(std::string(id) + ": item " + std::to_string(item) + " does not exist");
+  if (item >= items) return std::unexpected(std::format("{}: item {} does not exist", id, item));
   return item;
 }
 
@@ -131,11 +137,13 @@ std::expected<sim::DemoFacetConfig, std::string> demoConfigFrom(const Capture& c
 }
 
 bitoscope::plugin::LogicAnalyzerInfo demoAnalyzerInfo() {
+  constexpr uint64_t kMHz = 1'000'000'000;
   bitoscope::plugin::LogicAnalyzerInfo info;
   info.numChannels = sim::kDemoChannels;
-  for (const uint64_t mhz : {1, 2, 5, 10, 20, 50, 100, 250, 500}) {
-    info.sampleRatesMilliHz.push_back(mhz * 1'000'000ull * 1000);
+  for (const uint64_t mhz : {1, 2, 5, 10, 20, 50, 100, 200, 250, 400, 500, 800, 1000, 1400}) {
+    info.sampleRatesMilliHz.push_back(mhz * kMHz);
   }
+  info.rateGroups = {{0x0000'000F, 1400 * kMHz}, {0x0000'00FF, 800 * kMHz}, {0xFFFF'FFFF, 500 * kMHz}};
   info.properties = demoProperties();
   info.channelPresets = demoChannelPresets();
   return info;
@@ -143,7 +151,7 @@ bitoscope::plugin::LogicAnalyzerInfo demoAnalyzerInfo() {
 
 std::expected<void, std::string> DemoAnalyzer::prepare(const Capture& capture, Sink& sink) {
   const auto refuse = [](std::string why) -> std::expected<void, std::string> {
-    bitoscope_log(BITOSCOPE_LOG_ERROR, "START refused: %s", why.c_str());
+    plugin::log(LogLevel::error, "START refused: {}", why);
     return std::unexpected(std::move(why));
   };
   if (capture.buffered && capture.sampleLimit == 0) return refuse("buffered mode requires nonzero sample_limit");
@@ -188,12 +196,12 @@ std::expected<void, std::string> DemoAnalyzer::prepare(const Capture& capture, S
   limit_ = capture.sampleLimit;
   chunkSamples_ = *chunk;
 
-  const std::string line =
-      "demo capture started: " + std::to_string(hz) + " Hz, " + std::to_string(capture.numCapturedChannels) + " channel(s), " +
-      (config.encoding == sim::WireEncoding::ChannelMajor ? "channel-major, " : "sample-major, ") +
-      (config.realtime ? "realtime, " : "unpaced, ") + std::to_string(*chunk) + " samples per chunk, " + sourceName() +
-      ", written into bulk ring (" + std::to_string(sink.sampleBytes(perSlot)) + "-byte slots)";
-  bitoscope_log(BITOSCOPE_LOG_INFO, "%s", line.c_str());
+  plugin::log(LogLevel::info, "demo capture started: {}, {} channel(s), {}{}{} samples per chunk, {}, written into bulk "
+              "ring ({}-byte slots)", display_text::formatFrequency(capture.sampleRateMilliHz),
+              capture.numCapturedChannels,
+              config.encoding == sim::WireEncoding::ChannelMajor ? "channel-major, " : "sample-major, ",
+              config.realtime ? "realtime, " : "unpaced, ", withThousands(*chunk), sourceName(),
+              withThousands(sink.sampleBytes(perSlot)));
   return {};
 }
 
@@ -202,15 +210,15 @@ std::string DemoAnalyzer::sourceName() const {
   if (c.test_pattern) return "counter test pattern";
   std::string marker;
   if (c.marker) {
-    marker = ", marker: channel " + std::to_string(c.marker_channel) + " rises at sample " + std::to_string(c.marker_at);
+    marker = std::format(", marker: channel {} rises at sample {}", c.marker_channel, withThousands(c.marker_at));
   }
   switch (c.source) {
     case sim::DemoSource::Random:
-      return "random source (seed " + std::to_string(c.seed) + ")";
+      return std::format("random source (seed {})", c.seed);
     case sim::DemoSource::Pattern:
-      return "pattern source (seed " + std::to_string(c.seed) + marker + ")";
+      return std::format("pattern source (seed {}{})", c.seed, marker);
     case sim::DemoSource::Noise:
-      return "noise source (seed " + std::to_string(c.seed) + marker + ")";
+      return std::format("noise source (seed {}{})", c.seed, marker);
     case sim::DemoSource::Structured:
       break;
   }
@@ -226,13 +234,13 @@ DemoAnalyzer::Written DemoAnalyzer::writeChunk(Sink& sink, uint64_t first, uint3
   const std::span<uint8_t> room = sink.begin(n, !captureConfig_.realtime);
   if (room.empty()) return Written::failed;
   if (room.size() != bytes) {
-    sink.fail("demo: ring handed out " + std::to_string(room.size()) + " bytes for " + std::to_string(n) +
-                     " samples, which take " + std::to_string(bytes));
+    sink.fail(std::format("demo: ring handed out {} bytes for {} samples, which take {}", withThousands(room.size()),
+                          withThousands(n), withThousands(bytes)));
     return Written::failed;
   }
   auto written = std::visit([n, room](auto& s) { return s.writeNext(n, room); }, *stream_);
   if (!written) {
-    sink.fail("demo: " + written.error());
+    sink.fail(std::format("demo: {}", written.error()));
     return Written::failed;
   }
   const bool more = sink.commit(n);
@@ -245,16 +253,15 @@ void DemoAnalyzer::warnBehind(Sink& sink) const {
   std::string line = "demo stream is more than 200 ms behind real time - ";
   const std::optional<bitoscope::plugin::RingFill> fill = sink.ringFill();
   if (!fill.has_value()) {
-    line += sourceName() + " cannot keep up (bulk ring is already let go of)";
+    line += std::format("{} cannot keep up (bulk ring is already let go of)", sourceName());
   } else if (fill->highWaterSlots >= fill->slotCount) {
-    line += "host cannot keep up: bulk ring has been full (" + std::to_string(fill->highWaterSlots) + " of " +
-            std::to_string(fill->slotCount) + " slots)";
+    line += std::format("host cannot keep up: bulk ring has been full ({} of {} slots)",
+                        withThousands(fill->highWaterSlots), withThousands(fill->slotCount));
   } else {
-    line += sourceName() + " cannot keep real time: bulk ring held at most " +
-            std::to_string(fill->highWaterSlots) + " of " + std::to_string(fill->slotCount) +
-            " slots, so host is keeping up";
+    line += std::format("{} cannot keep real time: bulk ring held at most {} of {} slots, so host is keeping up",
+                        sourceName(), withThousands(fill->highWaterSlots), withThousands(fill->slotCount));
   }
-  bitoscope_log(BITOSCOPE_LOG_WARNING, "%s", line.c_str());
+  plugin::log(LogLevel::warning, "{}", line);
 }
 
 std::expected<void, std::string> DemoAnalyzer::capture(const Capture&, Sink& sink) {
@@ -287,13 +294,10 @@ std::expected<void, std::string> DemoAnalyzer::capture(const Capture&, Sink& sin
     }
     if (writeChunk(sink, produced, n) != Written::more) break;
   }
-  // WHY: The high-water mark log line is parsed by an acceptance script; changing its wording breaks that script.
   if (const auto fill = sink.ringFill(); fill.has_value()) {
-    bitoscope_log(BITOSCOPE_LOG_INFO, "ring high-water mark: %llu of %llu slots",
-                  static_cast<unsigned long long>(fill->highWaterSlots),
-                  static_cast<unsigned long long>(fill->slotCount));
+    plugin::log(LogLevel::info, "ring high-water mark: {} of {} slots", fill->highWaterSlots, fill->slotCount);
   }
-  bitoscope_log(BITOSCOPE_LOG_INFO, "demo capture stopped");
+  plugin::log(LogLevel::info, "demo capture stopped");
   return {};
 }
 
@@ -302,7 +306,6 @@ DemoSession::DemoSession(DemoHooks hooks) : analyzer_(std::move(hooks)) {}
 bitoscope::plugin::LogicAnalyzer* DemoSession::logicAnalyzer() { return &analyzer_; }
 
 bitoscope::plugin::DriverDescription demoDriver(DemoHooks hooks) {
-  namespace plugin = bitoscope::plugin;
   plugin::DriverDescription description;
   description.displayName = kDemoDriverName;
   description.version = kDemoDriverVersion;

@@ -22,8 +22,6 @@ class LogFileSink {
 
   uint64_t failedWriteCount() const;
 
-  uint64_t currentSize() const;
-
  private:
   bool rolloverIfNeeded(uint64_t nextLineSize);
   bool reopen();

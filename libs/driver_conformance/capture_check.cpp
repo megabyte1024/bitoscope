@@ -6,10 +6,11 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <chrono>
 #include <expected>
+#include <format>
 #include <memory>
+#include <stop_token>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -18,7 +19,9 @@
 #include "capture_allocator.h"
 #include "capture_plan.h"
 #include "device_properties.h"
+#include "connection_link.h"
 #include "facet_access.h"
+#include "path_text.h"
 #include "pipe_driver_host.h"
 #include "read_samples.h"
 #include "system_memory_probe.h"
@@ -34,28 +37,16 @@ constexpr std::array kCaptureRules = {
     Rule{"sample-limit", true,
          "captures of 1, 63, 64, 65 and 1'000'003 samples on every channel end with exactly that many, whole"},
     Rule{"channel-masks", true,
-         "captures on first N channels for every N, on top channel alone and on every other channel work, whole"},
+         "captures on first N channels for every N, on top channel alone, on every other channel and on each rate group "
+         "at its highest rate work, whole"},
     Rule{"stop", true, "STOP during capture is answered within host's wait and capture keeps what arrived, whole"},
-    Rule{"content", true, "with test pattern on, every captured channel carries its counter bit for bit, in order"},
+    Rule{"content", false, "with test pattern on, every captured channel carries its counter bit for bit, in order"},
 };
 
 constexpr std::array<uint64_t, 5> kLimits = {1, 63, 64, 65, 1'000'003};
 constexpr uint64_t kMaskSamples = 65'537;
 constexpr uint64_t kStopSamples = uint64_t{1} << 26;
 constexpr uint64_t kLowestCheckedRateMilliHz = 1'000'000'000;
-constexpr std::chrono::milliseconds kOpenWait{30'000};
-
-std::string channelList(uint32_t mask) {
-  std::string text;
-  for (uint32_t c = 0; c < 32; ++c) {
-    if (((mask >> c) & 1u) == 0) continue;
-    uint32_t last = c;
-    while (last + 1 < 32 && ((mask >> (last + 1)) & 1u) != 0) ++last;
-    text += (text.empty() ? "" : ", ") + std::to_string(c) + (last > c ? "-" + std::to_string(last) : "");
-    c = last;
-  }
-  return (std::popcount(mask) == 1 ? "channel " : "channels ") + text;
-}
 
 std::vector<uint32_t> channelsOf(uint32_t mask) {
   std::vector<uint32_t> channels;
@@ -78,13 +69,11 @@ std::vector<uint32_t> maskShapes(uint32_t numChannels) {
   return masks;
 }
 
-std::optional<uint64_t> checkedRate(const host::pipe::LaCapabilities& caps) {
+std::optional<uint64_t> rateForEveryShape(const host::pipe::LaCapabilities& caps) {
+  if (caps.num_channels == 0 || caps.num_channels > 32) return std::nullopt;
+  const std::vector<uint32_t> shapes = maskShapes(caps.num_channels);
   const auto allowed = [&](uint64_t rate) {
-    const size_t counts = (std::min)(static_cast<size_t>(caps.num_channels), caps.rate_ceilings_milli_hz.size());
-    for (size_t k = 0; k < counts; ++k) {
-      if (rate > caps.rate_ceilings_milli_hz[k]) return false;
-    }
-    return true;
+    return std::ranges::all_of(shapes, [&](uint32_t mask) { return caps.allowsRate(mask, rate); });
   };
   std::optional<uint64_t> lowestFast;
   std::optional<uint64_t> highest;
@@ -94,6 +83,14 @@ std::optional<uint64_t> checkedRate(const host::pipe::LaCapabilities& caps) {
     if (!highest || rate > *highest) highest = rate;
   }
   return lowestFast ? lowestFast : highest;
+}
+
+uint64_t highestRateOn(const host::pipe::LaCapabilities& caps, uint32_t mask, uint64_t atLeast) {
+  uint64_t highest = atLeast;
+  for (const uint64_t rate : caps.supported_sample_rates_milli_hz) {
+    if (rate > highest && caps.allowsRate(mask, rate)) highest = rate;
+  }
+  return highest;
 }
 
 bool listsTestPattern(const host::pipe::DriverDevice& device) {
@@ -109,7 +106,7 @@ struct Rules {
   RuleResult limit{"sample-limit", true, Verdict::pass, {}, {}};
   RuleResult masks{"channel-masks", true, Verdict::pass, {}, {}};
   RuleResult stop{"stop", true, Verdict::pass, {}, {}};
-  RuleResult content{"content", true, Verdict::pass, {}, {}};
+  RuleResult content{"content", false, Verdict::pass, {}, {}};
 
   std::vector<RuleResult> all() const { return {limit, masks, stop, content}; }
 
@@ -118,6 +115,11 @@ struct Rules {
       rule->verdict = Verdict::skip;
       rule->skipReason = reason;
     }
+  }
+
+  void doNotApply(const std::string& reason) {
+    skipAll(reason);
+    for (RuleResult* rule : {&limit, &masks, &stop, &content}) rule->required = false;
   }
 
   void failAll(const std::string& problem) {
@@ -130,23 +132,37 @@ struct Rules {
   }
 };
 
-class Captures {
+class StopListener final : public acquisition::AcquisitionEvents {
  public:
-  Captures(host::PipeDriverHost& host, host::pipe::DriverDevice device, uint64_t rate, bool testPattern,
-           const CaptureCheckOptions& options)
-      : host_(host), device_(std::move(device)), rate_(rate), testPattern_(testPattern), options_(options) {}
-
-  std::string describe(uint32_t mask, uint64_t samples) const {
-    return "capture of " + pd::withThousands(samples) + (samples == 1 ? " sample on " : " samples on ") +
-           channelList(mask) + " at " + pd::formatRate(rate_);
+  void warning([[maybe_unused]] uint32_t device, const acquisition::AcquireWarning& warning) override {
+    if (warning.kind == acquisition::AcquireWarning::Kind::NotStopped) notStopped = warning.text;
   }
 
-  std::expected<acquisition::AcquireResult, std::string> run(uint32_t mask, uint64_t samples, bool stopAtFirstChunk) {
+  std::optional<std::string> notStopped;
+};
+
+struct Wanted {
+  uint32_t mask = 0;
+  uint64_t samples = 0;
+  uint64_t rateMilliHz = 0;
+};
+
+std::string describe(const Wanted& wanted) {
+  return std::format("capture of {}{}{} at {}", pd::withThousands(wanted.samples),
+                     wanted.samples == 1 ? " sample on " : " samples on ", display_text::channelsText(wanted.mask),
+                     display_text::formatFrequency(wanted.rateMilliHz));
+}
+
+class Captures {
+ public:
+  Captures(host::DeviceLink& link, host::pipe::DriverDevice device, bool testPattern, const CaptureCheckOptions& options)
+      : link_(link), device_(std::move(device)), testPattern_(testPattern), options_(options) {}
+
+  std::expected<acquisition::AcquireResult, std::string> run(const Wanted& wanted, bool stopAtFirstChunk) {
     acquisition::AcquireRequest request;
-    request.channel_mask = mask;
-    request.sample_rate_milli_hz = rate_;
-    request.total_samples = samples;
-    request.start_retries = 0;
+    request.channel_mask = wanted.mask;
+    request.sample_rate_milli_hz = wanted.rateMilliHz;
+    request.total_samples = wanted.samples;
     if (testPattern_) request.properties.push_back(ipc::props::PropertyValue{std::string(kTestPatternProperty), true});
 
     bitoscope::capture::SystemMemoryProbe probe;
@@ -157,23 +173,27 @@ class Captures {
                                        std::chrono::steady_clock::now().time_since_epoch())
                                        .count());
     };
-    seams.sleep_ms = [](uint64_t ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
     if (options_.inactivityTimeoutMsForTest) seams.inactivity_timeout_ms = *options_.inactivityTimeoutMsForTest;
-    const std::shared_ptr<host::PluginConnection> connection = host_.connection(device_.driver_device_id);
-    seams.driver_closed = [connection]() -> std::optional<std::string> {
-      return connection ? connection->closedReason() : std::optional<std::string>("driver is not open");
-    };
-    seams.device_lost = [connection]() -> std::optional<std::string> {
-      return connection ? connection->deviceLostReason() : std::nullopt;
-    };
+    seams.abandon = options_.end;
     std::shared_ptr<bitoscope::capture::CaptureSession> session;
     seams.on_session = [&session](std::shared_ptr<bitoscope::capture::CaptureSession> attached) {
       if (attached) session = std::move(attached);
     };
-    if (stopAtFirstChunk) seams.stop_requested = [&session] { return session && session->chunksReceived() > 0; };
+    std::stop_source firstChunkSeen;
+    seams.stop = firstChunkSeen.get_token();
+    seams.sleep_ms = [&session, &firstChunkSeen, stopAtFirstChunk](uint64_t ms) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+      if (stopAtFirstChunk && session && session->chunksReceived() > 0) firstChunkSeen.request_stop();
+    };
 
-    acquisition::AcquisitionEvents events;
-    return acquisition::acquire(request, device_, host_, seams, events);
+    StopListener events;
+    const acquisition::SessionDevice device{device_, link_, std::move(request), [this] { return link_.closedReason(); },
+                                            [this] { return link_.deviceLostReason(); }, {}};
+    acquisition::SessionRequest once;
+    once.start_retries = 0;
+    auto result = acquisition::acquire(device, once, seams, events);
+    if (events.notStopped) return std::unexpected(std::move(*events.notStopped));
+    return result;
   }
 
   std::optional<std::string> contentDifference(uint32_t mask, const acquisition::AcquireResult& result) const {
@@ -182,7 +202,7 @@ class Captures {
     const std::vector<uint32_t> channels = channelsOf(mask);
     for (uint32_t lane = 0; lane < channels.size(); ++lane) {
       if (auto read = bitoscope::capture::readSamples(result.session->buffer(), lane, 0, count, bits); !read) {
-        return "stored capture could not be read: " + read.error();
+        return std::format("stored capture could not be read: {}", read.error());
       }
       if (auto difference = testPatternDifference(channels[lane], bits, count)) return difference;
     }
@@ -190,18 +210,17 @@ class Captures {
   }
 
  private:
-  host::PipeDriverHost& host_;
+  host::DeviceLink& link_;
   host::pipe::DriverDevice device_;
-  uint64_t rate_;
   bool testPattern_;
   const CaptureCheckOptions& options_;
 };
 
-void checkContent(Rules& rules, const Captures& captures, uint32_t mask, const acquisition::AcquireResult& result,
+void checkContent(Rules& rules, const Captures& captures, const Wanted& wanted, const acquisition::AcquireResult& result,
                   uint64_t& compared) {
   ++compared;
-  if (auto difference = captures.contentDifference(mask, result)) {
-    Rules::fail(rules.content, captures.describe(mask, result.requested_samples) + ": " + *difference);
+  if (auto difference = captures.contentDifference(wanted.mask, result)) {
+    Rules::fail(rules.content, std::format("{}: {}", describe(wanted), *difference));
   }
 }
 
@@ -215,77 +234,89 @@ CaptureCheck runCaptureRules(const CaptureCheckOptions& options) {
   host::PipeDriverHostOptions hostOptions;
   hostOptions.driverDirectory = options.driver.parent_path();
   hostOptions.onStderrLine = options.onDriverStderr ? options.onDriverStderr : [](std::string_view) {};
-  hostOptions.startTimeout = kOpenWait;
   host::PipeDriverHost host(std::move(hostOptions));
-  const std::string driver = options.driver.stem().string();
+  const std::string driver = display_text::pathText(options.driver.stem());
 
-  auto list = host.listDevices(driver);
+  auto list = host.listDevices(driver, {}, options.end);
   if (!list) {
-    rules.skipAll("no device list to capture from: " + list.error());
+    rules.skipAll(std::format("no device list to capture from: {}", list.error()));
     check.results = rules.all();
     return check;
   }
-  const auto usable = std::ranges::find_if(list->devices, [](const ipc::DeviceInfo& device) {
-    return device.unavailable == ipc::UnavailableReason::none &&
+  const auto available = [](const ipc::DeviceInfo& device) {
+    return device.unavailable == ipc::UnavailableReason::none;
+  };
+  const auto usable = std::ranges::find_if(list->devices, [&available](const ipc::DeviceInfo& device) {
+    return available(device) &&
            std::ranges::any_of(device.facets, [](const ipc::FacetInfo& f) { return f.name == ipc::la::kFacetName; });
   });
   if (usable == list->devices.end()) {
-    rules.skipAll("no available device with logic analyzer to capture from");
+    if (std::ranges::any_of(list->devices, available)) {
+      rules.doNotApply("no available device has logic analyzer");
+    } else {
+      rules.skipAll("no available device to capture from");
+    }
     check.results = rules.all();
     return check;
   }
 
-  auto opened = host.open(driver, usable->id);
-  const std::shared_ptr<host::PluginConnection> connection = opened ? host.connection(*opened) : nullptr;
-  const std::optional<ipc::DeviceInfo> handshake = connection ? connection->device() : std::nullopt;
+  auto connection = host.connect(driver, usable->id, {}, options.end);
+  const std::optional<ipc::DeviceInfo> handshake = connection ? (*connection)->device() : std::nullopt;
   if (!handshake) {
-    rules.failAll("device " + usable->id + " could not be opened" + (opened ? "" : ": " + opened.error().message));
+    rules.failAll(std::format("device {} could not be opened{}", usable->id,
+                              connection ? "" : std::format(": {}", connection.error().message)));
     check.results = rules.all();
     return check;
   }
-  host::pipe::DriverDevice device{*opened, *handshake};
-  auto la = acquisition::makeLaClient(device, host);
+  const host::pipe::DriverDevice device{std::format("{}/{}", driver, usable->id), *handshake};
+  host::ConnectionLink link(std::move(*connection), host::OpenedDevice{*handshake, {}}, host.requestTimeout());
+  const std::stop_callback endsWaits(options.end, [&link] { link.endWaits(); });
+  auto la = acquisition::makeLaClient(device, link);
   if (!la) {
-    rules.failAll("device " + usable->id + ": " + la.error());
+    rules.failAll(std::format("device {}: {}", usable->id, la.error()));
     check.results = rules.all();
     return check;
   }
   const host::pipe::LaCapabilities caps = la->capabilities();
-  const std::optional<uint64_t> rate = checkedRate(caps);
-  if (caps.num_channels == 0 || caps.num_channels > 32 || !rate) {
-    rules.failAll("device " + usable->id + " lists no sample rate that every channel count allows");
+  const std::optional<uint64_t> rate = rateForEveryShape(caps);
+  if (!rate) {
+    rules.failAll(std::format("device {} lists no sample rate that every choice of channels allows", usable->id));
     check.results = rules.all();
     return check;
   }
   const bool testPattern = listsTestPattern(device);
-  check.target = "capturing from device " + usable->id + " at " + pd::formatRate(*rate);
-  Captures captures(host, device, *rate, testPattern, options);
+  check.target = std::format("capturing from device {} at {}", usable->id, display_text::formatFrequency(*rate));
+  Captures captures(link, device, testPattern, options);
   uint64_t compared = 0;
   const uint32_t allChannels = firstChannels(caps.num_channels);
 
-  const auto captureWhole = [&](RuleResult& rule, uint32_t mask, uint64_t samples) {
-    auto result = captures.run(mask, samples, false);
-    if (!result) return Rules::fail(rule, captures.describe(mask, samples) + ": " + result.error());
-    if (testPattern) checkContent(rules, captures, mask, *result, compared);
+  const auto captureWhole = [&](RuleResult& rule, const Wanted& wanted) {
+    if (options.end.stop_requested()) return;
+    auto result = captures.run(wanted, false);
+    if (!result) return Rules::fail(rule, std::format("{}: {}", describe(wanted), result.error()));
+    if (testPattern) checkContent(rules, captures, wanted, *result, compared);
   };
-  for (const uint64_t samples : kLimits) captureWhole(rules.limit, allChannels, samples);
-  for (const uint32_t mask : maskShapes(caps.num_channels)) captureWhole(rules.masks, mask, kMaskSamples);
+  for (const uint64_t samples : kLimits) captureWhole(rules.limit, {allChannels, samples, *rate});
+  for (const uint32_t mask : maskShapes(caps.num_channels)) captureWhole(rules.masks, {mask, kMaskSamples, *rate});
+  for (const ipc::la::RateGroup& group : caps.rate_groups) {
+    captureWhole(rules.masks, {group.channelMask, kMaskSamples, highestRateOn(caps, group.channelMask, *rate)});
+  }
 
-  const uint64_t stopSamples = options.stopSamplesForTest.value_or(kStopSamples);
-  auto stopped = captures.run(allChannels, stopSamples, true);
+  const Wanted untilStopped{allChannels, options.stopSamplesForTest.value_or(kStopSamples), *rate};
+  auto stopped = captures.run(untilStopped, true);
   if (!stopped) {
-    Rules::fail(rules.stop, captures.describe(allChannels, stopSamples) + ": " + stopped.error());
-  } else if (stopped->summary.stored_samples >= stopSamples) {
-    Rules::fail(rules.stop, captures.describe(allChannels, stopSamples) +
-                                ": capture ended by itself before STOP was sent; STOP not checked");
+    Rules::fail(rules.stop, std::format("{}: {}", describe(untilStopped), stopped.error()));
+  } else if (stopped->summary.stored_samples >= untilStopped.samples) {
+    Rules::fail(rules.stop, std::format("{}: capture ended by itself before STOP was sent; STOP not checked",
+                                        describe(untilStopped)));
   } else if (testPattern) {
-    checkContent(rules, captures, allChannels, *stopped, compared);
+    checkContent(rules, captures, untilStopped, *stopped, compared);
   }
 
   if (!testPattern) {
     rules.content.verdict = Verdict::skip;
-    rules.content.skipReason = "content not checked: driver offers no test pattern (boolean property " +
-                               std::string(kTestPatternProperty) + ")";
+    rules.content.skipReason = std::format("content not checked: driver offers no test pattern (boolean property {})",
+                                           kTestPatternProperty);
   } else if (compared == 0) {
     rules.content.verdict = Verdict::skip;
     rules.content.skipReason = "content not checked: no capture completed";

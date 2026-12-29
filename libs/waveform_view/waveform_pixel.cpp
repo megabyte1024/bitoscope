@@ -22,7 +22,7 @@ bool isFullHeight(PixelLevel at, bool hasBefore, PixelLevel before) {
 float lanePixelLineY(PixelLevel here, bool hasOutline, float bandTop, float bandBottom,
                      float lineWidth, float physicalPixel) {
   const float halfWidth = lineWidth * 0.5f;
-  const float inset = hasOutline ? physicalPixel : 0.0f;  // WHY: Inset outlined line by one pixel: its outer rim would land one row outside the drawn quad.
+  const float inset = hasOutline ? physicalPixel : 0.0f;
   return here == PixelLevel::High ? bandTop + halfWidth + inset : bandBottom - halfWidth - inset;
 }
 

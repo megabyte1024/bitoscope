@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: MIT
 
-# WHY: bitoscope_capture must not link HDF5; this writer is its own target.
-
 add_library(bitoscope_hdf5_writer STATIC
     chunk_deflater.cpp
     chunk_deflater.h
@@ -17,8 +15,8 @@ target_include_directories(bitoscope_hdf5_writer PUBLIC
 )
 
 target_link_libraries(bitoscope_hdf5_writer
-    PUBLIC bitoscope_capture bitoscope_hdf5_lock
-    PRIVATE bitoscope_capture_read hdf5-static ZLIB::ZLIBSTATIC Threads::Threads
+    PUBLIC bitoscope_capture bitoscope_hdf5_file
+    PRIVATE bitoscope_capture_read bitoscope_display_text hdf5-static ZLIB::ZLIBSTATIC Threads::Threads
 )
 
 target_compile_features(bitoscope_hdf5_writer PUBLIC cxx_std_23)

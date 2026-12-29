@@ -14,7 +14,6 @@ namespace bitoscope::gui_lane_header {
 
 bool dragHandle(DragState& state, waveform_view::LaneKey key, const char* id, ImVec2 min, ImVec2 max, float laneTop) {
   ImGui::SetCursorScreenPos(min);
-  // WHY: Allow overlap on the drag handle: submitted first, it would keep hover and every press on a button over it.
   ImGui::SetNextItemAllowOverlap();
   ImGui::InvisibleButton(id, ImVec2(max.x - min.x, max.y - min.y));
   if (ImGui::IsItemActivated()) {
@@ -36,11 +35,10 @@ void beginLaneDrag(DragState& state, waveform_view::LaneKey key, float grabOffse
 
 namespace {
 
-// WHY: Clamp the pointer: outside the window it sits at -FLT_MAX, which no integer holds.
 waveform_view::PressPoint pressPoint(ImVec2 at) {
-  constexpr float kFar = 1.0e9f;
-  return {static_cast<std::int32_t>(std::lround(std::clamp(at.x, -kFar, kFar))),
-          static_cast<std::int32_t>(std::lround(std::clamp(at.y, -kFar, kFar)))};
+  constexpr float kFarButFitsInteger = 1.0e9f;
+  return {static_cast<std::int32_t>(std::lround(std::clamp(at.x, -kFarButFitsInteger, kFarButFitsInteger))),
+          static_cast<std::int32_t>(std::lround(std::clamp(at.y, -kFarButFitsInteger, kFarButFitsInteger)))};
 }
 
 }
@@ -58,7 +56,6 @@ bool headerControl(DragState& state, waveform_view::LaneKey key, float laneTop, 
     return pressed;
   }
   if (ImGui::IsItemActive()) {
-    // WHY: A frame without a valid mouse position is no move, as in Dear ImGui's own drag test.
     if (ImGui::IsMousePosValid() && press.tracker.move(pressPoint(io.MousePos)) == waveform_view::PressState::Drag) {
       ImGui::ClearActiveID();
       beginLaneDrag(state, key, press.grabOffset);
@@ -105,7 +102,6 @@ void beginNameEdit(NameEdit& edit, waveform_view::LaneKey lane, std::string_view
 }
 
 std::optional<std::string> nameField(NameEdit& edit, const char* id, ImVec2 pos, float width) {
-  // WHY: A field that never gets the keyboard would stay open for good: nothing would ever deactivate it.
   constexpr int kFramesToGetFocus = 4;
   ImGui::SetCursorScreenPos(pos);
   ImGui::SetNextItemWidth(width);
@@ -139,9 +135,7 @@ const ImFontGlyph& glyphOf(char c) {
 
 }
 
-// WHY: Round the y: Dear ImGui draws text at whole pixels and would cut a fraction off instead.
 float capCentredTextY(float top, float height) {
-  // WHY: Measure with 'H': it is flat at both ends, while round glyphs overshoot the capital height.
   const ImFontGlyph& cap = glyphOf('H');
   const float inkTop = cap.Y0 * glyphScale();
   const float inkBottom = cap.Y1 * glyphScale();

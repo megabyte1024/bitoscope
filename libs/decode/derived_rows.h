@@ -4,15 +4,11 @@
 
 #pragma once
 
-// WHY: UART bit grid starts at the frame origin, not at an equal split of the word: bit times are not whole samples.
-// SPI and I2C data bit is level(d, e_i) on the first sample of the new clock level, not the sample before.
-
 #include <array>
 #include <cstdint>
 #include <expected>
 #include <string>
 #include <string_view>
-#include <vector>
 
 #include "decoder.h"
 
@@ -38,8 +34,6 @@ struct BitGridRule {
   std::string_view order_option;
 };
 
-inline constexpr BitGridRule kUartBitGridRule{"baudrate", 1, "data_bits", "bit_order"};
-
 struct BitGrid {
   uint64_t sample_rate_milli_hz = 0;
   uint64_t bits_per_second = 0;
@@ -50,7 +44,6 @@ struct BitGrid {
 
 std::expected<BitGrid, std::string> bitGridFrom(const BitGridRule& rule, const OptionMap& resolved,
                                                 uint64_t sample_rate_milli_hz);
-std::expected<BitGrid, std::string> uartBitGridFrom(const OptionMap& resolved, uint64_t sample_rate_milli_hz);
 
 std::expected<uint64_t, std::string> gridOrigin(const WordSpan& word, const BitGrid& grid);
 DerivedBit gridBit(const WordSpan& word, const BitGrid& grid, uint64_t origin, uint32_t i);
@@ -63,18 +56,12 @@ std::expected<void, std::string> forEachGridBit(const WordSpan& word, const BitG
   return {};
 }
 
-std::expected<std::vector<DerivedBit>, std::string> gridBits(const WordSpan& word, const BitGrid& grid);
-
 struct ClockEdgesRule {
   std::string_view clock_name;
   std::string_view data_name;
   std::string_view count_option;
   uint32_t count = 0;
 };
-
-inline constexpr ClockEdgesRule kSpiMosiRule{"clk", "mosi", "wordsize", 0};
-inline constexpr ClockEdgesRule kSpiMisoRule{"clk", "miso", "wordsize", 0};
-inline constexpr ClockEdgesRule kI2cByteRule{"scl", "sda", "", 8};
 
 inline constexpr uint32_t kMaxEdgeBits = 64;
 
@@ -105,8 +92,5 @@ std::expected<void, std::string> forEachEdgeBit(const WordSpan& word, const Cloc
   for (uint32_t i = 0; i < read->count; ++i) f(edgeBit(*read, i));
   return {};
 }
-
-std::expected<std::vector<DerivedBit>, std::string> edgeBits(const WordSpan& word, const ClockEdges& edges,
-                                                             const SignalView& view);
 
 }

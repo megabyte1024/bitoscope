@@ -13,7 +13,6 @@ bool placementIsVisible(const WindowPlacement& placement, std::span<const Screen
   if (!placement.position.has_value()) {
     return false;
   }
-  // WHY: Use 64-bit arithmetic: a corrupt placement near INT32_MAX must not overflow.
   const int64_t left = placement.position->x;
   const int64_t top = placement.position->y;
   const int64_t right = left + placement.width;
@@ -62,7 +61,6 @@ WindowRectPlan windowRectPlan(const std::optional<WindowPlacement>& placement,
 std::optional<std::string> placementRejectionNote(const WindowPlacement& placement,
                                                    std::span<const ScreenRect> workAreas) {
   if (!placement.position.has_value()) {
-    // WHY: A placement without a position is never rejected: there is nothing to check and its saved size is still used.
     return std::nullopt;
   }
   if (placementIsVisible(placement, workAreas)) {

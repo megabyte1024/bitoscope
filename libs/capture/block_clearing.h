@@ -24,9 +24,12 @@ class SystemClearingThreads final : public ClearingThreads {
   std::thread start(std::function<void()> work) override;
 };
 
-void clearBlocks(std::span<const std::span<uint8_t>> blocks, uint32_t workers, ClearingThreads& threads);
-void clearBlocks(std::span<const std::span<uint8_t>> blocks, uint32_t workers);
+using EndAskedFn = std::function<bool()>;
 
-void commitBlocks(std::span<const std::span<uint8_t>> blocks, uint32_t workers, ClearingThreads& threads);
+bool clearBlocks(std::span<const std::span<uint8_t>> blocks, uint32_t workers, ClearingThreads& threads,
+                 const EndAskedFn& end_asked = {});
+
+bool commitBlocks(std::span<const std::span<uint8_t>> blocks, uint32_t workers, ClearingThreads& threads,
+                  const EndAskedFn& end_asked = {});
 
 }

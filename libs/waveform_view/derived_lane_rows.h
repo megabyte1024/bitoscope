@@ -52,62 +52,68 @@ struct WordBits {
   std::uint32_t count = 0;
 };
 
-std::expected<void, std::string> deriveWord(const AnnotationGroups& groups, const DerivedRows& derived,
-                                            const DerivedRowSource& source, std::size_t group, std::size_t index,
-                                            WordBits& out);
-std::expected<void, std::string> deriveWord(AnnotationReader& reader, const DerivedRows& derived,
+std::expected<void, std::string> deriveWord(const annotation_groups::AnnotationGroups& groups,
+                                            const DerivedRows& derived, const DerivedRowSource& source,
+                                            std::size_t group, std::size_t index, WordBits& out);
+std::expected<void, std::string> deriveWord(annotation_groups::AnnotationReader& reader, const DerivedRows& derived,
                                             const DerivedRowSource& source, std::size_t group, std::size_t index,
                                             WordBits& out);
 
-std::expected<void, std::string> appendDerivedBits(const AnnotationGroups& groups, const AnnotationRange& range,
+std::expected<void, std::string> appendDerivedBits(const annotation_groups::AnnotationGroups& groups,
+                                                   const annotation_groups::AnnotationRange& range,
                                                    const DerivedRows& derived, const DerivedRowSource& source,
                                                    std::uint64_t begin, std::uint64_t end,
                                                    std::vector<decode::Annotation>& out);
-std::expected<void, std::string> appendDerivedBits(AnnotationReader& reader, const AnnotationRange& range,
+std::expected<void, std::string> appendDerivedBits(annotation_groups::AnnotationReader& reader,
+                                                   const annotation_groups::AnnotationRange& range,
                                                    const DerivedRows& derived, const DerivedRowSource& source,
                                                    std::uint64_t begin, std::uint64_t end,
                                                    std::vector<decode::Annotation>& out);
 
-std::vector<RowClass> laneRowClassPairs(const AnnotationGroups& groups, const DerivedRows& derived);
-std::vector<std::uint32_t> laneRowClasses(const AnnotationGroups& groups, const DerivedRows& derived,
+std::vector<annotation_groups::RowClass> laneRowClassPairs(const annotation_groups::AnnotationGroups& groups,
+                                                           const DerivedRows& derived);
+std::vector<std::uint32_t> laneRowClasses(const annotation_groups::AnnotationGroups& groups, const DerivedRows& derived,
                                           std::uint32_t row);
 
-std::size_t laneRangeCount(const AnnotationGroups& groups, const AnnotationRange& range, const DerivedRows& derived,
+std::size_t laneRangeCount(const annotation_groups::AnnotationGroups& groups,
+                           const annotation_groups::AnnotationRange& range, const DerivedRows& derived,
                            std::uint64_t begin, std::uint64_t end);
-std::size_t laneRangeCount(AnnotationReader& reader, const AnnotationRange& range, const DerivedRows& derived,
-                           std::uint64_t begin, std::uint64_t end);
+std::size_t laneRangeCount(annotation_groups::AnnotationReader& reader, const annotation_groups::AnnotationRange& range,
+                           const DerivedRows& derived, std::uint64_t begin, std::uint64_t end);
 
-RowSummary summarizeLaneRow(const AnnotationGroups& groups, const DerivedRows& derived, std::uint32_t row,
-                            const DecoderVisibility& visibility, double firstVisibleSample, double samplesPerPixel,
-                            std::uint32_t widthPixels);
-RowSummary summarizeLaneRow(AnnotationReader& reader, const DerivedRows& derived, std::uint32_t row,
-                            const DecoderVisibility& visibility, double firstVisibleSample, double samplesPerPixel,
-                            std::uint32_t widthPixels);
-RowSummary summarizeLaneRow(AnnotationReader& reader, const LaneCoverage& coverage, const DerivedRows& derived,
+RowSummary summarizeLaneRow(const annotation_groups::AnnotationGroups& groups, const DerivedRows& derived,
                             std::uint32_t row, const DecoderVisibility& visibility, double firstVisibleSample,
                             double samplesPerPixel, std::uint32_t widthPixels);
+RowSummary summarizeLaneRow(annotation_groups::AnnotationReader& reader, const DerivedRows& derived, std::uint32_t row,
+                            const DecoderVisibility& visibility, double firstVisibleSample, double samplesPerPixel,
+                            std::uint32_t widthPixels);
+RowSummary summarizeLaneRow(annotation_groups::AnnotationReader& reader, const LaneCoverage& coverage,
+                            const DerivedRows& derived, std::uint32_t row, const DecoderVisibility& visibility,
+                            double firstVisibleSample, double samplesPerPixel, std::uint32_t widthPixels);
 
-std::optional<decode::Annotation> laneRowAnnotationAt(const AnnotationGroups& groups, const DerivedRows& derived,
-                                                      std::uint32_t row, const DecoderVisibility& visibility,
-                                                      double firstVisibleSample, double samplesPerPixel,
-                                                      std::uint32_t widthPixels, std::uint32_t column);
-std::optional<decode::Annotation> laneRowAnnotationAt(AnnotationReader& reader, const DerivedRows& derived,
-                                                      std::uint32_t row, const DecoderVisibility& visibility,
-                                                      double firstVisibleSample, double samplesPerPixel,
-                                                      std::uint32_t widthPixels, std::uint32_t column);
+std::optional<decode::Annotation> laneRowAnnotationAt(const annotation_groups::AnnotationGroups& groups,
+                                                      const DerivedRows& derived, std::uint32_t row,
+                                                      const DecoderVisibility& visibility, double firstVisibleSample,
+                                                      double samplesPerPixel, std::uint32_t widthPixels,
+                                                      std::uint32_t column);
+std::optional<decode::Annotation> laneRowAnnotationAt(annotation_groups::AnnotationReader& reader,
+                                                      const DerivedRows& derived, std::uint32_t row,
+                                                      const DecoderVisibility& visibility, double firstVisibleSample,
+                                                      double samplesPerPixel, std::uint32_t widthPixels,
+                                                      std::uint32_t column);
 
-std::vector<RowLayout> layoutLaneRows(const AnnotationGroups& groups, const AnnotationRange& range,
-                                      const DerivedRows& derived, std::span<const decode::AnnotationRow> rows,
-                                      const DecoderVisibility& visibility, double firstVisibleSample,
-                                      double samplesPerPixel, std::uint32_t widthPixels, std::uint64_t begin,
-                                      std::uint64_t end);
-std::vector<RowLayout> layoutLaneRows(AnnotationReader& reader, const AnnotationRange& range,
-                                      const DerivedRows& derived, std::span<const decode::AnnotationRow> rows,
-                                      const DecoderVisibility& visibility, double firstVisibleSample,
-                                      double samplesPerPixel, std::uint32_t widthPixels, std::uint64_t begin,
-                                      std::uint64_t end);
+std::vector<RowLayout> layoutLaneRows(const annotation_groups::AnnotationGroups& groups,
+                                      const annotation_groups::AnnotationRange& range, const DerivedRows& derived,
+                                      std::span<const decode::AnnotationRow> rows, const DecoderVisibility& visibility,
+                                      double firstVisibleSample, double samplesPerPixel, std::uint32_t widthPixels,
+                                      std::uint64_t begin, std::uint64_t end);
+std::vector<RowLayout> layoutLaneRows(annotation_groups::AnnotationReader& reader,
+                                      const annotation_groups::AnnotationRange& range, const DerivedRows& derived,
+                                      std::span<const decode::AnnotationRow> rows, const DecoderVisibility& visibility,
+                                      double firstVisibleSample, double samplesPerPixel, std::uint32_t widthPixels,
+                                      std::uint64_t begin, std::uint64_t end);
 
-std::vector<LaneTextMark> rowTextMarks(const AnnotationGroups& groups, std::span<const LaneTextMark> marks,
-                                       std::uint32_t row);
+std::vector<LaneTextMark> rowTextMarks(const annotation_groups::AnnotationGroups& groups,
+                                       std::span<const LaneTextMark> marks, std::uint32_t row);
 
 }

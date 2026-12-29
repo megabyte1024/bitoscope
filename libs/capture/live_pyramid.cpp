@@ -3,6 +3,7 @@
  */
 
 #include "live_pyramid.h"
+#include "capture_plan.h"
 #include "run_segment.h"
 
 #include <algorithm>
@@ -10,7 +11,6 @@
 #include <cstring>
 #include <format>
 #include <limits>
-#include <optional>
 
 namespace bitoscope::capture {
 
@@ -118,8 +118,9 @@ std::expected<uint32_t, std::string> runWindowBucketBits(uint64_t first_sample, 
 }
 
 uint64_t pyramidSamplesBound(uint32_t channels, uint64_t arena_bytes) {
-  // WHY: 8 samples x 255: no LZ4 sequence decodes to more than 255 times its bytes; a new codec must keep that.
-  constexpr uint64_t kSamplesPerStoredByte = 8 * 255;
+  constexpr uint64_t kSamplesPerByte = 8;
+  constexpr uint64_t kMostThatLz4Packs = 255;
+  constexpr uint64_t kSamplesPerStoredByte = kSamplesPerByte * kMostThatLz4Packs;
   constexpr uint64_t kMax = std::numeric_limits<uint64_t>::max();
   if (channels == 0) return 0;
   const uint64_t whole = arena_bytes / channels;
@@ -160,11 +161,11 @@ std::expected<std::unique_ptr<LivePyramid>, std::string> LivePyramid::create(uin
     buckets = (buckets + kFanout - 1) / kFanout;
   }
   const uint64_t total = p->bytes_per_channel_ * channels;
-  // WHY: calloc, not value-initialized new or a vector: pages must stay untouched until a fold writes them.
   p->ones_.reset(static_cast<uint8_t*>(std::calloc(static_cast<size_t>(total), 1)));
   p->zeros_.reset(static_cast<uint8_t*>(std::calloc(static_cast<size_t>(total), 1)));
   if (!p->ones_ || !p->zeros_) {
-    return std::unexpected("out of memory for capture's pyramid (" + std::to_string(total * 2) + " bytes)");
+    return std::unexpected(
+        std::format("out of memory for capture's pyramid ({} bytes)", plan_detail::withThousands(total * 2)));
   }
   return p;
 }
@@ -243,50 +244,51 @@ bool LivePyramid::anyBit(const uint8_t* plane, uint32_t channel, const Level& le
   return false;
 }
 
-std::optional<Bucket> LivePyramid::exactRange(uint32_t channel, uint64_t begin, uint64_t end,
-                                              uint64_t available) const {
-  if (channel >= channels_ || begin >= end || end > available) return std::nullopt;
-  if (begin % kBucket != 0 || end % kBucket != 0) return std::nullopt;
-  Bucket out;
-  uint64_t s = begin;
-  while (s < end) {
-    size_t level = 0;
-    uint64_t width = kBucket;
-    while (level + 1 < levels_.size() && s % (width * kFanout) == 0 && s + width * kFanout <= end) {
-      width *= kFanout;
-      ++level;
+uint8_t LivePyramid::exactRange(uint32_t channel, uint64_t begin, uint64_t end, uint64_t available) const {
+  constexpr uint8_t kBoth = kBucketHasOne | kBucketHasZero;
+  if (channel >= channels_ || begin >= end || end > available) return 0;
+  if (begin % kBucket != 0 || end % kBucket != 0) return 0;
+  uint8_t holds = 0;
+  uint64_t first = begin / kBucket;
+  uint64_t last = end / kBucket;
+  for (size_t level = 0; holds != kBoth; ++level) {
+    const uint64_t first_parent = (first + kFanout - 1) / kFanout;
+    const uint64_t last_parent = last / kFanout;
+    if (level + 1 == levels_.size() || first_parent >= last_parent) {
+      return holds | heldIn(channel, levels_[level], first, last);
     }
-    const Level& l = levels_[level];
-    const uint64_t bucket = s / width;
-    if (bucket < l.buckets) {
-      if (!out.has_one) out.has_one = anyBit(ones_.get(), channel, l, bucket, bucket);
-      if (!out.has_zero) out.has_zero = anyBit(zeros_.get(), channel, l, bucket, bucket);
-    }
-    s += width;
-    if (out.has_one && out.has_zero) break;
+    holds |= heldIn(channel, levels_[level], first, first_parent * kFanout);
+    if (holds != kBoth) holds |= heldIn(channel, levels_[level], last_parent * kFanout, last);
+    first = first_parent;
+    last = last_parent;
   }
-  return out;
+  return holds;
+}
+
+uint8_t LivePyramid::heldIn(uint32_t channel, const Level& level, uint64_t from, uint64_t to) const {
+  to = (std::min)(to, level.buckets);
+  if (from >= to) return 0;
+  return static_cast<uint8_t>((anyBit(ones_.get(), channel, level, from, to - 1) ? kBucketHasOne : 0) |
+                              (anyBit(zeros_.get(), channel, level, from, to - 1) ? kBucketHasZero : 0));
 }
 
 std::expected<void, std::string> LivePyramid::summary(uint32_t channel, uint64_t begin, uint64_t end,
                                                       uint64_t available, std::span<Bucket> out) const {
   if (channel >= channels_) {
-    return std::unexpected("channel " + std::to_string(channel) + " does not exist: this pyramid has " +
-                           std::to_string(channels_));
+    return std::unexpected(std::format("channel {} does not exist: this pyramid has {}", channel, channels_));
   }
   if (available == 0) return std::unexpected("nothing has been captured yet");
   if (out.empty()) return std::unexpected("summary needs at least one column");
-  if (begin >= end) return std::unexpected("range [" + std::to_string(begin) + ", " + std::to_string(end) + ") is empty");
+  if (begin >= end) return std::unexpected(std::format("range [{}, {}) is empty", begin, end));
   if (end > available) {
-    return std::unexpected("range ends at " + std::to_string(end) + " but only " + std::to_string(available) +
-                           " samples have been captured");
+    return std::unexpected(std::format("range ends at {} but only {} samples have been captured", end, available));
   }
   const uint64_t range = end - begin;
   const uint64_t columns = out.size();
   const uint64_t width = range / columns;
   if (width < kBucket) {
-    return std::unexpected("columns of " + std::to_string(width) +
-                           " samples are narrower than pyramid's 256-sample base bucket: read segments directly");
+    return std::unexpected(std::format("columns of {} samples are narrower than pyramid's 256-sample base bucket: "
+                                       "read segments directly", width));
   }
   size_t level = 0;
   uint64_t bucket_width = kBucket;

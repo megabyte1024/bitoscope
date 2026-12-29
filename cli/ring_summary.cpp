@@ -10,10 +10,12 @@
 #include <utility>
 
 #include "display_text.h"
+#include "numbers_as_text.h"
 
 namespace bitoscope::cli {
 
 namespace br = bitoscope::bulk_ring;
+using display_text::withThousands;
 
 std::expected<std::unique_ptr<RingSummary>, std::string> RingSummary::start(br::BulkRing& ring,
                                                                              std::string driver_device_id, LineFn emit,
@@ -92,20 +94,25 @@ void RingSummary::count(const br::ChunkHeader& header) {
     line = countLineLocked();
     last_line_ = t;
   }
-  // WHY: Emit outside lock: slow console must not hold up totals() on another thread.
   if (emit_) emit_(line);
 }
 
-void RingSummary::run() {
-  const auto finish = [this](RingSummaryEnd why) {
-    {
-      std::lock_guard lock(mutex_);
-      end_.store(why, std::memory_order_release);
-    }
-    ended_cv_.notify_all();
-  };
+void RingSummary::run() noexcept {
+  RingSummaryEnd end = RingSummaryEnd::ReaderFailed;
+  try {
+    end = readUntilEnd();
+  } catch (...) {
+    ring_.close();
+  }
+  {
+    std::lock_guard lock(mutex_);
+    end_.store(end, std::memory_order_release);
+  }
+  ended_cv_.notify_all();
+}
+
+RingSummaryEnd RingSummary::readUntilEnd() {
   while (!stop_.load(std::memory_order_acquire)) {
-    // WHY: Busy reader must keep heartbeat fresh too: wait() refreshes it only while ring is empty.
     ring_.heartbeat();
     br::Poll poll = ring_.wait(ring_.nowMs() + config_.wait_slice_ms);
     switch (poll.status) {
@@ -116,25 +123,22 @@ void RingSummary::run() {
         (void)ring_.release();
         break;
       case br::PollStatus::Ended:
-        finish(RingSummaryEnd::Ended);
-        return;
+        return RingSummaryEnd::Ended;
       case br::PollStatus::Failed: {
         const br::FailedRecord record = ring_.failedRecord();
         if (emit_) {
           emit_(std::format("[{}] la.acquisition: driver could not deliver from sample {} on ({} samples lost): {}",
-                            driver_device_id_, record.at_sample, record.lost_samples,
+                            driver_device_id_, withThousands(record.at_sample), withThousands(record.lost_samples),
                             bitoscope::display_text::displayText(record.reason)));
         }
-        finish(RingSummaryEnd::Failed);
-        return;
+        return RingSummaryEnd::Failed;
       }
       case br::PollStatus::Invalid:
         if (emit_) emit_(std::format("[{}] la.acquisition: bulk ring broke its protocol: {}", driver_device_id_, poll.error));
-        finish(RingSummaryEnd::Invalid);
-        return;
+        return RingSummaryEnd::Invalid;
     }
   }
-  finish(RingSummaryEnd::Stopped);
+  return RingSummaryEnd::Stopped;
 }
 
 RingSummaryTotals RingSummary::finish(std::chrono::milliseconds limit) {
@@ -174,15 +178,18 @@ RingSummaryTotals RingSummary::finish(std::chrono::milliseconds limit) {
       case RingSummaryEnd::Invalid:
         how = "bulk ring broke its protocol";
         break;
+      case RingSummaryEnd::ReaderFailed:
+        how = "program could not read on";
+        break;
       case RingSummaryEnd::Stopped:
       case RingSummaryEnd::Running:
-        how = std::format("stream had not ended {} ms after STOP", limit.count());
+        how = std::format("stream had not ended {} ms after STOP", withThousands(static_cast<uint64_t>(limit.count())));
         break;
     }
     totals_line = std::format("[{}] la.acquisition: in all {} chunk(s), {} samples, next index {}", driver_device_id_,
-                              t.chunks, t.samples, t.next_sample);
-    if (t.missing_samples != 0) totals_line += std::format(", {} samples MISSING", t.missing_samples);
-    totals_line += "; " + how;
+                              withThousands(t.chunks), withThousands(t.samples), withThousands(t.next_sample));
+    if (t.missing_samples != 0) totals_line += std::format(", {} samples MISSING", withThousands(t.missing_samples));
+    totals_line += std::format("; {}", how);
   }
   if (emit_) {
     if (!count_line.empty()) emit_(count_line);

@@ -11,6 +11,7 @@
 #include <new>
 #include <utility>
 
+#include "free_worker.h"
 #include "heap_trim.h"
 
 namespace bitoscope::gui_session_file {
@@ -50,7 +51,7 @@ std::expected<LoadedPanel, std::string> panelOf(hdf5::LoadedDevice device, std::
           index, *meta.short_reason));
     }
     o.kind = kindOf(*reason);
-    capture::MemoryShortfall s;
+    capture::Shortfall s;
     s.requested_samples = meta.requested_samples;
     s.stored_samples = meta.stored_samples;
     s.requested_post_trigger_samples = meta.requested_post_trigger_samples;
@@ -70,7 +71,8 @@ std::expected<LoadedPanel, std::string> panelOf(hdf5::LoadedDevice device, std::
   o.extent = {0, meta.stored_samples};
   o.device = meta.device;
   o.captureId = meta.capture_id;
-  o.buffer = std::make_shared<capture::RawCaptureBuffer>(std::move(device.buffer));
+  o.triggerText = std::move(meta.trigger_text);
+  o.buffer = free_worker::sharedFreedElsewhere(std::make_unique<capture::RawCaptureBuffer>(std::move(device.buffer)));
 
   p.device = meta.device;
   p.sampleRateMilliHz = meta.sample_rate_milli_hz;
@@ -78,6 +80,7 @@ std::expected<LoadedPanel, std::string> panelOf(hdf5::LoadedDevice device, std::
   p.decoderSetup = meta.decoder_setup;
   p.decoderPresentation = std::move(meta.decoder_presentation);
   p.decoderVersions = std::move(meta.decoder_versions);
+  p.edits = meta.edits;
   p.warnings = meta.warnings;
 
   std::uint32_t highest = 0;
@@ -115,8 +118,6 @@ std::expected<LoadedPanel, std::string> panelOf(hdf5::LoadedDevice device, std::
         }
       }
     }
-    // WHY: Lane arrangement stays text here: decoder lanes are named by decoder keys that only the GUI can resolve
-    // after it rebuilds the decoders.
     if (view.lane_order) p.laneOrderText = *view.lane_order;
     if (view.channel_names.size() == meta.channels.size()) {
       for (std::size_t k = 0; k < meta.channels.size(); ++k) {

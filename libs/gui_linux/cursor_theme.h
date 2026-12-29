@@ -4,9 +4,6 @@
 
 #pragma once
 
-// WHY: GLFW's Wayland backend never asks the compositor for its cursor theme: without XCURSOR_THEME/SIZE its fallback
-// theme has no resize cursors and is small; this decides the values to set before glfwInit().
-
 #include <cstdint>
 #include <optional>
 #include <string>

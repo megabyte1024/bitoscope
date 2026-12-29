@@ -8,6 +8,7 @@
 #include <array>
 #include <bit>
 #include <cstring>
+#include <format>
 #include <new>
 
 #include "channel_pack.h"
@@ -69,8 +70,7 @@ void renderPeriod(ReplayContent content, uint64_t seed, uint32_t c, std::vector<
 }
 
 std::string wrongSize(uint64_t num_samples, size_t got, uint64_t want) {
-  return "pattern: " + std::to_string(num_samples) + " samples take " + std::to_string(want) +
-         " bytes, but span holds " + std::to_string(got);
+  return std::format("pattern: {} samples take {} bytes, but span holds {}", num_samples, want, got);
 }
 
 }
@@ -128,8 +128,7 @@ std::expected<PatternStream, std::string> PatternStream::build(ReplayContent con
     return std::unexpected(std::string("channel mask selects no channels"));
   }
   if (chunk_samples == 0 || chunk_samples % 8 != 0) {
-    return std::unexpected("chunk size must be nonzero multiple of 8 samples, got " +
-                           std::to_string(chunk_samples));
+    return std::unexpected(std::format("chunk size must be nonzero multiple of 8 samples, got {}", chunk_samples));
   }
   PatternStream s;
   s.encoding_ = encoding;
@@ -143,16 +142,15 @@ std::expected<PatternStream, std::string> PatternStream::build(ReplayContent con
   const size_t n = phys.size();
   if (marker.has_value()) {
     if (marker->physical_channel > 31) {
-      return std::unexpected("marker: channel " + std::to_string(marker->physical_channel) +
-                             " is not channel (0 to 31)");
+      return std::unexpected(std::format("marker: channel {} is not channel (0 to 31)", marker->physical_channel));
     }
     if (((channel_mask >> marker->physical_channel) & 1u) == 0) {
-      return std::unexpected("marker: channel " + std::to_string(marker->physical_channel) +
-                             " is not one of capture's channels");
+      return std::unexpected(std::format("marker: channel {} is not one of capture's channels",
+                                         marker->physical_channel));
     }
     if (marker->at_sample == 0 || marker->at_sample > kMaxMarkerSample) {
-      return std::unexpected("marker: marker sample must be from 1 to " + std::to_string(kMaxMarkerSample) +
-                             ", got " + std::to_string(marker->at_sample));
+      return std::unexpected(std::format("marker: marker sample must be from 1 to {}, got {}", kMaxMarkerSample,
+                                         marker->at_sample));
     }
     s.marker_ = marker;
     s.marker_wire_channel_ = static_cast<uint32_t>(
@@ -210,11 +208,10 @@ std::expected<PatternStream, std::string> PatternStream::build(ReplayContent con
       }
     }
   } catch (const std::bad_alloc&) {
-    return std::unexpected(std::string(content == ReplayContent::Noise ? "noise" : "pattern") +
-                           ": cannot allocate " + std::to_string(n) + "-channel " +
-                           (content == ReplayContent::Noise ? "noise" : "pulse-train") + " table (" +
-                           std::to_string(p * n) + " bytes" + (marker.has_value() ? ", twice for marker" : "") +
-                           ")");
+    return std::unexpected(std::format("{}: cannot allocate {}-channel {} table ({} bytes{})",
+                                       content == ReplayContent::Noise ? "noise" : "pattern", n,
+                                       content == ReplayContent::Noise ? "noise" : "pulse-train", p * n,
+                                       marker.has_value() ? ", twice for marker" : ""));
   }
   return s;
 }
@@ -248,12 +245,10 @@ void PatternStream::copyOut(const std::vector<uint8_t>& table, uint64_t first, u
 std::expected<void, std::string> PatternStream::writeAt(uint64_t first_sample, uint64_t num_samples,
                                                        std::span<uint8_t> out) const {
   if (num_samples == 0 || num_samples % 8 != 0) {
-    return std::unexpected("pattern: chunk is nonzero multiple of 8 samples, got " +
-                           std::to_string(num_samples));
+    return std::unexpected(std::format("pattern: chunk is nonzero multiple of 8 samples, got {}", num_samples));
   }
   if (first_sample % 8 != 0) {
-    return std::unexpected("pattern: chunk starts on multiple of 8 samples, got " +
-                           std::to_string(first_sample));
+    return std::unexpected(std::format("pattern: chunk starts on multiple of 8 samples, got {}", first_sample));
   }
   const uint64_t want = payloadBytes(num_samples);
   if (out.size() != want) {

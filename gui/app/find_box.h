@@ -31,7 +31,7 @@ struct FindBox {
   bool selectAll = false;
   int focusFrames = 0;
   float width = 0.0f;
-  std::unique_ptr<gui_decode::FindSearch> search;
+  std::shared_ptr<gui_decode::FindSearch> search;
 
   bool ownsKeys() const { return open && (fieldActive || focusFrames > 0); }
 };

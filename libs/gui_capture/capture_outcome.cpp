@@ -4,13 +4,28 @@
 
 #include "capture_outcome.h"
 
+#include <string_view>
+#include <utility>
+
+#include "trigger_json.h"
+
 namespace bitoscope::gui_capture {
 
-CaptureOutcome outcomeOf(const std::expected<bitoscope::acquisition::SessionResult, std::string>& result) {
+namespace {
+
+std::string withoutIntro(const std::string& error) {
+  constexpr std::string_view kIntro = "capture failed and nothing was saved - ";
+  return error.starts_with(kIntro) ? error.substr(kIntro.size()) : error;
+}
+
+}
+
+CaptureOutcome outcomeOf(const std::expected<bitoscope::acquisition::SessionResult, std::string>& result,
+                         std::string_view triggerName, std::string_view triggerNote) {
   CaptureOutcome outcome;
   if (!result.has_value()) {
     outcome.kind = OutcomeKind::Failed;
-    outcome.message = result.error();
+    outcome.message = withoutIntro(result.error());
     return outcome;
   }
   if (result->devices.empty()) {
@@ -29,18 +44,26 @@ CaptureOutcome outcomeOf(const std::expected<bitoscope::acquisition::SessionResu
     outcome.triggerSampleIndex = device.session->triggerSampleIndex();
   }
   outcome.requestedPreTriggerSamples = device.requested_pre_trigger_samples;
-  outcome.shortfall = device.memory_shortfall;
+  outcome.shortfall = device.shortfall;
   outcome.device = device.device;
   outcome.captureId = device.summary.capture_id;
   outcome.sentProperties = device.properties;
-  if (!device.memory_shortfall.has_value()) {
+  if (device.trigger_row) {
+    const trigger_file::TriggerFile made{std::string(triggerName), std::string(triggerNote), *device.trigger_row};
+    if (auto text = trigger_file::captureTriggerText(made)) {
+      outcome.triggerText = std::move(*text);
+    } else {
+      outcome.triggerWarning = text.error();
+    }
+  }
+  if (!device.shortfall.has_value()) {
     outcome.kind = OutcomeKind::Complete;
     outcome.storedSamples = device.requested_samples;
     outcome.requestedPostTriggerSamples = device.requested_post_trigger_samples;
     outcome.storedPostTriggerSamples = device.requested_post_trigger_samples;
     return outcome;
   }
-  const bitoscope::capture::MemoryShortfall& shortfall = *device.memory_shortfall;
+  const bitoscope::capture::Shortfall& shortfall = *device.shortfall;
   switch (shortfall.reason) {
     case bitoscope::capture::ShortReason::Memory:
       outcome.kind = OutcomeKind::ShortMemory;

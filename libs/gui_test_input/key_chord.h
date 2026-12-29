@@ -14,6 +14,4 @@ namespace bitoscope::gui_test_input {
 
 std::expected<KeyChord, std::string> parseKeyChord(std::string_view text);
 
-std::string_view keyName(KeyId key);
-
 }

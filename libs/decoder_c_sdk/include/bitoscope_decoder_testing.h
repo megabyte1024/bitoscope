@@ -55,6 +55,11 @@ typedef struct bitoscope_settled {
 size_t bitoscope_settled_count(const bitoscope_annotations* out);
 const bitoscope_settled* bitoscope_settled_at(const bitoscope_annotations* out, size_t index);
 
+int bitoscope_tell_annotations(bitoscope_annotations* out, uint64_t late_samples);
+
+size_t bitoscope_told_count(const bitoscope_annotations* out);
+const bitoscope_settled* bitoscope_told_at(const bitoscope_annotations* out, size_t index);
+
 int bitoscope_collect_items(bitoscope_annotations* out, const bitoscope_job_output* outputs, size_t num_outputs);
 
 size_t bitoscope_item_count(const bitoscope_annotations* out, uint32_t output);
@@ -111,12 +116,17 @@ typedef struct bitoscope_test_job {
    * their enable options "no", annotations ordered by begin, then row. 1: the decoder's annotations as it emitted
    * them, options as given. */
   int as_emitted;
+  /* IMPLEMENT: 1: as a trigger runs it: bitoscope_told_at(bitoscope_test_output(run), i) gives each mark up to which
+   * everything was told. A result after it that ends at or before it came too late: your decoder answers more with
+   * bitoscope_reply_late_samples(), or emits it sooner. */
+  int tell;
 } bitoscope_test_job;
 
 bitoscope_test_run* bitoscope_test_decode(const bitoscope_test_plugin* plugin, const bitoscope_test_capture* capture,
                                           const bitoscope_test_job* job);
 const char* bitoscope_test_error(const bitoscope_test_run* run);
 uint64_t bitoscope_test_look_ahead_samples(const bitoscope_test_run* run);
+uint64_t bitoscope_test_late_samples(const bitoscope_test_run* run);
 size_t bitoscope_test_annotation_count(const bitoscope_test_run* run);
 const bitoscope_annotation* bitoscope_test_annotation_at(const bitoscope_test_run* run, size_t index);
 size_t bitoscope_test_item_count(const bitoscope_test_run* run, const char* output);

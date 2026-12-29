@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <format>
 
 namespace bitoscope::waveform_capture_source {
 
@@ -31,22 +32,21 @@ uint64_t LiveTailWaveformSource::sampleRateMilliHz() const { return stored_.samp
 std::expected<void, std::string> LiveTailWaveformSource::summary(uint32_t channel, uint64_t begin, uint64_t end,
                                                                  std::span<wv::ColumnSummary> out) const {
   if (!reachesTail(end)) return stored_.summary(channel, begin, end, out);
-  if (channel >= channelCount()) return std::unexpected("channel " + std::to_string(channel) + " does not exist");
+  if (channel >= channelCount()) return std::unexpected(std::format("channel {} does not exist", channel));
   const uint64_t block = summaryBlockSamples();
   if (block == 0) return std::unexpected(std::string("this capture builds no pyramid"));
   if (out.empty()) return std::unexpected(std::string("summary needs at least one column"));
   if (begin >= end) {
-    return std::unexpected("range [" + std::to_string(begin) + ", " + std::to_string(end) + ") is empty");
+    return std::unexpected(std::format("range [{}, {}) is empty", begin, end));
   }
   if (end > tailEnd()) {
-    return std::unexpected("range ends at " + std::to_string(end) + " but only " + std::to_string(tailEnd()) +
-                           " samples have been captured");
+    return std::unexpected(std::format("range ends at {} but only {} samples have been captured", end, tailEnd()));
   }
   const uint64_t range = end - begin;
   const uint64_t columns = out.size();
   if (range / columns < block) {
-    return std::unexpected("columns of " + std::to_string(range / columns) +
-                           " samples are narrower than pyramid's base bucket: read segments directly");
+    return std::unexpected(std::format("columns of {} samples are narrower than pyramid's base bucket: read segments "
+                                       "directly", range / columns));
   }
   for (uint64_t j = 0; j < columns; ++j) {
     const uint64_t s = begin + range / columns * j + range % columns * j / columns;
@@ -62,13 +62,14 @@ uint64_t LiveTailWaveformSource::summaryBlockPhase() const { return stored_.summ
 
 uint64_t LiveTailWaveformSource::summaryPendingBefore() const { return stored_.summaryPendingBefore(); }
 
-std::optional<wv::ColumnSummary> LiveTailWaveformSource::blockRange(uint32_t channel, uint64_t begin,
-                                                                    uint64_t end) const {
+wv::SeenLevels LiveTailWaveformSource::blockRange(uint32_t channel, uint64_t begin, uint64_t end) const {
   if (!reachesTail(end)) return stored_.blockRange(channel, begin, end);
   const uint64_t block = summaryBlockSamples();
-  if (channel >= channelCount() || block == 0 || begin >= end || end > tailEnd()) return std::nullopt;
-  if (begin % block != 0 || end % block != 0) return std::nullopt;
-  return exactRange(channel, begin, end);
+  if (channel >= channelCount() || block == 0 || begin >= end || end > tailEnd()) return wv::SeenLevels::Unknown;
+  if (begin % block != 0 || end % block != 0) return wv::SeenLevels::Unknown;
+  const wv::ColumnSummary seen = exactRange(channel, begin, end);
+  if (seen.has_zero && seen.has_one) return wv::SeenLevels::Both;
+  return seen.has_one ? wv::SeenLevels::One : wv::SeenLevels::Zero;
 }
 
 bool LiveTailWaveformSource::level(uint32_t channel, uint64_t sample) const {
@@ -76,30 +77,37 @@ bool LiveTailWaveformSource::level(uint32_t channel, uint64_t sample) const {
   return tail_.level(channel, sample);
 }
 
-std::optional<uint64_t> LiveTailWaveformSource::nextEdge(uint32_t channel, uint64_t from) const {
-  if (tail_.count == 0) return stored_.nextEdge(channel, from);
-  if (from >= tail_.first_sample) return nextInTail(channel, tail_.level(channel, from), from + 1);
-  if (const auto edge = stored_.nextEdge(channel, from); edge && *edge < tail_.first_sample) return edge;
-  return nextInTail(channel, stored_.level(channel, from), tail_.first_sample);
+std::optional<uint64_t> LiveTailWaveformSource::nextEdgeBefore(uint32_t channel, uint64_t from,
+                                                               uint64_t limit) const {
+  if (tail_.count == 0) return stored_.nextEdgeBefore(channel, from, limit);
+  if (from >= tail_.first_sample) return nextInTail(channel, tail_.level(channel, from), from + 1, limit);
+  if (const auto edge = stored_.nextEdgeBefore(channel, from, (std::min)(limit, tail_.first_sample))) return edge;
+  if (limit <= tail_.first_sample) return std::nullopt;
+  return nextInTail(channel, stored_.level(channel, from), tail_.first_sample, limit);
 }
 
-std::optional<uint64_t> LiveTailWaveformSource::previousEdge(uint32_t channel, uint64_t from) const {
-  if (tail_.count == 0) return stored_.previousEdge(channel, from);
+std::optional<uint64_t> LiveTailWaveformSource::previousEdgeAfter(uint32_t channel, uint64_t from,
+                                                                  uint64_t floor) const {
+  if (tail_.count == 0) return stored_.previousEdgeAfter(channel, from, floor);
   from = (std::min)(from, tailEnd() - 1);
-  if (from < tail_.first_sample) return stored_.previousEdge(channel, from);
+  if (from < tail_.first_sample) return stored_.previousEdgeAfter(channel, from, floor);
   const bool current = tail_.level(channel, from);
-  if (const auto other = lastInTail(channel, current, from)) return *other + 1;
-  if (tail_.first_sample == 0) return std::nullopt;
+  if (const auto other = lastInTail(channel, current, from)) {
+    return *other + 1 > floor ? std::optional(*other + 1) : std::nullopt;
+  }
+  if (tail_.first_sample <= floor) return std::nullopt;
   if (stored_.level(channel, tail_.first_sample - 1) != current) return tail_.first_sample;
-  return stored_.previousEdge(channel, tail_.first_sample - 1);
+  return stored_.previousEdgeAfter(channel, tail_.first_sample - 1, floor);
 }
 
 bool LiveTailWaveformSource::reachesTail(uint64_t end) const { return tail_.count != 0 && end > tail_.first_sample; }
 
 uint64_t LiveTailWaveformSource::tailEnd() const { return tail_.first_sample + tail_.count; }
 
-std::optional<uint64_t> LiveTailWaveformSource::nextInTail(uint32_t channel, bool level, uint64_t begin) const {
-  const uint64_t stop = tail_.count;
+std::optional<uint64_t> LiveTailWaveformSource::nextInTail(uint32_t channel, bool level, uint64_t begin,
+                                                           uint64_t limit) const {
+  if (limit <= begin) return std::nullopt;
+  const uint64_t stop = (std::min)(limit, tailEnd()) - tail_.first_sample;
   const uint64_t at = begin - tail_.first_sample;
   const uint64_t flip = level ? ~uint64_t{0} : 0;
   for (uint64_t w = at / kWordSamples; w * kWordSamples < stop; ++w) {
@@ -128,8 +136,7 @@ std::optional<uint64_t> LiveTailWaveformSource::lastInTail(uint32_t channel, boo
 
 wv::ColumnSummary LiveTailWaveformSource::exactRange(uint32_t channel, uint64_t begin, uint64_t end) const {
   const bool first = level(channel, begin);
-  const std::optional<uint64_t> edge = nextEdge(channel, begin);
-  if (edge && *edge < end) return wv::ColumnSummary{true, true};
+  if (nextEdgeBefore(channel, begin, end)) return wv::ColumnSummary{true, true};
   return wv::ColumnSummary{!first, first};
 }
 

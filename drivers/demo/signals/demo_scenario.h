@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -47,18 +48,15 @@ struct DemoFrame {
 inline std::expected<DemoFrame, std::string> renderDemoFrame(uint64_t sample_rate_hz) {
   namespace ch = demo_channel;
   if (sample_rate_hz < 1'000'000) {
-    return std::unexpected("sample rate " + std::to_string(sample_rate_hz) +
-                            " Hz is too low for demo scenario: its SPI and I2C traffic needs at "
-                            "least 1 MHz");
+    return std::unexpected(std::format("sample rate {} Hz is too low for demo scenario: its SPI and I2C traffic needs "
+                                       "at least 1 MHz", sample_rate_hz));
   }
-  if (sample_rate_hz > 500'000'000) {
-    return std::unexpected("sample rate " + std::to_string(sample_rate_hz) +
-                            " Hz is above 500 MHz, maximum for demo scenario (device ceiling: 4 channels x 500 MHz)");
+  if (sample_rate_hz > 1'400'000'000) {
+    return std::unexpected(std::format("sample rate {} Hz is above 1.4 GHz, maximum for demo scenario", sample_rate_hz));
   }
   if (sample_rate_hz % 62'500 != 0) {
-    return std::unexpected("sample rate must be multiple of 62500 Hz so 16 us counter step "
-                            "and 32 us divider fall on whole samples, got " +
-                            std::to_string(sample_rate_hz));
+    return std::unexpected(std::format("sample rate must be multiple of 62500 Hz so 16 us counter step and 32 us "
+                                       "divider fall on whole samples, got {}", sample_rate_hz));
   }
   const uint64_t frame_samples = sample_rate_hz * kDemoFrameMicros / 1'000'000;
   const auto us = [&](uint64_t micros) -> SampleIndex { return sample_rate_hz * micros / 1'000'000; };

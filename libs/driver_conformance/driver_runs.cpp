@@ -8,9 +8,11 @@
 #include <array>
 #include <condition_variable>
 #include <cstdint>
+#include <format>
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <stop_token>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -27,8 +29,6 @@ using Clock = std::chrono::steady_clock;
 constexpr std::size_t kMaxInterfaceBytes = 256;
 constexpr uint64_t kHandshakeRequest = 1;
 
-std::string millis(std::chrono::milliseconds wait) { return std::to_string(wait.count()) + " ms"; }
-
 class RunTimer {
  public:
   enum class Phase { awaitingReply, ending };
@@ -38,9 +38,13 @@ class RunTimer {
     bool killed = false;
   };
 
-  RunTimer(host::PluginProcess& process, Phase phase, std::chrono::milliseconds wait,
-           std::chrono::milliseconds exitWait)
-      : process_(process), phase_(phase), wait_(wait), exitWait_(exitWait), deadline_(Clock::now() + wait) {
+  RunTimer(host::PluginProcess& process, Phase phase, const ConformanceOptions& options)
+      : process_(process),
+        end_(options.end),
+        phase_(phase),
+        wait_(options.timeout),
+        exitWait_(options.exitWait),
+        deadline_(Clock::now() + wait_) {
     thread_ = std::thread([this] { run(); });
   }
 
@@ -78,15 +82,23 @@ class RunTimer {
   }
 
  private:
+  void waitForChange(std::unique_lock<std::mutex>& lock, const std::stop_token& end) {
+    const Clock::time_point until = deadline_;
+    cv_.wait_until(lock, end, until, [this, until] { return done_ || deadline_ != until; });
+  }
+
   void run() {
     std::unique_lock lock(mutex_);
+    bool endSeen = false;
     while (!done_) {
-      if (Clock::now() < deadline_) {
-        cv_.wait_until(lock, deadline_);
+      const bool endsNow = !endSeen && end_.stop_requested();
+      if (!endsNow && Clock::now() < deadline_) {
+        waitForChange(lock, endSeen ? std::stop_token() : end_);
         continue;
       }
-      if (phase_ == Phase::awaitingReply) {
-        outcome_.replyTimedOut = true;
+      if (endsNow || phase_ == Phase::awaitingReply) {
+        endSeen = endSeen || endsNow;
+        outcome_.replyTimedOut = !endsNow;
         phase_ = Phase::ending;
         deadline_ = Clock::now() + exitWait_;
         lock.unlock();
@@ -102,8 +114,9 @@ class RunTimer {
   }
 
   host::PluginProcess& process_;
+  const std::stop_token end_;
   std::mutex mutex_;
-  std::condition_variable cv_;
+  std::condition_variable_any cv_;
   Phase phase_;
   std::chrono::milliseconds wait_;
   std::chrono::milliseconds exitWait_;
@@ -138,22 +151,22 @@ InterfaceRun runInterface(const ConformanceOptions& options) {
   const std::string who = "--interface";
   auto started = startDriver(options, {who}, who);
   if (!started) {
-    run.problems.push_back(who + " could not start: " + started.error());
+    run.problems.push_back(std::format("{} could not start: {}", who, started.error()));
     return run;
   }
   host::PluginProcess& process = **started;
-  RunTimer timer(process, RunTimer::Phase::ending, options.timeout, options.exitWait);
+  RunTimer timer(process, RunTimer::Phase::ending, options);
   std::array<uint8_t, 64> buffer{};
   for (;;) {
     auto got = process.fromPlugin().read(buffer);
     if (!got) {
-      run.problems.push_back(who + " output broke off: " + got.error());
+      run.problems.push_back(std::format("{} output broke off: {}", who, got.error()));
       break;
     }
     if (*got == 0) break;
     run.output.append(reinterpret_cast<const char*>(buffer.data()), *got);
     if (run.output.size() > kMaxInterfaceBytes) {
-      run.problems.push_back(who + " wrote more than " + std::to_string(kMaxInterfaceBytes) + " bytes");
+      run.problems.push_back(std::format("{} wrote more than {} bytes", who, kMaxInterfaceBytes));
       process.kill();
       break;
     }
@@ -161,9 +174,10 @@ InterfaceRun runInterface(const ConformanceOptions& options) {
   run.exitCode = process.waitForExit(options.exitWait);
   const RunTimer::Outcome outcome = timer.finish();
   if (outcome.killed) {
-    run.problems.push_back(who + " did not finish within " + millis(options.timeout) + "; it was ended");
+    run.problems.push_back(std::format("{} did not finish within {}; it was ended", who,
+                                       host::waitedText(options.timeout)));
   } else if (!run.exitCode) {
-    run.problems.push_back(who + " wrote its answer but did not exit");
+    run.problems.push_back(std::format("{} wrote its answer but did not exit", who));
   }
   run.output = trimmed(std::move(run.output));
   return run;
@@ -173,43 +187,45 @@ ListRun runList(const ConformanceOptions& options, const std::string& label) {
   ListRun run;
   auto started = startDriver(options, modeArguments("--list", options.connection), label);
   if (!started) {
-    run.problems.push_back(label + " could not start: " + started.error());
+    run.problems.push_back(std::format("{} could not start: {}", label, started.error()));
     return run;
   }
   host::PluginProcess& process = **started;
-  RunTimer timer(process, RunTimer::Phase::ending, options.timeout, options.exitWait);
+  RunTimer timer(process, RunTimer::Phase::ending, options);
   ipc::FrameReader reader(process.fromPlugin());
   auto first = reader.next();
   if (!first) {
-    run.problems.push_back(label + " output broke off: " + first.error().message);
+    run.problems.push_back(std::format("{} output broke off: {}", label, first.error().message));
   } else if (!first->has_value()) {
-    run.problems.push_back(label + " wrote no device list");
+    run.problems.push_back(std::format("{} wrote no device list", label));
   } else if (auto envelope = ipc::decodeEnvelope(**first); !envelope) {
-    run.problems.push_back(label + " wrote message that does not decode: " + envelope.error().message);
+    run.problems.push_back(std::format("{} wrote message that does not decode: {}", label, envelope.error().message));
   } else if (auto* list = std::get_if<ipc::DeviceList>(&envelope->body); list == nullptr) {
-    run.problems.push_back(label + " wrote something other than device list");
+    run.problems.push_back(std::format("{} wrote something other than device list", label));
   } else {
     run.list = std::move(*list);
   }
   if (first && first->has_value()) {
     auto second = reader.next();
-    if (second && second->has_value()) run.problems.push_back(label + " wrote more than its one device list");
+    if (second && second->has_value()) run.problems.push_back(std::format("{} wrote more than its one device list",
+                                                                          label));
   }
   const std::optional<int> code = process.waitForExit(options.exitWait);
   const RunTimer::Outcome outcome = timer.finish();
   if (outcome.killed) {
-    run.problems.push_back(label + " did not finish within " + millis(options.timeout) + "; it was ended");
+    run.problems.push_back(std::format("{} did not finish within {}; it was ended", label,
+                                       host::waitedText(options.timeout)));
   } else if (!code) {
-    run.problems.push_back(label + " wrote its device list but did not exit");
+    run.problems.push_back(std::format("{} wrote its device list but did not exit", label));
   } else if (*code != 0) {
-    run.problems.push_back(label + " exited with code " + std::to_string(*code));
+    run.problems.push_back(std::format("{} {}", label, host::exitText(*code)));
   }
   return run;
 }
 
 DeviceRun runDevice(const ConformanceOptions& options, const std::string& deviceId) {
   DeviceRun run;
-  const std::string who = "--device " + deviceId;
+  const std::string who = std::format("--device {}", deviceId);
   std::vector<std::string> mode = modeArguments("--device", options.connection);
   std::vector<std::string> arguments;
   arguments.push_back(std::move(mode.front()));
@@ -217,11 +233,11 @@ DeviceRun runDevice(const ConformanceOptions& options, const std::string& device
   std::move(mode.begin() + 1, mode.end(), std::back_inserter(arguments));
   auto started = startDriver(options, std::move(arguments), who);
   if (!started) {
-    run.problems.push_back(who + " could not start: " + started.error());
+    run.problems.push_back(std::format("{} could not start: {}", who, started.error()));
     return run;
   }
   host::PluginProcess& process = **started;
-  RunTimer timer(process, RunTimer::Phase::awaitingReply, options.timeout, options.exitWait);
+  RunTimer timer(process, RunTimer::Phase::awaitingReply, options);
   bool answered = false;
   const auto endHandshake = [&] {
     answered = true;
@@ -232,10 +248,10 @@ DeviceRun runDevice(const ConformanceOptions& options, const std::string& device
   const ipc::Handshake offer{ipc::kProtocolMajor, ipc::kProtocolMajor, ipc::kProtocolMinor, {}};
   auto bytes = ipc::encodeEnvelope(ipc::Envelope{kHandshakeRequest, offer});
   if (!bytes) {
-    run.problems.push_back(who + ": handshake could not be encoded: " + bytes.error());
+    run.problems.push_back(std::format("{}: handshake could not be encoded: {}", who, bytes.error()));
     endHandshake();
-  } else if (auto wrote = ipc::FrameWriter(process.toPlugin()).write(*bytes); !wrote) {
-    run.problems.push_back(who + ": handshake could not be sent: " + wrote.error().message);
+  } else if (auto wrote = host::writeFrame(process, *bytes, Clock::now() + options.timeout); !wrote) {
+    run.problems.push_back(std::format("{}: handshake could not be sent: {}", who, wrote.error().message));
     endHandshake();
   }
 
@@ -243,13 +259,13 @@ DeviceRun runDevice(const ConformanceOptions& options, const std::string& device
   for (;;) {
     auto frame = reader.next();
     if (!frame) {
-      run.problems.push_back(who + " output broke off: " + frame.error().message);
+      run.problems.push_back(std::format("{} output broke off: {}", who, frame.error().message));
       break;
     }
     if (!frame->has_value()) break;
     auto envelope = ipc::decodeEnvelope(**frame);
     if (!envelope) {
-      run.problems.push_back(who + " wrote message that does not decode: " + envelope.error().message);
+      run.problems.push_back(std::format("{} wrote message that does not decode: {}", who, envelope.error().message));
       continue;
     }
     if (auto* progress = std::get_if<ipc::OpenProgress>(&envelope->body)) {
@@ -261,17 +277,16 @@ DeviceRun runDevice(const ConformanceOptions& options, const std::string& device
       }
     } else if (auto* reply = std::get_if<ipc::HandshakeReply>(&envelope->body)) {
       if (envelope->requestId != kHandshakeRequest) {
-        run.problems.push_back(who + " answered request " + std::to_string(envelope->requestId) +
-                               ", which host never sent");
+        run.problems.push_back(std::format("{} answered request {}, which host never sent", who, envelope->requestId));
       } else if (run.reply) {
-        run.problems.push_back(who + " answered handshake twice");
+        run.problems.push_back(std::format("{} answered handshake twice", who));
       } else {
         run.reply = std::move(*reply);
         if (!answered) endHandshake();
       }
     } else if (auto* refusal = std::get_if<ipc::Refusal>(&envelope->body);
                refusal != nullptr && envelope->requestId == kHandshakeRequest && !run.reply) {
-      run.problems.push_back(who + " refused handshake message: " + refusal->message);
+      run.problems.push_back(std::format("{} refused handshake message: {}", who, refusal->message));
       if (!answered) endHandshake();
     }
   }
@@ -279,17 +294,21 @@ DeviceRun runDevice(const ConformanceOptions& options, const std::string& device
   run.exitCode = process.waitForExit(options.exitWait);
   const RunTimer::Outcome outcome = timer.finish();
   if (outcome.replyTimedOut) {
-    run.problems.push_back(who + " gave no handshake reply within " + millis(options.timeout));
+    run.problems.push_back(std::format("{} gave no handshake reply within {}", who, host::waitedText(options.timeout)));
   } else if (!run.reply && !answered) {
-    run.problems.push_back(who + " ended its output without handshake reply");
+    run.problems.push_back(std::format(
+        "{} ended its output without handshake reply{}", who,
+        run.exitCode ? std::format("; it {}", host::exitText(*run.exitCode)) : std::string()));
   }
   if (outcome.killed) {
-    run.exitProblem = who + " did not end within " + millis(options.exitWait) + " after its input closed; it was ended";
+    run.exitProblem = std::format("{} did not end within {} after its input closed; it was ended", who,
+                                  host::waitedText(options.exitWait));
   } else if (!run.exitCode) {
-    run.exitProblem = who + " did not end within " + millis(options.exitWait) + " after its output ended";
+    run.exitProblem = std::format("{} did not end within {} after its output ended", who,
+                                  host::waitedText(options.exitWait));
     process.kill();
   } else if (*run.exitCode != 0 && run.reply && run.reply->accepted) {
-    run.exitProblem = who + " exited with code " + std::to_string(*run.exitCode) + " after its input closed";
+    run.exitProblem = std::format("{} {} after its input closed", who, host::exitText(*run.exitCode));
   }
   return run;
 }

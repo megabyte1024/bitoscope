@@ -1,0 +1,11 @@
+{
+  "bitoscope_trigger": 1,
+  "name": "SPI command 9F after chip select",
+  "note": "Demo driver, SPI A. First byte after CS falls is 9F (read ID).",
+  "lines": {"CS": 3, "CLK": 4, "MOSI": 5},
+  "decoders": {"flash": {"decoder": "spi", "cs": "CS", "clk": "CLK", "mosi": "MOSI"}},
+  "steps": [
+    {"edge": "CS", "direction": "falling"},
+    {"decoded": "flash", "row": "MOSI", "items": ["9F"], "start": "first", "while": {"CS": "low"}}
+  ]
+}

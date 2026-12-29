@@ -5,6 +5,8 @@
 #include "script_state.h"
 
 #include <cstring>
+#include <format>
+#include <new>
 
 extern "C" {
 #include <lauxlib.h>
@@ -22,9 +24,15 @@ namespace {
 
 std::string popError(lua_State* L) {
   const char* m = lua_tostring(L, -1);
-  std::string message = m != nullptr ? m : std::string("(error is ") + luaL_typename(L, -1) + " value)";
+  std::string message = m != nullptr ? m : std::format("(error is {} value)", luaL_typename(L, -1));
   lua_pop(L, 1);
   return message;
+}
+
+int called(lua_State* L, int arguments, int results) {
+  const int status = lua_pcall(L, arguments, results, 0);
+  if (status == LUA_ERRMEM) throw std::bad_alloc();
+  return status;
 }
 
 int setUp(lua_State* L) {
@@ -47,10 +55,10 @@ int setUp(lua_State* L) {
 
 std::expected<ScriptState, std::string> ScriptState::create() {
   lua_State* L = luaL_newstate();
-  if (L == nullptr) return std::unexpected("Lua state could not be made: out of memory");
+  if (L == nullptr) throw std::bad_alloc();
   ScriptState state(L);
   lua_pushcfunction(L, &setUp);
-  if (lua_pcall(L, 0, 2, 0) != LUA_OK) return std::unexpected("Lua state could not be set up: " + popError(L));
+  if (called(L, 0, 2) != LUA_OK) return std::unexpected(std::format("Lua state could not be set up: {}", popError(L)));
   state.record_ref_ = luaL_ref(L, LUA_REGISTRYINDEX);
   state.env_ref_ = luaL_ref(L, LUA_REGISTRYINDEX);
   if (state.record_ref_ == LUA_REFNIL || state.env_ref_ == LUA_REFNIL) {
@@ -83,13 +91,13 @@ namespace {
 
 std::expected<void, std::string> loadAndCall(lua_State* L, int env_ref, std::string_view chunk_name,
                                              std::string_view text, int results) {
-  const std::string name = "@" + std::string(chunk_name);
+  const std::string name = std::format("@{}", chunk_name);
   if (luaL_loadbufferx(L, text.data(), text.size(), name.c_str(), "t") != LUA_OK) {
     return std::unexpected(popError(L));
   }
   lua_rawgeti(L, LUA_REGISTRYINDEX, env_ref);
   lua_setfenv(L, -2);
-  if (lua_pcall(L, 0, results, 0) != LUA_OK) return std::unexpected(popError(L));
+  if (called(L, 0, results) != LUA_OK) return std::unexpected(popError(L));
   return {};
 }
 
@@ -113,14 +121,11 @@ std::expected<std::vector<std::string>, std::string> ScriptState::evaluate(std::
   for (int i = top + 1; i <= lua_gettop(L_); ++i) {
     const int type = lua_type(L_, i);
     if (type == LUA_TSTRING || type == LUA_TNUMBER) {
-      // WHY: Number is converted in a copy: lua_tolstring converts the stack value in place and would change the number.
-      lua_pushvalue(L_, i);
       size_t size = 0;
-      const char* s = lua_tolstring(L_, -1, &size);
+      const char* s = lua_tolstring(L_, i, &size);
       out.emplace_back(s, size);
-      lua_pop(L_, 1);
     } else {
-      out.emplace_back(std::string("(") + lua_typename(L_, type) + ")");
+      out.emplace_back(std::format("({})", lua_typename(L_, type)));
     }
   }
   lua_settop(L_, top);

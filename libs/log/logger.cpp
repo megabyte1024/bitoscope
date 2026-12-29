@@ -4,8 +4,6 @@
 
 #include "logger.h"
 
-#include <atomic>
-
 namespace bitoscope::log {
 
 Logger::Logger(size_t ringCapacity, std::unique_ptr<LogFileSink> fileSink)
@@ -22,18 +20,6 @@ void Logger::log(LogLevel level, std::string_view source, std::string_view messa
     fileSink_->write(record);
   }
   ring_.push(std::move(record));
-}
-
-namespace {
-std::atomic<Logger*> g_globalLogger{nullptr};
-}
-
-void setGlobalLogger(Logger* logger) {
-  g_globalLogger.store(logger, std::memory_order_release);
-}
-
-Logger* globalLogger() {
-  return g_globalLogger.load(std::memory_order_acquire);
 }
 
 }

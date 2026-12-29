@@ -8,6 +8,7 @@
 #include <exception>
 #include <numeric>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "dense_span.h"
@@ -58,7 +59,6 @@ FrameRender renderRows(std::uint32_t channels, std::span<const std::uint32_t> ro
   FrameRender out;
   out.errors.assign(channels, std::string());
 
-  // WHY: Sorted and unique: a row listed twice could land in two lanes, and lanes must not share a channel.
   std::vector<std::uint32_t> order;
   order.reserve(rows.size());
   for (const std::uint32_t c : rows) {
@@ -74,15 +74,15 @@ FrameRender renderRows(std::uint32_t channels, std::span<const std::uint32_t> ro
   lanes = (std::min)(lanes, count);
   out.lanes = lanes;
 
-  // WHY: Each element is written only by the lane that owns its channel, so no lock is needed.
   std::vector<std::uint8_t> drawn(channels, 0);
+  static_assert(std::is_same_v<decltype(drawn)::reference, decltype(drawn)::value_type&>,
+                "lanes write neighboring elements at same time, so no two may share a byte as in std::vector<bool>");
 
   const auto renderOne = [&](std::uint32_t c) {
     if (std::optional<std::string> error = renderRow(c)) out.errors[c] = std::move(*error);
     drawn[c] = 1;
   };
 
-  // WHY: Lanes get contiguous, disjoint ranges of the rows: no two lanes pass one channel to the source.
   const auto laneBody = [&](std::uint32_t lane) {
     const auto first = static_cast<std::uint32_t>(std::uint64_t{count} * lane / lanes);
     const auto last = static_cast<std::uint32_t>(std::uint64_t{count} * (lane + 1) / lanes);

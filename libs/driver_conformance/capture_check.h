@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -23,8 +24,9 @@ std::span<const Rule> captureRules();
 struct CaptureCheckOptions {
   std::filesystem::path driver;
   host::StderrLineFn onDriverStderr;
-  std::optional<uint64_t> inactivityTimeoutMsForTest;
-  std::optional<uint64_t> stopSamplesForTest;
+  std::stop_token end{};
+  std::optional<uint64_t> inactivityTimeoutMsForTest{};
+  std::optional<uint64_t> stopSamplesForTest{};
 };
 
 struct CaptureCheck {

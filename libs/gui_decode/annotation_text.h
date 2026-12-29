@@ -13,7 +13,7 @@
 
 namespace bitoscope::gui_decode {
 
-std::string annotationText(const bitoscope::waveform_view::AnnotationGroups& groups,
+std::string annotationText(const bitoscope::annotation_groups::AnnotationGroups& groups,
                            const std::vector<bitoscope::decode::AnnotationClass>& classes,
                            const bitoscope::decode::Annotation& annotation,
                            const bitoscope::decode::OptionMap& options,

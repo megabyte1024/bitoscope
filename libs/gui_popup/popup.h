@@ -4,11 +4,7 @@
 
 #pragma once
 
-// WHY: Dear ImGui names a popup by the CURRENT window's GetID, so OpenPopup and BeginPopup in different
-// windows miss each other.
-
 #include <cstdint>
-#include <functional>
 #include <string_view>
 
 #include <imgui.h>
@@ -31,8 +27,9 @@ bool begin(std::string_view name, ImGuiWindowFlags flags = ImGuiWindowFlags_None
 bool beginModal(std::string_view name, const char* title, bool* openFlag = nullptr,
                 ImGuiWindowFlags flags = ImGuiWindowFlags_None);
 
-bool rightAlignedButton(const char* label);
+ImGuiID popupOverCaller();
+inline bool onTop() { return popupOverCaller() == 0; }
 
-bool combo(const char* id, const char* preview, const ImVec4* previewTextColor, const std::function<void()>& items);
+bool rightAlignedButton(const char* label);
 
 }

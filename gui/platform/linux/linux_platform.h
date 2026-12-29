@@ -2,7 +2,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-// WHY: Namespace is linux_platform, not linux: GCC predefines the macro linux with GNU extensions, making it 1.
 #pragma once
 
 #include <imgui.h>
@@ -24,6 +23,7 @@
 #include <vector>
 
 #include "color_scheme_watcher.h"
+#include "file_chooser_dialog.h"
 #include "platform_services.h"
 #include "vulkan_device.h"
 
@@ -48,6 +48,8 @@ struct TrackedPlacement {
   TrackedRect normal;
   bool maximized = false;
   bool fullScreen = false;
+
+  void keepNormalFromNowOn() { fullScreen = true; }
 };
 
 class LinuxPlatformServices final : public PlatformServices {
@@ -57,6 +59,8 @@ class LinuxPlatformServices final : public PlatformServices {
 
   bool systemUsesDarkTheme() override;
 
+  std::optional<SystemCursor> systemCursor() override;
+
   std::vector<std::string> preferredUiLanguages() override;
 
   std::vector<std::string> serialPorts() override;
@@ -64,10 +68,6 @@ class LinuxPlatformServices final : public PlatformServices {
   void setWindowFrameDark(bool dark) override;
 
   std::filesystem::path executableDirectory() override;
-
-  std::filesystem::path configDirectory() override;
-
-  std::filesystem::path preferencesFile() override;
 
   std::optional<gui_prefs::WindowPlacement> windowPlacement() override;
 
@@ -90,22 +90,22 @@ class LinuxPlatformServices final : public PlatformServices {
 
   std::optional<std::filesystem::path> systemFontFile() override;
 
-  std::expected<std::optional<std::filesystem::path>, std::string> askSavePath(const FileDialog& dialog) override;
+  std::expected<void, std::string> openFolder(const std::filesystem::path& folder) override;
+  std::expected<std::optional<gui_file_work::ChosenFile>, std::string> askSavePath(const FileDialog& dialog) override;
   std::expected<std::optional<std::filesystem::path>, std::string> askOpenPath(const FileDialog& dialog) override;
 
-  void setDialogPump(std::function<bool()> pump);
-
-  bool saveNeedsReplaceQuestion(const std::filesystem::path& path) override;
+  void setDialogPump(DialogPump pump);
 
   std::vector<std::string> takeNotes();
 
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-  void setPreferencesFile(std::filesystem::path file);
   void setTestDialogAnswers(bitoscope::gui_test_input::DialogAnswers* answers,
                             std::function<void(std::string_view)> log);
 #endif
 
  private:
+  std::filesystem::path systemConfigDirectory() override;
+
   struct Texture {
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -120,13 +120,11 @@ class LinuxPlatformServices final : public PlatformServices {
   TrackedPlacement* placement_;
   ColorSchemeWatcher& colorScheme_;
   WaveformRenderer* waveform_;
-  std::function<bool()> dialogPump_;
-  gui_linux::SaveAnswer lastSave_;
+  DialogPump dialogPump_;
   std::map<ImTextureID, Texture> textures_;
   std::mutex notesMutex_;
   std::vector<std::string> notes_;
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-  std::optional<std::filesystem::path> preferencesFileOverride_;
   bitoscope::gui_test_input::DialogAnswers* testDialogAnswers_ = nullptr;
   std::function<void(std::string_view)> testDialogLog_;
 #endif

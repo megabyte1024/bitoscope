@@ -6,6 +6,7 @@ target_include_directories(bitoscope_demo_signal_sources INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
+target_link_libraries(bitoscope_demo_signal_sources INTERFACE bitoscope_pulse_runs)
 target_compile_features(bitoscope_demo_signal_sources INTERFACE cxx_std_23)
 
 add_library(bitoscope_demo_signal_pattern STATIC

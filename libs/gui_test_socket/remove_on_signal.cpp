@@ -19,16 +19,14 @@ namespace {
 
 constexpr std::array<int, 3> kSignals{SIGTERM, SIGINT, SIGHUP};
 
-// WHY: Written only while no handler of ours is installed, so the handler never sees a half-written path.
 char removalPath[kMaxRemovalPath + 1] = {};
 
 struct sigaction previous[kSignals.size()] = {};
 bool installed[kSignals.size()] = {};
 bool armed = false;
-std::mutex armMutex;  // WHY: arm and disarm only; never taken by the signal handler
+std::mutex armMutex;
 
-// WHY: Handler may call only async-signal-safe functions (unlink, sigaction, raise); no allocation, no streams.
-void removeAndEnd(int signal) {
+void removeAndEndAsyncSignalSafe(int signal) {
   const int savedErrno = errno;
   unlink(removalPath);
   struct sigaction fallback {};
@@ -75,10 +73,10 @@ std::expected<std::vector<int>, std::string> armFileRemovalOnSignal(std::string_
     }
     const bool isDefault = (now.sa_flags & SA_SIGINFO) == 0 && now.sa_handler == SIG_DFL;
     if (!isDefault) {
-      continue;  // WHY: Signal ignored or handled elsewhere is left alone: removing the file under a live server breaks the hook.
+      continue;
     }
     struct sigaction ours {};
-    ours.sa_handler = removeAndEnd;
+    ours.sa_handler = removeAndEndAsyncSignalSafe;
     sigemptyset(&ours.sa_mask);
     for (const int other : kSignals) {
       sigaddset(&ours.sa_mask, other);

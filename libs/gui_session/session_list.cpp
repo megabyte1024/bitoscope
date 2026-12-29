@@ -12,7 +12,8 @@ namespace bitoscope::gui_session {
 
 bool Session::waitsForDevice() const {
   return deviceState == DeviceState::Lost &&
-         (unavailable == DeviceUnavailable::Busy || unavailable == DeviceUnavailable::FirmwareLoading);
+         (unavailable == DeviceUnavailable::Busy || unavailable == DeviceUnavailable::FirmwareLoading ||
+          unavailable == DeviceUnavailable::DriverEnded);
 }
 
 const std::string& Session::tabTitle() const {
@@ -49,8 +50,6 @@ std::string SessionList::nextFreeName(const NameMaker& makeName) const {
     return std::ranges::any_of(sessions_,
                                [&name](const Session& session) { return session.name == name; });
   };
-  // WHY: With n sessions at most n of the first n + 1 candidate names are taken, so n + 1 tries always find a
-  // free one.
   const std::uint64_t tries = sessions_.size() + 1;
   for (std::uint64_t n = 1; n <= tries; ++n) {
     std::string name = makeName(n);
@@ -148,46 +147,6 @@ StartStop SessionList::startStopAction(SessionId id) const {
   return session != nullptr && session->running ? StartStop::Stop : StartStop::Start;
 }
 
-StartStop SessionList::toggleRunning(SessionId id) {
-  if (Session* session = findMutable(id)) {
-    session->running = !session->running;
-  }
-  return startStopAction(id);
-}
-
-bool SessionList::canSave(SessionId id) const {
-  const Session* session = find(id);
-  return session != nullptr && !session->running;
-}
-
-bool SessionList::canStartStopActive() const {
-  return active_.has_value() && find(*active_) != nullptr;
-}
-
-bool SessionList::canSaveActive() const {
-  return active_.has_value() && canSave(*active_);
-}
-
-std::string reasonText(const DeviceDisabledReason& reason) {
-  switch (reason.kind) {
-    case DeviceReasonKind::Busy:
-      return std::format("In use by {}", reason.detail);
-    case DeviceReasonKind::Lost:
-      return std::format("Device lost: {}", reason.detail);
-    case DeviceReasonKind::Waiting:
-      return std::format("Waiting for device: {}", reason.detail);
-    case DeviceReasonKind::NoDevice:
-      return "No device";
-    case DeviceReasonKind::Connecting:
-      return "Connecting to device";
-    case DeviceReasonKind::OpenedFromFile:
-      return std::format("Opened from file: {}", reason.detail);
-    case DeviceReasonKind::Updating:
-      return "Firmware update runs on device";
-  }
-  return {};  // WHY: A switch over an enum class with no default keeps MSVC /W4 quiet and flags a future unhandled case.
-}
-
 void SessionList::setDeviceUpdating(std::string_view driver, std::string_view deviceId, bool updating) {
   for (Session& s : sessions_) {
     if (s.device.has_value() && s.device->driver == driver && s.device->id == deviceId) {
@@ -217,6 +176,16 @@ bool SessionList::startCapture(SessionId id) {
   Session* s = findMutable(id);
   s->running = true;
   return true;
+}
+
+bool SessionList::deviceCaptures(SessionId id) const {
+  const Session* s = find(id);
+  if (s == nullptr || !s->device.has_value()) {
+    return s != nullptr && s->running;
+  }
+  return std::ranges::any_of(sessions_, [&](const Session& other) {
+    return other.running && other.device.has_value() && *other.device == *s->device;
+  });
 }
 
 void SessionList::endCapture(SessionId id) {
@@ -318,20 +287,9 @@ bool SessionList::canStart(SessionId id) const {
   return !startDisabledReason(id).has_value();
 }
 
-std::optional<DeviceDisabledReason> SessionList::stopDisabledReason(SessionId id) const {
-  const Session* s = find(id);
-  if (s == nullptr || !s->running) {
-    return std::nullopt;
-  }
-  if (s->deviceState == DeviceState::Lost) {
-    return DeviceDisabledReason{.kind = DeviceReasonKind::Lost, .detail = s->lostReason, .unavailable = s->unavailable};
-  }
-  return std::nullopt;
-}
-
 bool SessionList::canStop(SessionId id) const {
   const Session* s = find(id);
-  return s != nullptr && s->running && !stopDisabledReason(id).has_value();
+  return s != nullptr && s->running;
 }
 
 }

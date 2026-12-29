@@ -8,7 +8,11 @@
 #include <cmath>
 #include <set>
 
+#include "column_of_sample.h"
+
 namespace bitoscope::waveform_view {
+
+using annotation_groups::RowClass;
 
 double hexagonPointDepth(double width, double rowHeight, double maxPointDepth) {
   const double widest = (std::min)(rowHeight / 2.0, (std::max)(0.0, maxPointDepth));
@@ -39,8 +43,6 @@ AnnotationSpan annotationSpanColumns(const Viewport& columns, std::uint64_t begi
   const double lowest = -kRowMarkOverhangColumns;
   const double highest = widthColumns + kRowMarkOverhangColumns;
   const auto edge = [&](std::uint64_t sample) {
-    // WHY: Far ends are decided from the fractional position: an end that far away is held at the overhang whatever
-    // column holds it.
     const double fractional = columns.sampleToPixel(static_cast<double>(sample));
     if (fractional <= lowest - 1.0) return lowest;
     if (fractional >= highest + 1.0) return highest;
@@ -71,8 +73,8 @@ std::vector<RowMark> layoutAnnotationRow(std::span<const decode::Annotation> ann
   for (std::size_t i = 0; i < annotations.size(); ++i) {
     const decode::Annotation& a = annotations[i];
     if (a.row != row) continue;
-    const double x0 = (static_cast<double>(a.begin) - firstVisibleSample) / samplesPerPixel;
-    const double x1 = (static_cast<double>(a.end) - firstVisibleSample) / samplesPerPixel;
+    const double x0 = columnOfSample(a.begin, firstVisibleSample, samplesPerPixel);
+    const double x1 = columnOfSample(a.end, firstVisibleSample, samplesPerPixel);
     if (!(x1 > 0.0) || !(x0 < width) || !(x1 > x0)) continue;
     if (x1 - x0 < 1.0) {
       const double column = std::clamp(std::floor((x0 + x1) / 2.0), 0.0, width - 1.0);

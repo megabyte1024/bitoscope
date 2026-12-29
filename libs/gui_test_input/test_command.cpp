@@ -461,6 +461,9 @@ std::expected<Command, std::string> parseCommand(std::string_view line) {
   if (word == "capture") {
     return noArguments("capture", args, command::Capture{});
   }
+  if (word == "trigger") {
+    return noArguments("trigger", args, command::Trigger{});
+  }
   if (word == "wait-until") {
     return parseWaitUntil(args);
   }
@@ -501,6 +504,7 @@ std::string_view commandName(const Command& command) {
     std::string_view operator()(const command::DialogOpen&) const { return "dialog-open"; }
     std::string_view operator()(const command::DialogCancel&) const { return "dialog-cancel"; }
     std::string_view operator()(const command::Capture&) const { return "capture"; }
+    std::string_view operator()(const command::Trigger&) const { return "trigger"; }
     std::string_view operator()(const command::WaitUntil&) const { return "wait-until"; }
     std::string_view operator()(const command::FrameMark&) const { return "frame-mark"; }
     std::string_view operator()(const command::FrameTimesQuery&) const { return "frame-times"; }

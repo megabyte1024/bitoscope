@@ -21,11 +21,4 @@ std::string_view annotationRoleName(AnnotationRole role) {
   return index < kNames.size() ? kNames[index] : kNames[0];
 }
 
-std::optional<AnnotationRole> annotationRoleNamed(std::string_view name) {
-  for (std::size_t i = 0; i < kNames.size(); ++i) {
-    if (kNames[i] == name) return static_cast<AnnotationRole>(i);
-  }
-  return std::nullopt;
-}
-
 }

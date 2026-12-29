@@ -5,9 +5,12 @@
 #include "decoder_plugin_pool.h"
 
 #include <algorithm>
+#include <format>
 #include <mutex>
 #include <utility>
 #include <vector>
+
+#include "each_on_own_thread.h"
 
 namespace bitoscope::decoder_host {
 
@@ -92,21 +95,27 @@ void MemberPool::end() {
     });
   }
   home_.reset();
+  host::eachOnOwnThread(dropped, [](Member& member) { member.reset(); });
 }
 
 std::expected<MemberPool, std::string> MemberPool::create(Start start, Ended ended, size_t max_idle) {
+  MemberPool pool = startingNone(std::move(start), std::move(ended), max_idle);
+  auto first = pool.home_->start({});
+  if (!first) return std::unexpected(std::move(first.error()));
+  pool.home_->slots.push_back({std::move(*first), false});
+  pool.home_->started = 1;
+  return pool;
+}
+
+MemberPool MemberPool::startingNone(Start start, Ended ended, size_t max_idle) {
   auto home = std::make_shared<Home>();
   home->start = std::move(start);
   home->ended = std::move(ended);
   home->max_idle = max_idle;
-  auto first = home->start();
-  if (!first) return std::unexpected(std::move(first.error()));
-  home->slots.push_back({std::move(*first), false});
-  home->started = 1;
   return MemberPool(std::move(home));
 }
 
-std::expected<MemberPool::Lease, std::string> MemberPool::take() {
+std::expected<MemberPool::Lease, std::string> MemberPool::take(std::stop_token end_program) {
   std::vector<Member> dropped;
   {
     std::lock_guard lock(home_->mutex);
@@ -124,40 +133,12 @@ std::expected<MemberPool::Lease, std::string> MemberPool::take() {
       return Lease(home_, slot->member);
     }
   }
-  auto made = home_->start();
+  auto made = home_->start(std::move(end_program));
   if (!made) return std::unexpected(std::move(made.error()));
   std::lock_guard lock(home_->mutex);
   ++home_->started;
   home_->slots.push_back({*made, true});
   return Lease(home_, std::move(*made));
-}
-
-std::expected<MemberPool::Member, std::string> MemberPool::anyLive() {
-  std::vector<Member> dropped;
-  {
-    std::lock_guard lock(home_->mutex);
-    Member busy_one;
-    for (auto slot = home_->slots.begin(); slot != home_->slots.end();) {
-      const bool ended = home_->ended(slot->member);
-      if (!slot->busy && ended) {
-        dropped.push_back(std::move(slot->member));
-        slot = home_->slots.erase(slot);
-        continue;
-      }
-      if (!ended) {
-        if (!slot->busy) return slot->member;
-        if (!busy_one) busy_one = slot->member;
-      }
-      ++slot;
-    }
-    if (busy_one) return busy_one;
-  }
-  auto made = home_->start();
-  if (!made) return std::unexpected(std::move(made.error()));
-  std::lock_guard lock(home_->mutex);
-  ++home_->started;
-  home_->slots.push_back({*made, false});
-  return std::move(*made);
 }
 
 PoolCounts MemberPool::counts() const {
@@ -167,7 +148,7 @@ PoolCounts MemberPool::counts() const {
 }
 
 std::string noProcessMessage(std::string_view decoder, std::string_view why) {
-  return "decoder '" + std::string(decoder) + "': decoder plugin process could not be started: " + std::string(why);
+  return std::format("decoder '{}': decoder plugin process could not be started: {}", decoder, why);
 }
 
 std::shared_ptr<DecoderPluginClient> DecoderPluginPool::Lease::shared() const {
@@ -178,29 +159,75 @@ DecoderPluginPool::DecoderPluginPool(MemberPool members, std::string name, ipc::
     : members_(std::move(members)), name_(std::move(name)), info_(std::move(info)) {}
 
 std::expected<std::shared_ptr<DecoderPluginPool>, std::string> DecoderPluginPool::start(const std::filesystem::path& executable,
-                                                                                        PoolOptions options) {
+                                                                                        PoolOptions options,
+                                                                                        std::stop_token end_program) {
   const size_t max_idle = options.max_idle;
-  return create([executable, client = std::move(options.client)] { return DecoderPluginClient::start(executable, client); },
-                max_idle);
+  return create(
+      [executable, client = std::move(options.client)](std::stop_token end_program) {
+        return DecoderPluginClient::start(executable, client, std::move(end_program));
+      },
+      max_idle, std::move(end_program));
+}
+
+namespace {
+
+bool clientEnded(const MemberPool::Member& member) {
+  return static_cast<const DecoderPluginClient*>(member.get())->closedReason().has_value();
+}
+
+bool declaresAllOf(const ipc::decoder::DecoderFacetInfo& started, const ipc::decoder::DecoderFacetInfo& loaded) {
+  return std::ranges::all_of(loaded.decoders, [&started](const ipc::decoder::DecoderInfo& decoder) {
+    return std::ranges::find(started.decoders, decoder) != started.decoders.end();
+  });
+}
+
+DecoderPluginPool::ClientFactory startingOnly(ipc::decoder::DecoderFacetInfo loaded,
+                                              DecoderPluginPool::ClientFactory factory) {
+  return [loaded = std::move(loaded), factory = std::move(factory)](std::stop_token end_program)
+             -> std::expected<std::shared_ptr<DecoderPluginClient>, std::string> {
+    auto client = factory(std::move(end_program));
+    if (client && !declaresAllOf((*client)->info(), loaded)) {
+      return std::unexpected("decoder program has changed since it was loaded; start bitoscope again");
+    }
+    return client;
+  };
+}
+
+MemberPool::Start membersFrom(DecoderPluginPool::ClientFactory factory) {
+  return [factory = std::move(factory)](std::stop_token end_program) -> std::expected<MemberPool::Member, std::string> {
+    auto client = factory(std::move(end_program));
+    if (!client) return std::unexpected(std::move(client.error()));
+    return MemberPool::Member(std::move(*client));
+  };
+}
+
+}
+
+std::shared_ptr<DecoderPluginPool> DecoderPluginPool::startingNone(std::string name,
+                                                                   ipc::decoder::DecoderFacetInfo info,
+                                                                   ClientFactory factory) {
+  auto members = MemberPool::startingNone(membersFrom(startingOnly(info, std::move(factory))), clientEnded);
+  return std::shared_ptr<DecoderPluginPool>(
+      new DecoderPluginPool(std::move(members), std::move(name), std::move(info)));
 }
 
 std::expected<std::shared_ptr<DecoderPluginPool>, std::string> DecoderPluginPool::create(ClientFactory factory,
-                                                                                         size_t max_idle) {
-  auto members = MemberPool::create(
-      [factory = std::move(factory)]() -> std::expected<MemberPool::Member, std::string> {
-        auto client = factory();
-        if (!client) return std::unexpected(std::move(client.error()));
-        return MemberPool::Member(std::move(*client));
-      },
-      [](const MemberPool::Member& member) {
-        return static_cast<const DecoderPluginClient*>(member.get())->closedReason().has_value();
-      },
-      max_idle);
-  if (!members) return std::unexpected(std::move(members.error()));
-  auto first = members->anyLive();
+                                                                                         size_t max_idle,
+                                                                                         std::stop_token end_program) {
+  auto first = factory(std::move(end_program));
   if (!first) return std::unexpected(std::move(first.error()));
-  const auto& client = *static_cast<const DecoderPluginClient*>(first->get());
-  return std::shared_ptr<DecoderPluginPool>(new DecoderPluginPool(std::move(*members), client.name(), client.info()));
+  std::string name = (*first)->name();
+  ipc::decoder::DecoderFacetInfo info = (*first)->info();
+  auto members = MemberPool::create(
+      [next = membersFrom(startingOnly(info, std::move(factory))),
+       started = std::move(*first)](std::stop_token end_program) mutable
+      -> std::expected<MemberPool::Member, std::string> {
+        if (started) return MemberPool::Member(std::exchange(started, nullptr));
+        return next(std::move(end_program));
+      },
+      clientEnded, max_idle);
+  if (!members) return std::unexpected(std::move(members.error()));
+  return std::shared_ptr<DecoderPluginPool>(new DecoderPluginPool(std::move(*members), std::move(name), std::move(info)));
 }
 
 const ipc::decoder::DecoderInfo* DecoderPluginPool::decoder(std::string_view name) const {
@@ -210,16 +237,10 @@ const ipc::decoder::DecoderInfo* DecoderPluginPool::decoder(std::string_view nam
   return nullptr;
 }
 
-std::expected<DecoderPluginPool::Lease, std::string> DecoderPluginPool::take() {
-  auto lease = members_.take();
+std::expected<DecoderPluginPool::Lease, std::string> DecoderPluginPool::take(std::stop_token end_program) {
+  auto lease = members_.take(std::move(end_program));
   if (!lease) return std::unexpected(std::move(lease.error()));
   return Lease(std::move(*lease));
-}
-
-std::expected<ipc::decoder::CheckAnswer, std::string> DecoderPluginPool::checkJob(const ipc::decoder::JobSetup& setup) {
-  auto member = members_.anyLive();
-  if (!member) return std::unexpected(noProcessMessage(setup.decoder, member.error()));
-  return static_cast<DecoderPluginClient*>(member->get())->checkJob(setup);
 }
 
 }

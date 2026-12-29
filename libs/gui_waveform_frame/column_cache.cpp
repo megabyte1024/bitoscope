@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "channel_render.h"
+#include "edge_width.h"
 
 namespace bitoscope::gui_waveform_frame {
 
@@ -65,8 +66,8 @@ void ColumnCache::flatten(std::uint32_t channel) {
   const std::span<std::uint8_t> raw = rawRow(channel);
   const auto level = std::span<std::uint8_t>(levels_).subspan(static_cast<std::size_t>(channel) * width_, width_);
   std::copy(raw.begin(), raw.end(), level.begin());
-  // WHY: Dense runs are painted as whole solid columns on the flat level, so their width stays stable on scroll.
   if (!spans_[channel].empty()) wv::flattenDenseColumns(level, spans_[channel]);
+  wv::widenEdges(level, spans_[channel], edgeColumns_);
 }
 
 std::optional<std::string> ColumnCache::renderWhole(const wv::WaveformSource& source, std::uint32_t channel,
@@ -105,7 +106,8 @@ void ColumnCache::take(ColumnUpdate& out, FrameRender&& drawn, std::span<const s
 }
 
 ColumnUpdate ColumnCache::update(const wv::WaveformSource& source, std::span<const std::uint32_t> wanted,
-                                 const wv::Viewport& columns, gui_task_pool::TaskPool* pool) {
+                                 const wv::Viewport& columns, gui_task_pool::TaskPool* pool,
+                                 std::uint32_t edgeColumns) {
   ColumnUpdate out;
   const std::uint32_t channels = source.channelCount();
   const std::uint64_t total = source.sampleCount();
@@ -115,11 +117,12 @@ ColumnUpdate ColumnCache::update(const wv::WaveformSource& source, std::span<con
   const std::uint32_t poolLanes = pool != nullptr ? pool->lanes() : 1;
   const bool sameColumns = valid_ && firstVisibleSample_ == columns.firstVisibleSample() &&
                            samplesPerPixel_ == columns.samplesPerPixel() && width_ == width &&
-                           channels_ == channels && summaryPendingBefore_ == summaryPendingBefore;
-  // WHY: Growth keeps columns only with no summary pending: pending history columns change as its tail is stored.
+                           channels_ == channels && summaryPendingBefore_ == summaryPendingBefore &&
+                           edgeColumns_ == edgeColumns;
   const bool grew = sameColumns && total > total_ && summaryPendingBefore == 0;
   if (!sameColumns || (total != total_ && !grew)) {
     reset(columns, channels, total, summaryPendingBefore);
+    edgeColumns_ = edgeColumns;
     out.rowsMade = true;
   } else if (grew) {
     const std::uint32_t firstChanged = wv::firstColumnReachingPast(columns, total_);

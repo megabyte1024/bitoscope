@@ -3,10 +3,14 @@
 add_library(bitoscope_gui_capture STATIC
     capture_end_recorder.cpp
     capture_end_recorder.h
+    capture_history.cpp
+    capture_history.h
     capture_outcome.cpp
     capture_outcome.h
-    capture_runner.cpp
-    capture_runner.h
+    capture_run.cpp
+    capture_run.h
+    capture_saving.cpp
+    capture_saving.h
     capture_settings.cpp
     capture_trim.cpp
     capture_trim.h
@@ -17,16 +21,29 @@ add_library(bitoscope_gui_capture STATIC
     channel_names.h
     close_flow.cpp
     close_flow.h
+    count_text.h
     default_channel_colors.cpp
     default_channel_colors.h
+    device_abilities.cpp
+    device_abilities.h
     length_text.cpp
     length_text.h
     live_capture_slot.cpp
     live_capture_slot.h
     panel_capture.cpp
     panel_capture.h
+    repeat_run.cpp
+    repeat_run.h
+    run_capture.cpp
+    run_capture.h
+    save_all.cpp
+    save_all.h
     start_flow.cpp
     start_flow.h
+    start_memory.cpp
+    start_memory.h
+    unsaved_captures.cpp
+    unsaved_captures.h
     unsaved_mark.cpp
     unsaved_mark.h
     unsaved_policy.h
@@ -36,8 +53,9 @@ target_include_directories(bitoscope_gui_capture PUBLIC ${CMAKE_CURRENT_SOURCE_D
 
 find_package(Threads REQUIRED)
 target_link_libraries(bitoscope_gui_capture
-    PUBLIC bitoscope_acquisition bitoscope_gui_events bitoscope_trigger bitoscope_waveform_view
-    PRIVATE Threads::Threads
+    PUBLIC bitoscope_acquisition bitoscope_gui_events bitoscope_trigger bitoscope_trigger_file
+           bitoscope_waveform_view bitoscope_display_text
+    PRIVATE Threads::Threads bitoscope_fixed_math
 )
 
 target_compile_features(bitoscope_gui_capture PUBLIC cxx_std_23)

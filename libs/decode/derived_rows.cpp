@@ -11,6 +11,8 @@
 #include <system_error>
 #include <utility>
 
+#include "numbers_as_text.h"
+
 namespace bitoscope::decode {
 
 namespace {
@@ -60,18 +62,15 @@ std::expected<BitGrid, std::string> bitGridFrom(const BitGridRule& rule, const O
   if (sample_rate_milli_hz == 0) return std::unexpected("capture has no sample rate");
   const uint64_t last = uint64_t{rule.offset_bits} + static_cast<uint64_t>(*count);
   if (sample_rate_milli_hz > kMax / last) {
-    return std::unexpected(std::format("sample rate {} Hz is too high for bit grid", sample_rate_milli_hz / 1000));
+    return std::unexpected(
+        std::format("sample rate {} is too high for bit grid", display_text::formatFrequency(sample_rate_milli_hz)));
   }
   if (sample_rate_milli_hz < 2 * 1000 * bps) {
     return std::unexpected(
-        std::format("sample rate {} Hz is too low for {} bits per second: at least two samples per bit are needed",
-                    sample_rate_milli_hz / 1000, bps));
+        std::format("sample rate {} is too low for {} bits per second: at least two samples per bit are needed",
+                    display_text::formatFrequency(sample_rate_milli_hz), display_text::withThousands(bps)));
   }
   return BitGrid{sample_rate_milli_hz, bps, rule.offset_bits, static_cast<uint32_t>(*count), *order == "msb-first"};
-}
-
-std::expected<BitGrid, std::string> uartBitGridFrom(const OptionMap& resolved, uint64_t sample_rate_milli_hz) {
-  return bitGridFrom(kUartBitGridRule, resolved, sample_rate_milli_hz);
 }
 
 std::expected<uint64_t, std::string> gridOrigin(const WordSpan& word, const BitGrid& grid) {
@@ -86,14 +85,6 @@ DerivedBit gridBit(const WordSpan& word, const BitGrid& grid, uint64_t origin, u
   const uint64_t j = uint64_t{grid.offset_bits} + i;
   const uint32_t shift = grid.msb_first ? grid.count - 1 - i : i;
   return {origin + gridAt(grid, j), origin + gridAt(grid, j + 1), static_cast<uint8_t>((word.value >> shift) & 1u)};
-}
-
-std::expected<std::vector<DerivedBit>, std::string> gridBits(const WordSpan& word, const BitGrid& grid) {
-  std::vector<DerivedBit> out;
-  out.reserve(grid.count);
-  const std::expected<void, std::string> r = forEachGridBit(word, grid, [&](const DerivedBit& b) { out.push_back(b); });
-  if (!r) return std::unexpected(r.error());
-  return out;
 }
 
 std::expected<ClockEdges, std::string> clockEdgesFrom(const ClockEdgesRule& rule, const ChannelMap& bound,
@@ -119,6 +110,7 @@ std::expected<ClockEdges, std::string> clockEdgesFrom(const ClockEdgesRule& rule
 
 std::expected<EdgeWord, std::string> edgeWord(const WordSpan& word, const ClockEdges& edges, const SignalView& view) {
   const auto misfit = [&] {
+    if (std::string failed = view.readError(); !failed.empty()) return std::unexpected(std::move(failed));
     return std::unexpected(std::format("word at sample {} does not fit declared bit rule", word.begin));
   };
   const uint32_t c = edges.clock_channel;
@@ -133,18 +125,15 @@ std::expected<EdgeWord, std::string> edgeWord(const WordSpan& word, const ClockE
   out.end = word.end;
   out.begin[0] = word.begin;
   for (uint32_t i = 1; i < edges.count; ++i) {
-    const std::optional<uint64_t> next = view.nextEdge(c, out.begin[i - 1], direction);
-    if (!next || *next >= word.end) return misfit();
+    const std::optional<uint64_t> next = view.nextEdgeBefore(c, out.begin[i - 1], direction, word.end);
+    if (!next) return misfit();
     out.begin[i] = *next;
   }
   const uint64_t last = out.begin[edges.count - 1];
   if (last >= word.end) return misfit();
   if (word.end - last >= 3) {
-    const std::optional<uint64_t> turn = view.nextEdge(c, last, EdgeKind::Any);
-    if (turn && *turn < word.end) {
-      const std::optional<uint64_t> again = view.nextEdge(c, *turn, EdgeKind::Any);
-      if (again && *again < word.end) return misfit();
-    }
+    const std::optional<uint64_t> turn = view.nextEdgeBefore(c, last, EdgeKind::Any, word.end);
+    if (turn && view.nextEdgeBefore(c, *turn, EdgeKind::Any, word.end)) return misfit();
   }
   for (uint32_t i = 0; i < edges.count; ++i) {
     if (view.level(edges.data_channel, out.begin[i])) out.levels |= uint64_t{1} << i;
@@ -156,15 +145,6 @@ std::expected<EdgeWord, std::string> edgeWord(const WordSpan& word, const ClockE
 DerivedBit edgeBit(const EdgeWord& word, uint32_t i) {
   return {word.begin[i], i + 1 < word.count ? word.begin[i + 1] : word.end,
           static_cast<uint8_t>((word.levels >> i) & 1u)};
-}
-
-std::expected<std::vector<DerivedBit>, std::string> edgeBits(const WordSpan& word, const ClockEdges& edges,
-                                                             const SignalView& view) {
-  std::vector<DerivedBit> out;
-  const std::expected<void, std::string> r =
-      forEachEdgeBit(word, edges, view, [&](const DerivedBit& b) { out.push_back(b); });
-  if (!r) return std::unexpected(r.error());
-  return out;
 }
 
 }

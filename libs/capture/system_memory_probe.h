@@ -4,12 +4,11 @@
 
 #pragma once
 
-// WHY: Reports the OS 'available' figure, cache included: a free-list-only figure refuses nearly every Linux capture.
-
 #include <algorithm>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <format>
 #include <string>
 
 #include "cgroup_memory_limit.h"
@@ -39,8 +38,7 @@ class WindowsMemoryProbe final : public MemoryProbe {
     MEMORYSTATUSEX status{};
     status.dwLength = sizeof(status);
     if (!GlobalMemoryStatusEx(&status)) {
-      return std::unexpected("GlobalMemoryStatusEx failed, error " +
-                             std::to_string(GetLastError()));
+      return std::unexpected(std::format("GlobalMemoryStatusEx failed, error {}", GetLastError()));
     }
     return static_cast<uint64_t>(status.ullAvailPhys);
   }
@@ -48,8 +46,7 @@ class WindowsMemoryProbe final : public MemoryProbe {
     MEMORYSTATUSEX status{};
     status.dwLength = sizeof(status);
     if (!GlobalMemoryStatusEx(&status)) {
-      return std::unexpected("GlobalMemoryStatusEx failed, error " +
-                             std::to_string(GetLastError()));
+      return std::unexpected(std::format("GlobalMemoryStatusEx failed, error {}", GetLastError()));
     }
     return static_cast<uint64_t>(status.ullTotalPhys);
   }
@@ -79,7 +76,7 @@ class LinuxMemoryProbe final : public MemoryProbe {
     if (file == nullptr) return std::unexpected("cannot open /proc/meminfo");
     char line[256];
     std::expected<uint64_t, std::string> result =
-        std::unexpected(std::string("no ") + key + " line in /proc/meminfo");
+        std::unexpected(std::format("no {} line in /proc/meminfo", key));
     const size_t key_length = std::strlen(key);
     while (std::fgets(line, sizeof(line), file) != nullptr) {
       if (std::strncmp(line, key, key_length) != 0) continue;
@@ -87,7 +84,7 @@ class LinuxMemoryProbe final : public MemoryProbe {
       if (std::sscanf(line + key_length, " %llu", &kib) == 1) {
         result = static_cast<uint64_t>(kib) * 1024;
       } else {
-        result = std::unexpected(std::string("cannot parse ") + key + " line");
+        result = std::unexpected(std::format("cannot parse {} line", key));
       }
       break;
     }
@@ -109,9 +106,7 @@ class UnsupportedMemoryProbe final : public MemoryProbe {
 
  private:
   static std::unexpected<std::string> unsupported() {
-    return std::unexpected(
-        "reading free RAM is not supported on this platform yet; pass --memory-budget and "
-        "--reserve");
+    return std::unexpected("reading free RAM is not supported on this platform yet");
   }
 };
 

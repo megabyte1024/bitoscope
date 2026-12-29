@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 
-# WHY: Package builds configure with -DBITOSCOPE_GUI_TEST_HOOK=OFF: shipped program must not carry test hook.
-
 install(TARGETS bitoscope_cli RUNTIME DESTINATION .)
+install(FILES "${CMAKE_SOURCE_DIR}/share/trigger.schema.json" DESTINATION assets)
+install(DIRECTORY "${CMAKE_SOURCE_DIR}/share/triggers/" DESTINATION assets/triggers)
 
 function(bitoscope_install_license source installed_name)
   install(FILES "${CMAKE_SOURCE_DIR}/${source}" DESTINATION licenses RENAME "${installed_name}"
@@ -14,26 +14,23 @@ bitoscope_install_license("third_party/capnproto/LICENSE" "capnproto-LICENSE.txt
 bitoscope_install_license("third_party/hdf5/LICENSE" "hdf5-LICENSE.txt")
 bitoscope_install_license("third_party/zlib/LICENSE" "zlib-LICENSE.txt")
 bitoscope_install_license("third_party/lz4/lib/LICENSE" "lz4-LICENSE.txt")
+bitoscope_install_license("third_party/zstd/LICENSE" "zstd-LICENSE.txt")
 bitoscope_install_license("third_party/luajit/COPYRIGHT" "luajit-LICENSE.txt")
 bitoscope_install_license("third_party/nlohmann_json/LICENSE.MIT" "nlohmann_json-LICENSE.txt")
 
+include("${CMAKE_CURRENT_LIST_DIR}/BitoscopeInstallPlugins.cmake")
+
 get_property(_bitoscope_install_drivers GLOBAL PROPERTY BITOSCOPE_DRIVER_TARGETS)
-if(_bitoscope_install_drivers)
-  # WHY: Install whole driver output directory: it is exactly the set GUI copies, plus vcpkg's libusb DLL.
-  install(DIRECTORY "${BITOSCOPE_DRIVER_OUTPUT_DIR}/" DESTINATION drivers USE_SOURCE_PERMISSIONS)
-endif()
+bitoscope_install_plugins("${BITOSCOPE_DRIVER_OUTPUT_DIR}" drivers ${_bitoscope_install_drivers})
 
 get_property(_bitoscope_install_decoders GLOBAL PROPERTY BITOSCOPE_DECODER_PLUGIN_TARGETS)
-if(_bitoscope_install_decoders)
-  install(DIRECTORY "${BITOSCOPE_DECODER_OUTPUT_DIR}/" DESTINATION decoders USE_SOURCE_PERMISSIONS)
-endif()
+bitoscope_install_plugins("${BITOSCOPE_DECODER_OUTPUT_DIR}" decoders ${_bitoscope_install_decoders})
 
 if(BITOSCOPE_GUI_BUILT)
   install(TARGETS bitoscope_gui RUNTIME DESTINATION .)
   install(DIRECTORY "${CMAKE_SOURCE_DIR}/gui/assets/" DESTINATION assets
           PATTERN "*.desktop" EXCLUDE)
 
-  # WHY: Exec has no path: flat layout does not put bitoscope_gui on PATH, so package or user does.
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     install(FILES "${CMAKE_SOURCE_DIR}/gui/assets/bitoscope.desktop" DESTINATION share/applications)
     install(FILES "${CMAKE_SOURCE_DIR}/gui/assets/app_icon/app_icon.svg"
@@ -69,5 +66,3 @@ if(WIN32)
   set(CPACK_VERBATIM_VARIABLES TRUE)
   include(CPack)
 endif()
-
-# WHY: No Linux or macOS CPack generator: AppImage and .app bundle were never built or verified.

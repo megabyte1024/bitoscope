@@ -71,7 +71,6 @@ bool colorChoiceBody(ColorDraft& draft, const std::function<void(wv::ColorChoice
   };
   const bool changed = ImGui::ColorPicker4("##custom", draft.data(), kPickerFlags);
   const float pickerHeight = ImGui::GetItemRectSize().y;
-  // WHY: Own preview, since the picker's built-in one is not clickable: a click applies and closes.
   ImGui::SameLine();
   const bool clickedPreview =
     ImGui::ColorButton("##apply", ImVec4(draft[0], draft[1], draft[2], draft[3]), ImGuiColorEditFlags_NoTooltip,

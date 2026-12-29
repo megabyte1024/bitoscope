@@ -10,15 +10,17 @@
 #include <imgui_impl_dx11.h>
 #include <imgui_impl_win32.h>
 
+#include <display_text_file.h>
+#include <paste_into_field.h>
 #include <preferences_file.h>
 #include <window_placement.h>
 
 #include <frame_loop.h>
-#include <frame_pacer.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cwchar>
 #include <format>
 #include <functional>
@@ -27,19 +29,15 @@
 #include <string>
 #include <utility>
 
+#include "app_icon_id.h"
 #include "d3d11_device.h"
 #include "gui_app.h"
+#include "renderer_backend.h"
+#include "win32_clipboard.h"
 #include "win32_platform.h"
 
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-#include <frame_times_probe.h>
-#include <imgui_bridge.h>
-
 #include "test_hook.h"
-
-#define BITOSCOPE_HOOK_STAMP(hook, phase)                                                               \
-  ((hook) != nullptr ? (hook)->frameTimes().endPhase(bitoscope::gui_test_input::FramePhase::phase, steadyNs()) \
-                     : void())
 #else
 #define BITOSCOPE_HOOK_STAMP(hook, phase) ((void)0)
 #endif
@@ -53,6 +51,7 @@ using bitoscope::gui::GuiApp;
 using bitoscope::gui::win32::D3d11Device;
 using bitoscope::gui::win32::Win32PlatformServices;
 using bitoscope::gui_frame_pacing::AppObservation;
+using bitoscope::gui_frame_pacing::FrameLoop;
 using bitoscope::gui_frame_pacing::FrameLoopHooks;
 using bitoscope::gui_frame_pacing::WindowObservation;
 
@@ -60,6 +59,9 @@ constexpr wchar_t kWindowClass[] = L"bitoscope_gui";
 constexpr wchar_t kWindowTitle[] = L"bitoscope";
 constexpr int kInitialWidth = 1280;
 constexpr int kInitialHeight = 800;
+constexpr UINT_PTR kHeldTimer = 1;
+
+class GraphicsRecovery;
 
 struct WindowState {
   UINT resizeWidth = 0;
@@ -70,18 +72,18 @@ struct WindowState {
   bool forceClose = false;
   bool activity = false;
   RECT normalRect{};
-  bool inSizeMove = false;
+  bool heldBySystem = false;
   bool renderingFrame = false;
   bool dialogVeil = false;
-  std::function<void()> renderDuringSizing;
+  std::function<void()> passOfFrameLoop;
   bool cloaked = true;
   bool occluded = false;
-  std::string fatalError;
-  // WHY: WindowState::normalRect must not follow WM_WINDOWPOSCHANGED in
-  // full screen: it would keep the screen rectangle.
+  std::string graphicsProblem;
+  GraphicsRecovery* graphics = nullptr;
+  bitoscope::gui_clipboard::PasteIntoField* paste = nullptr;
   bool fullScreen = false;
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-  bitoscope::gui::win32::TestHook* testHook = nullptr;
+  bitoscope::gui::TestHook* testHook = nullptr;
 #endif
 };
 
@@ -103,6 +105,12 @@ class WakeEvent {
 
 float dpiScaleOf(HWND hwnd) {
   return static_cast<float>(GetDpiForWindow(hwnd)) / static_cast<float>(USER_DEFAULT_SCREEN_DPI);
+}
+
+void goOnWhileHeld(const WindowState& state) {
+  if (state.heldBySystem && state.passOfFrameLoop) {
+    state.passOfFrameLoop();
+  }
 }
 
 bool isActivityMessage(UINT msg) {
@@ -155,19 +163,27 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (state != nullptr && wParam != SIZE_MINIMIZED) {
       state->resizeWidth = LOWORD(lParam);
       state->resizeHeight = HIWORD(lParam);
-      if (state->inSizeMove && state->renderDuringSizing && !state->renderingFrame) {
-        state->renderDuringSizing();
-      }
+      goOnWhileHeld(*state);
     }
     return 0;
   case WM_ENTERSIZEMOVE:
+  case WM_ENTERMENULOOP:
     if (state != nullptr) {
-      state->inSizeMove = true;
+      state->heldBySystem = true;
+      SetTimer(hwnd, kHeldTimer, USER_TIMER_MINIMUM, nullptr);
     }
     break;
   case WM_EXITSIZEMOVE:
+  case WM_EXITMENULOOP:
     if (state != nullptr) {
-      state->inSizeMove = false;
+      state->heldBySystem = false;
+      KillTimer(hwnd, kHeldTimer);
+    }
+    break;
+  case WM_TIMER:
+    if (state != nullptr && wParam == kHeldTimer) {
+      goOnWhileHeld(*state);
+      return 0;
     }
     break;
   case WM_DPICHANGED: {
@@ -198,12 +214,13 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       return 0;
     }
     break;
-  case WM_SYSCOMMAND:
-    // WHY: Swallow SC_KEYMENU: Alt alone would open the absent window menu and swallow the next key press.
-    if ((wParam & 0xfff0) == SC_KEYMENU) {
+  case WM_SYSCOMMAND: {
+    const bool altWouldOpenAbsentMenu = (wParam & 0xfff0) == SC_KEYMENU;
+    if (altWouldOpenAbsentMenu) {
       return 0;
     }
     break;
+  }
   case WM_DESTROY:
     PostQuitMessage(0);
     return 0;
@@ -213,38 +230,83 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
   return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-#ifdef BITOSCOPE_GUI_TEST_HOOK
-std::uint64_t steadyNs() {
-  return static_cast<std::uint64_t>(
-    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-}
-#endif
-
 void showError(HWND owner, const std::string& text) {
   MessageBoxA(owner, text.c_str(), "bitoscope", MB_OK | MB_ICONERROR);
 }
 
-// WHY: Window is shown cloaked until its first Present: a flip-model swap
-// chain is blank before it (white flash in dark theme).
 void setCloaked(HWND hwnd, bool cloaked) {
   const BOOL value = cloaked ? TRUE : FALSE;
   DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &value, sizeof(value));
 }
 
+class GraphicsRecovery {
+ public:
+  GraphicsRecovery(HWND hwnd, D3d11Device& device, Win32PlatformServices& platform, GuiApp& app)
+      : hwnd_(hwnd), device_(device), platform_(platform), app_(app) {}
+
+  bool canDraw(std::string& problem) {
+    if (problem.empty()) return true;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < nextTry_) {
+      MsgWaitForMultipleObjectsEx(0, nullptr, kPauseMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+      return false;
+    }
+    nextTry_ = now + kBetweenTries;
+    if (problem != logged_) {
+      app_.logger().logf(bitoscope::log::LogLevel::error, "gui", "Graphics failed and is started anew: {}", problem);
+      logged_ = problem;
+    }
+    app_.graphicsLost();
+    platform_.setGraphicsDevice(nullptr, nullptr);
+    stop();
+    if (auto built = device_.rebuild(hwnd_); !built) {
+      problem = built.error();
+      return false;
+    }
+    platform_.setGraphicsDevice(device_.device(), device_.context());
+    start();
+    app_.logger().log(bitoscope::log::LogLevel::info, "gui", "Graphics works again");
+    problem.clear();
+    logged_.clear();
+    return true;
+  }
+
+  void start() {
+    ImGui_ImplDX11_Init(device_.device(), device_.context());
+    started_ = true;
+  }
+
+  void stop() {
+    if (std::exchange(started_, false)) bitoscope::gui::shutRendererBackendDown(ImGui_ImplDX11_Shutdown);
+  }
+
+ private:
+  static constexpr DWORD kPauseMs = 50;
+  static constexpr std::chrono::milliseconds kBetweenTries{1000};
+
+  HWND hwnd_;
+  D3d11Device& device_;
+  Win32PlatformServices& platform_;
+  GuiApp& app_;
+  bool started_ = false;
+  std::chrono::steady_clock::time_point nextTry_{};
+  std::string logged_;
+};
+
 void renderFrame(HWND hwnd, WindowState& state, D3d11Device& d3d, GuiApp& app) {
-  if (!state.fatalError.empty()) {
+  if (!state.graphics->canDraw(state.graphicsProblem)) {
     return;
   }
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-  bitoscope::gui::win32::TestHook* const hook = state.testHook;
+  bitoscope::gui::TestHook* const hook = state.testHook;
   if (hook != nullptr) {
-    hook->frameTimes().beginFrame(steadyNs());
+    hook->frameTimes().beginFrame(bitoscope::gui::steadyNs());
   }
 #endif
   state.renderingFrame = true;
   if (state.resizeWidth != 0 && state.resizeHeight != 0) {
     if (auto resized = d3d.resize(state.resizeWidth, state.resizeHeight); !resized) {
-      state.fatalError = resized.error();
+      state.graphicsProblem = resized.error();
       state.renderingFrame = false;
       return;
     }
@@ -264,15 +326,15 @@ void renderFrame(HWND hwnd, WindowState& state, D3d11Device& d3d, GuiApp& app) {
   ImGui_ImplDX11_NewFrame();
   ImGui_ImplWin32_NewFrame();
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-  const auto hookNowMs = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                                      std::chrono::steady_clock::now().time_since_epoch()).count());
-  if (state.testHook != nullptr) {
-    state.testHook->injectInput(ImGui::GetIO(), hookNowMs);
+  if (hook != nullptr) {
+    hook->injectInput(ImGui::GetIO());
   }
 #endif
   ImGui::NewFrame();
+  state.paste->frameBegun();
   BITOSCOPE_HOOK_STAMP(hook, NewFrame);
   app.drawFrame();
+  state.paste->frameDrawn();
   if (state.dialogVeil) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const ImVec2 max(viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y);
@@ -286,10 +348,8 @@ void renderFrame(HWND hwnd, WindowState& state, D3d11Device& d3d, GuiApp& app) {
   ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
   BITOSCOPE_HOOK_STAMP(hook, Record);
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-  const bool distorted = hook != nullptr && hook->frameDistorted();
-  // WHY: answerQuery() must run BEFORE Present: a flip-model swap chain discards the back buffer when it is presented.
-  if (state.testHook != nullptr) {
-    state.testHook->answerQuery(*ImGui::GetCurrentContext(), d3d);
+  if (hook != nullptr) {
+    hook->answerQuery([&d3d] { return d3d.captureBackBuffer(); });
   }
 #endif
   BITOSCOPE_HOOK_STAMP(hook, Hook);
@@ -297,14 +357,12 @@ void renderFrame(HWND hwnd, WindowState& state, D3d11Device& d3d, GuiApp& app) {
   const D3d11Device::PresentResult presented = d3d.present();
   BITOSCOPE_HOOK_STAMP(hook, Present);
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-  if (state.testHook != nullptr) {
-    state.testHook->finishFrame(hookNowMs);
-    state.testHook->frameTimes().endPhase(bitoscope::gui_test_input::FramePhase::Hook, steadyNs());
-    state.testHook->frameTimes().commitFrame(static_cast<std::uint64_t>(ImGui::GetFrameCount()), distorted);
-    if (state.testHook->quitRequested()) {
+  if (hook != nullptr) {
+    hook->finishFrame();
+    if (hook->quitRequested()) {
       state.forceClose = true;
     }
-    if (state.testHook->takeCloseRequest()) {
+    if (hook->takeCloseRequest()) {
       state.closeRequested = true;
     }
   }
@@ -320,7 +378,7 @@ void renderFrame(HWND hwnd, WindowState& state, D3d11Device& d3d, GuiApp& app) {
     state.occluded = true;
     break;
   case D3d11Device::PresentResult::DeviceLost:
-    state.fatalError = "Graphics device was lost (removed, reset or hung); bitoscope must close.";
+    state.graphicsProblem = "graphics device was lost (removed, reset or hung)";
     break;
   }
   state.renderingFrame = false;
@@ -335,10 +393,9 @@ void renderVeiledFrame(HWND hwnd, WindowState& state, D3d11Device& d3d, GuiApp& 
   state.dialogVeil = false;
 }
 
-// WHY: Loop wakes on an event, not a WM_APP posted to the window: a
-// thread posting during shutdown could hit a dead HWND.
+[[noreturn]] void exitWhileThreadsMayStillRun(int code) { std::_Exit(code); }
+
 int runFrames(HWND hwnd, WindowState& state, D3d11Device& d3d, GuiApp& app, HANDLE wake) {
-  state.renderDuringSizing = [&] { renderFrame(hwnd, state, d3d, app); };
   bool quit = false;
   int quitCode = 0;
   const auto testHookOn = [&state] {
@@ -371,7 +428,10 @@ int runFrames(HWND hwnd, WindowState& state, D3d11Device& d3d, GuiApp& app, HAND
       state.closeRequested = false;
       app.requestAppClose();
     }
-    return state.forceClose || app.closeConfirmed();
+    if (std::exchange(state.forceClose, false)) {
+      app.requestAppEnd();
+    }
+    return app.closeConfirmed();
   };
   hooks.observeWindow = [&] {
     WindowObservation observed;
@@ -379,7 +439,6 @@ int runFrames(HWND hwnd, WindowState& state, D3d11Device& d3d, GuiApp& app, HAND
     GetClientRect(hwnd, &client);
     observed.framebufferWidth = static_cast<int>(client.right - client.left);
     observed.framebufferHeight = static_cast<int>(client.bottom - client.top);
-    // WHY: Minimized is tested directly: a flip-model Present does not reliably report a minimized window as occluded.
     if (testHookOn() && !IsIconic(hwnd)) {
       state.occluded = false;
     } else if (IsIconic(hwnd)) {
@@ -424,7 +483,6 @@ int runFrames(HWND hwnd, WindowState& state, D3d11Device& d3d, GuiApp& app, HAND
       }
     }
   };
-  hooks.failed = [&state] { return !state.fatalError.empty(); };
   hooks.wait = [wake](std::uint32_t timeoutMs) {
     MsgWaitForMultipleObjectsEx(1, &wake, timeoutMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
   };
@@ -434,13 +492,10 @@ int runFrames(HWND hwnd, WindowState& state, D3d11Device& d3d, GuiApp& app, HAND
         std::chrono::steady_clock::now().time_since_epoch()).count());
   };
 
-  bitoscope::gui_frame_pacing::FramePacer pacer;
-  const int exitCode = bitoscope::gui_frame_pacing::runFrameLoop(hooks, pacer);
-  state.renderDuringSizing = nullptr;
-  if (exitCode != 0) {
-    showError(hwnd, state.fatalError);
-    return exitCode;
-  }
+  FrameLoop loop(std::move(hooks));
+  state.passOfFrameLoop = [&loop] { loop.passWhileSystemHoldsWindow(); };
+  loop.run();
+  state.passOfFrameLoop = nullptr;
   return quit ? quitCode : 0;
 }
 
@@ -454,10 +509,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
   wc.hInstance = instance;
   wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
   wc.lpszClassName = kWindowClass;
-  wc.hIcon = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+  wc.hIcon = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(BITOSCOPE_APP_ICON), IMAGE_ICON,
                                            GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON),
                                            LR_DEFAULTCOLOR));
-  wc.hIconSm = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+  wc.hIconSm = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(BITOSCOPE_APP_ICON), IMAGE_ICON,
                                              GetSystemMetrics(SM_CXSMICON),
                                              GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
   if (RegisterClassExW(&wc) == 0) {
@@ -465,20 +520,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     return 1;
   }
 
-  const std::filesystem::path configDir = bitoscope::gui::win32::roamingConfigDirectory();
+  const std::filesystem::path configDir =
+    bitoscope::display_text_file::settingsDirectory(bitoscope::display_text_file::systemSettingsFacts());
   std::filesystem::path preferencesFile = configDir.empty() ? configDir : configDir / "preferences.json";
   std::string preferencesNote;
 #ifdef BITOSCOPE_GUI_TEST_HOOK
   const bitoscope::gui_test_input::PreferencesChoice preferencesChoice =
-    bitoscope::gui::win32::TestHook::choosePreferencesFile(preferencesFile);
+    bitoscope::gui::TestHook::choosePreferencesFile(preferencesFile);
   const bool preferencesOverridden = preferencesChoice.file != preferencesFile;
   preferencesFile = preferencesChoice.file;
   preferencesNote = preferencesChoice.note;
 #endif
   bitoscope::gui_prefs::StartupPreferences startup;
   if (!preferencesFile.empty()) {
-    startup = bitoscope::gui_prefs::loadPreferencesOrDefaults(
-      preferencesFile, bitoscope::gui_prefs::LegacyPlacementTarget::MapToWin32);
+    startup = bitoscope::gui_prefs::loadPreferencesOrDefaults(preferencesFile);
   }
   std::optional<bitoscope::gui_prefs::WindowPlacement> placement;
   if (auto saved = startup.preferences.windowPlacements.find(bitoscope::gui_prefs::WindowSystem::Win32);
@@ -532,7 +587,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
 
   auto d3d = D3d11Device::create(hwnd);
   if (!d3d) {
-    showError(hwnd, "Direct3D 11 could not be started: " + d3d.error());
+    showError(hwnd, std::format("Direct3D 11 could not be started: {}", d3d.error()));
     DestroyWindow(hwnd);
     UnregisterClassW(kWindowClass, instance);
     return 1;
@@ -543,11 +598,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
 
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
-  // WHY: `wake` is declared before `app` so it outlives every thread that
-  // can still post; app joins them in its destructor.
   WakeEvent wake;
   Win32PlatformServices platform(hwnd, d3d->device(), d3d->context(), &state.normalRect,
-                                 &state.fullScreen);
+                                 &state.fullScreen, configDir);
+#ifdef BITOSCOPE_GUI_TEST_HOOK
+  platform.setPreferencesFile(preferencesFile);
+#endif
   GuiApp app(platform, std::move(startup));
   app.setWakeCallback([handle = wake.handle()] { SetEvent(handle); });
   platform.setDialogVeil([&] { renderVeiledFrame(hwnd, state, *d3d, app); });
@@ -555,7 +611,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     app.logger().log(bitoscope::log::LogLevel::warning, "gui", placementNote);
   }
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-  platform.setPreferencesFile(preferencesFile);
   if (!preferencesNote.empty()) {
     app.logger().log(preferencesOverridden ? bitoscope::log::LogLevel::info : bitoscope::log::LogLevel::warning, "gui",
                      preferencesNote);
@@ -563,41 +618,30 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
 #endif
   app.configure(dpiScale);
   ImGui_ImplWin32_Init(hwnd);
-  ImGui_ImplDX11_Init(d3d->device(), d3d->context());
+  GraphicsRecovery graphics(hwnd, *d3d, platform, app);
+  graphics.start();
+  state.graphics = &graphics;
+  bitoscope::gui::win32::Win32Clipboard clipboard;
+  std::optional<bitoscope::gui_clipboard::PasteIntoField> paste(std::in_place, clipboard,
+                                                                [handle = wake.handle()] { SetEvent(handle); });
+  state.paste = &*paste;
 
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-  // WHY: Test hook is declared after `wake` and `app` and ends before both:
-  // its pipe thread must not post to a dead object.
-  std::string hookNote;
-  std::unique_ptr<bitoscope::gui::win32::TestHook> testHook =
-    bitoscope::gui::win32::TestHook::createFromEnvironment(hookNote);
-  std::optional<bitoscope::gui_test_input::FrameTimesProbe> frameProbe;
+  const auto syncIntervalName = [&d3d] { return std::format("sync-interval-{}", d3d->syncInterval()); };
+  std::unique_ptr<bitoscope::gui::TestHook> testHook = bitoscope::gui::TestHook::start(
+    app, [handle = wake.handle()] { SetEvent(handle); },
+    {.apply = [&d3d, syncIntervalName](bitoscope::gui_test_input::PresentModeRequest request)
+       -> std::expected<std::string, std::string> {
+       d3d->setSyncInterval(request == bitoscope::gui_test_input::PresentModeRequest::Normal ? 1 : 0);
+       return syncIntervalName();
+     },
+     .current = syncIntervalName});
   if (testHook) {
-    testHook->setWakeCallback([handle = wake.handle()] { SetEvent(handle); });
     state.testHook = testHook.get();
-    frameProbe.emplace(testHook->frameTimes(), steadyNs);
-    app.setFrameProbe(&*frameProbe);
     d3d->setSyncInterval(0);
     platform.setTestDialogAnswers(&testHook->dialogAnswers(), [&app](std::string_view message) {
       app.logger().log(bitoscope::log::LogLevel::info, "gui", std::string(message));
     });
-    testHook->setCaptureSource([&app] {
-      std::vector<bitoscope::gui_test_input::SessionCapture> captures;
-      for (const auto& panel : app.panelCaptureStatuses()) {
-        bitoscope::gui_test_input::SessionCapture capture;
-        capture.name = panel.name;
-        capture.state = std::string(bitoscope::gui_capture::captureStateName(panel.status.state));
-        capture.stored = panel.status.storedSamples;
-        capture.requested = panel.status.requestedSamples;
-        capture.reason = panel.status.reason;
-        captures.push_back(std::move(capture));
-      }
-      return captures;
-    });
-    bitoscope::gui_test_input::blockRealInput(ImGui::GetIO());
-  }
-  if (!hookNote.empty()) {
-    app.logger().log(testHook ? bitoscope::log::LogLevel::info : bitoscope::log::LogLevel::warning, "gui", hookNote);
   }
 #endif
 
@@ -612,22 +656,22 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
 
 #ifdef BITOSCOPE_GUI_TEST_HOOK
   state.testHook = nullptr;
-  app.setFrameProbe(nullptr);
-  frameProbe.reset();
   platform.setTestDialogAnswers(nullptr, {});
   testHook.reset();
 #endif
 
   app.shutdown();
   app.setWakeCallback({});
-  ImGui_ImplDX11_Shutdown();
+  state.paste = nullptr;
+  paste.reset();
+  graphics.stop();
   ImGui_ImplWin32_Shutdown();
   ImGui::DestroyContext();
-  // WHY: Clear GWLP_USERDATA before DestroyWindow: the window procedure may still run and must not see freed state.
   SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
   if (IsWindow(hwnd)) {
     DestroyWindow(hwnd);
   }
+  clipboard.end();
   UnregisterClassW(kWindowClass, instance);
-  return exitCode;
+  exitWhileThreadsMayStillRun(exitCode);
 }

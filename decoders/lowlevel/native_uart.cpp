@@ -23,7 +23,7 @@ using plugin::ValueFormat;
 DecoderDeclaration NativeUart::declaration() const {
   DecoderDeclaration d;
   d.name = "uart";
-  d.version = "0.5.0";
+  d.version = "0.6.0";
   d.channels = {{.name = "rx", .description = "receive line", .optional = true, .display = "RX"},
                 {.name = "tx", .description = "transmit line", .optional = true, .display = "TX"}};
   d.options = {
@@ -77,17 +77,19 @@ DecoderDeclaration NativeUart::declaration() const {
   d.unsupportedOptions = {"format",          "sample_point",  "rx_packet_delim",
                           "tx_packet_delim", "rx_packet_len", "tx_packet_len"};
   d.classes = {
-      {.id = kClassData, .format = ValueFormat::hex, .hexDigitsOption = "data_bits", .role = AnnotationRole::data},
-      {.id = kClassStart, .name = "Start", .role = AnnotationRole::start},
-      {.id = kClassStop, .name = "Stop", .role = AnnotationRole::stop},
-      {.id = kClassFramingError, .name = "Framing error", .role = AnnotationRole::error},
-      {.id = kClassParityError, .name = "Parity error", .role = AnnotationRole::error},
-      {.id = kClassFrameCutOff, .name = "Frame cut off", .role = AnnotationRole::error},
-      {.id = kClassBit, .format = ValueFormat::decimal, .role = AnnotationRole::bit},
-      {.id = kClassBreak, .name = "Break", .role = AnnotationRole::control},
-      {.id = kClassFalseStart, .name = "False start", .role = AnnotationRole::error},
+      {.id = kClassData, .format = ValueFormat::hex, .hexDigitsOption = "data_bits", .role = AnnotationRole::data,
+          .rows = {kRowRx, kRowTx}},
+      {.id = kClassStart, .name = "Start", .role = AnnotationRole::start, .rows = {kRowRx, kRowTx}},
+      {.id = kClassStop, .name = "Stop", .role = AnnotationRole::stop, .rows = {kRowRx, kRowTx}},
+      {.id = kClassFramingError, .name = "Framing error", .role = AnnotationRole::error, .rows = {kRowRx, kRowTx}},
+      {.id = kClassParityError, .name = "Parity error", .role = AnnotationRole::error, .rows = {kRowRx, kRowTx}},
+      {.id = kClassFrameCutOff, .name = "Frame cut off", .role = AnnotationRole::error, .rows = {kRowRx, kRowTx}},
+      {.id = kClassBit, .format = ValueFormat::decimal, .role = AnnotationRole::bit, .rows = {kRowRxBits, kRowTxBits}},
+      {.id = kClassBreak, .name = "Break", .role = AnnotationRole::control, .rows = {kRowRx, kRowTx}},
+      {.id = kClassFalseStart, .name = "False start", .role = AnnotationRole::error, .rows = {kRowRx, kRowTx}},
   };
-  d.rows = {{kRowRxBits, "RX bits"}, {kRowRx, "RX"}, {kRowTxBits, "TX bits"}, {kRowTx, "TX"}};
+  d.rows = {{kRowRxBits, "RX bits", "rx"}, {kRowRx, "RX", "rx"},
+            {kRowTxBits, "TX bits", "tx"}, {kRowTx, "TX", "tx"}};
   const plugin::BitGrid grid{
       .rateOption = "baudrate", .offsetBits = 1, .countOption = "data_bits", .orderOption = "bit_order"};
   d.rowSources = {{.row = kRowRxBits,
@@ -120,7 +122,6 @@ DecoderDeclaration NativeUart::declaration() const {
 std::expected<void, std::string> NativeUart::check(const plugin::DecodeJob& job) const {
   if (!job.channel("rx") && !job.channel("tx")) return std::unexpected("UART needs at least one of RX and TX");
   if (job.sampleRateMilliHz == 0) return std::unexpected("capture has no sample rate");
-  // WHY: Below two samples per bit sample points of adjacent bits can coincide.
   const uint64_t baud = static_cast<uint64_t>(job.optionInt("baudrate").value_or(0));
   if (job.sampleRateMilliHz < 2 * 1000 * baud) {
     return std::unexpected(
@@ -134,7 +135,6 @@ namespace {
 
 constexpr uint32_t kMaxFrameBits = 13;
 
-// WHY: 1.5 stop bits: only middle of first stop bit is sampled, next frame may start where period ends.
 struct Framing {
   uint32_t dataBits = 8;
   bool parity = false;
@@ -231,7 +231,6 @@ class UartWalk {
       } else if (line.phase == Phase::awaitStart && !line.idle) {
         begin(line, at);
       } else if (line.phase == Phase::frame && line.point == lastPoint_ && !line.idle) {
-        // WHY: Sender's clock may run fast: next start edge can come before nominal frame end; start there, not at end.
         line.frame.stopEnd = at;
         completed(line);
         begin(line, at);
@@ -400,6 +399,8 @@ void walk(const Framing& f, plugin::DecodeInput& input, plugin::Annotations& out
 }
 
 }
+
+uint64_t NativeUart::lateSamples(const plugin::DecodeJob& job) const { return framingOf(job).end; }
 
 std::expected<void, std::string> NativeUart::decode(const plugin::DecodeJob& job, plugin::DecodeInput& input,
                                                     plugin::Annotations& out) {

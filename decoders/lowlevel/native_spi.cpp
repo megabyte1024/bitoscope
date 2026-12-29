@@ -23,7 +23,7 @@ using plugin::ValueFormat;
 DecoderDeclaration NativeSpi::declaration() const {
   DecoderDeclaration d;
   d.name = "spi";
-  d.version = "0.5.0";
+  d.version = "0.6.0";
   d.channels = {{.name = "clk", .description = "clock", .display = "CLK"},
                 {.name = "miso", .description = "master in, slave out", .optional = true, .display = "MISO"},
                 {.name = "mosi", .description = "master out, slave in", .optional = true, .display = "MOSI"},
@@ -67,20 +67,29 @@ DecoderDeclaration NativeSpi::declaration() const {
        .display = "Show bits"},
   };
   d.classes = {
-      {.id = kClassWord, .format = ValueFormat::hex, .hexDigitsOption = "wordsize", .role = AnnotationRole::data},
+      {.id = kClassWord,
+       .format = ValueFormat::hex,
+       .hexDigitsOption = "wordsize",
+       .role = AnnotationRole::data,
+       .rows = {kRowMosi, kRowMiso}},
       {.id = kClassIncompleteWord,
        .name = "Incomplete word",
        .format = ValueFormat::nOfM,
-       .role = AnnotationRole::error},
-      {.id = kClassBit, .format = ValueFormat::decimal, .role = AnnotationRole::bit},
+       .role = AnnotationRole::error,
+       .rows = {kRowErrors}},
+      {.id = kClassBit,
+       .format = ValueFormat::decimal,
+       .role = AnnotationRole::bit,
+       .rows = {kRowMosiBits, kRowMisoBits}},
       {.id = kClassLineTransfer,
        .name = "Line transfer",
        .format = ValueFormat::decimal,
-       .role = AnnotationRole::control},
+       .role = AnnotationRole::control,
+       .rows = {kRowMosiTransfer, kRowMisoTransfer}},
   };
-  d.rows = {{kRowMosiBits, "MOSI bits"}, {kRowMosi, "MOSI"},
-            {kRowMosiTransfer, "MOSI transfer"}, {kRowMisoBits, "MISO bits"},
-            {kRowMiso, "MISO"}, {kRowMisoTransfer, "MISO transfer"},
+  d.rows = {{kRowMosiBits, "MOSI bits", "mosi"}, {kRowMosi, "MOSI", "mosi"},
+            {kRowMosiTransfer, "MOSI transfer", "mosi"}, {kRowMisoBits, "MISO bits", "miso"},
+            {kRowMiso, "MISO", "miso"}, {kRowMisoTransfer, "MISO transfer", "miso"},
             {kRowErrors, "Errors"}};
   d.rowSources = {{.row = kRowMosiBits,
                    .cls = kClassBit,
@@ -106,7 +115,6 @@ DecoderDeclaration NativeSpi::declaration() const {
                    .sourceRow = kRowMiso,
                    .sourceClasses = {kClassWord},
                    .rule = RowRule::wordList}};
-  // WHY: Only transfers carries SPI: mosi and miso are one line's words without CS framing, owner rule.
   d.outputs = {{.name = "mosi",
                 .description = "MOSI words, boundary at each CS release",
                 .widthOption = "wordsize",
@@ -310,7 +318,6 @@ std::expected<void, std::string> NativeSpi::decode(const plugin::DecodeJob& job,
           return true;
         },
         [&](const auto& c) {
-          // WHY: At one sample a chip select change is processed before a clock edge.
           if (c.changed(1)) spi.chipSelect(c.at(), c.after(1));
           if (c.changed(0) && spi.active()) clocked(c);
           return true;

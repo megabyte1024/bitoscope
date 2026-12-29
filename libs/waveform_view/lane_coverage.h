@@ -17,18 +17,18 @@ class LaneCoverage {
  public:
   static constexpr std::uint64_t kLeastBucketsInColumn = 2;
 
-  LaneCoverage(const AnnotationGroups& groups, double firstVisibleSample, double samplesPerPixel,
+  LaneCoverage(const annotation_groups::AnnotationGroups& groups, double firstVisibleSample, double samplesPerPixel,
                std::uint32_t widthPixels);
 
   bool decides(std::size_t g) const;
-  const CoverageBounds& at(std::size_t g, std::uint32_t column) const;
+  const annotation_groups::CoverageBounds& at(std::size_t g, std::uint32_t column) const;
 
  private:
-  const AnnotationGroups* groups_;
+  const annotation_groups::AnnotationGroups* groups_;
   double first_;
   double spp_;
   std::uint32_t width_;
-  mutable std::vector<std::vector<CoverageBounds>> bounds_;
+  mutable std::vector<std::vector<annotation_groups::CoverageBounds>> bounds_;
 };
 
 }

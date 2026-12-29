@@ -12,7 +12,10 @@
 #include <cstdint>
 #include <expected>
 #include <string>
-#include <vector>
+
+#ifdef BITOSCOPE_GUI_TEST_HOOK
+#include <image_scale.h>
+#endif
 
 namespace bitoscope::gui::win32 {
 
@@ -25,6 +28,8 @@ class D3d11Device {
   };
 
   static std::expected<D3d11Device, std::string> create(HWND hwnd);
+
+  std::expected<void, std::string> rebuild(HWND hwnd);
 
   ID3D11Device* device() const { return device_.Get(); }
   ID3D11DeviceContext* context() const { return context_.Get(); }
@@ -41,14 +46,7 @@ class D3d11Device {
   bool stillOccluded();
 
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-  // WHY: Call AFTER the frame is drawn and BEFORE present(): a flip-model swap chain discards the buffer
-  // when presented.
-  struct CapturedImage {
-    std::uint32_t width = 0;
-    std::uint32_t height = 0;
-    std::vector<std::uint8_t> rgba;
-  };
-  std::expected<CapturedImage, std::string> captureBackBuffer();
+  std::expected<gui_test_input::RgbaPicture, std::string> captureBackBuffer();
 #endif
 
  private:

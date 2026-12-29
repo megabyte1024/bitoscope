@@ -101,7 +101,6 @@ std::vector<Sequencer::Step> Sequencer::expand(const Command& command, Coordinat
     steps.push_back(std::move(step));
   };
 
-  // WHY: Named before the struct: GCC rejects a member named like the entity its own type refers to.
   using FrameFn = decltype(frame);
   using QueryFrameFn = decltype(queryFrame);
 
@@ -182,6 +181,7 @@ std::vector<Sequencer::Step> Sequencer::expand(const Command& command, Coordinat
     void operator()(const command::DialogOpen& c) const { queryFrame(FrameQuery::Kind::DialogOpen, c.path); }
     void operator()(const command::DialogCancel&) const { queryFrame(FrameQuery::Kind::DialogCancel); }
     void operator()(const command::Capture&) const { queryFrame(FrameQuery::Kind::Capture); }
+    void operator()(const command::Trigger&) const { queryFrame(FrameQuery::Kind::Trigger); }
     void operator()(const command::WaitUntil&) const {}
     void operator()(const command::FrameMark&) const { queryFrame(FrameQuery::Kind::FrameMark); }
     void operator()(const command::FrameTimesQuery& c) const {
@@ -247,7 +247,6 @@ std::vector<Reply> Sequencer::endFrame(std::uint64_t nowMs, std::optional<std::s
   Running& run = *running_;
   if (run.waitOnly) {
     if (const auto* until = std::get_if<command::WaitUntil>(&run.command)) {
-      // WHY: Check the condition first: one that holds in the last allowed frame is not a timeout.
       if (conditionHolds(until->condition, observation)) {
         replies.push_back(Reply{run.ticket, std::format("ok frames={}", run.frames)});
         running_.reset();

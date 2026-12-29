@@ -4,16 +4,15 @@
 
 #pragma once
 
-#include <atomic>
 #include <cstdint>
 #include <expected>
 #include <memory>
 #include <mutex>
-#include <optional>
+#include <stop_token>
 #include <string>
 
+#include "capture_extent.h"
 #include "decoder.h"
-#include "decoder_runner.h"
 #include "growing_capture.h"
 #include "signal_view_source.h"
 
@@ -26,18 +25,17 @@ class LiveRunCapture {
   const std::shared_ptr<const decoder_host::GrowingCapture>& growing() const { return growing_; }
   std::shared_ptr<const decoder_host::CaptureEnd> end() const { return end_; }
   std::uint64_t boundSamples() const { return boundSamples_; }
+  std::shared_ptr<const bitoscope::decode::CaptureSamples> samples() const;
 
-  void keep(RunCapture finished, SignalViewSource views);
-  std::optional<RunCapture> finished() const;
+  void keep(bitoscope::capture::CaptureExtent stored, SignalViewSource views);
   std::expected<std::shared_ptr<const bitoscope::decode::SignalView>, std::string> finishedView(
-    const std::atomic<bool>& stop) const;
+    std::stop_token stop) const;
 
  private:
   const std::shared_ptr<const decoder_host::GrowingCapture> growing_;
   const std::uint64_t boundSamples_;
   const std::shared_ptr<decoder_host::CaptureEnd> end_ = std::make_shared<decoder_host::CaptureEnd>();
   mutable std::mutex mutex_;
-  std::optional<RunCapture> finished_;
   SignalViewSource views_;
 };
 

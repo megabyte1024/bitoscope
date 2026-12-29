@@ -11,11 +11,12 @@
 #include <string>
 #include <vector>
 
+#include "pulse_segment.h"
+#include "segment_codec.h"
+
 namespace bitoscope::capture {
 
 class RawCaptureBuffer;
-
-enum class SegmentCodec : uint8_t { None = 0, Lz4 = 1, Runs = 2 };
 
 struct PackedSegment {
   SegmentCodec codec = SegmentCodec::None;
@@ -23,7 +24,6 @@ struct PackedSegment {
   std::span<const uint8_t> bytes;
 };
 
-// WHY: One PackScratch per packing thread: two threads must never share one.
 class PackScratch {
  public:
   PackScratch() = default;
@@ -33,7 +33,8 @@ class PackScratch {
 
   uint32_t channels() const { return channels_; }
   uint64_t bucketBytes() const { return bucket_bytes_; }
-  uint64_t heldBytes() const { return packed_bytes_ + segments_.capacity() * sizeof(PackedSegment) + bucket_bytes_; }
+  uint64_t roomBytes() const { return packed_bytes_ + pulse_bytes_ + bucket_bytes_; }
+  uint64_t heldBytes() const { return roomBytes() + segments_.capacity() * sizeof(PackedSegment); }
 
  private:
   friend class RawCaptureBuffer;
@@ -43,9 +44,15 @@ class PackScratch {
   std::unique_ptr<uint8_t[]> packed_;
   uint64_t packed_bytes_ = 0;
   std::vector<PackedSegment> segments_;
+  PulseSegmentPacker pulses_;
+  uint64_t pulse_bytes_ = 0;
   std::unique_ptr<uint8_t[]> buckets_;
   uint64_t bucket_bytes_ = 0;
+  std::vector<uint8_t> unpacked_runs_;
 
+  std::span<uint8_t> room(uint32_t channel) const {
+    return {packed_.get() + uint64_t{channel} * region_bytes_, static_cast<size_t>(region_bytes_)};
+  }
   std::span<uint8_t> buckets() const { return {buckets_.get(), static_cast<size_t>(bucket_bytes_)}; }
 };
 

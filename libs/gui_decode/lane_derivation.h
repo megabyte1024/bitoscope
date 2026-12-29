@@ -19,7 +19,7 @@ namespace bitoscope::gui_decode {
 struct LaneDerivation {
   bitoscope::waveform_view::DerivedRows rows;
   std::vector<std::pair<std::uint32_t, std::string>> notes;
-  std::vector<bitoscope::waveform_view::RowClass> switchedOff;
+  std::vector<bitoscope::annotation_groups::RowClass> switchedOff;
 };
 
 LaneDerivation laneDerivation(const ShownResult& shown, const bitoscope::decode::SignalView* capture,

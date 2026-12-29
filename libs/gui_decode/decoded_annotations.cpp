@@ -4,6 +4,8 @@
 
 #include "decoded_annotations.h"
 
+#include "large_memory.h"
+
 #include <atomic>
 #include <utility>
 
@@ -19,9 +21,14 @@ std::uint64_t nextSerial() {
 }
 
 DecodedAnnotations::DecodedAnnotations(std::vector<bitoscope::decode::Annotation> annotations)
-    : groups_(bitoscope::waveform_view::groupAnnotations(annotations)), serial_(nextSerial()) {}
+    : groups_(bitoscope::annotation_groups::groupAnnotations(annotations)), serial_(nextSerial()) {}
 
-DecodedAnnotations::DecodedAnnotations(bitoscope::waveform_view::AnnotationGroups groups)
+DecodedAnnotations::DecodedAnnotations(bitoscope::annotation_groups::AnnotationGroups groups)
     : groups_(std::move(groups)), serial_(nextSerial()) {}
+
+DecodedAnnotations::~DecodedAnnotations() {
+  free_worker::mayFree(memoryBytes(), "DecodedAnnotations::~DecodedAnnotations");
+  groups_.eachArray(free_worker::givePagesBack);
+}
 
 }

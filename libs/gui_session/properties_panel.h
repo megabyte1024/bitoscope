@@ -11,6 +11,7 @@ namespace bitoscope::gui_session {
 enum class PropertiesView {
   Device,
   Decoders,
+  Trigger,
 };
 
 class PropertiesPanel {

@@ -29,17 +29,10 @@ std::vector<std::uint32_t> findLaneRanks(const wv::LaneDisplay& display, std::si
   return ranks;
 }
 
-std::vector<std::uint32_t> findRowRanks(std::span<const bitoscope::decode::AnnotationRow> shownRows) {
-  if (shownRows.empty()) return {};
-  const std::uint32_t highest = std::ranges::max(shownRows, {}, &bitoscope::decode::AnnotationRow::id).id;
-  std::vector<std::uint32_t> ranks(std::size_t{highest} + 1);
-  for (std::size_t id = 0; id < ranks.size(); ++id) {
-    ranks[id] = static_cast<std::uint32_t>(ranks.size() + id);
-  }
-  for (std::size_t slot = 0; slot < shownRows.size(); ++slot) {
-    ranks[shownRows[slot].id] = static_cast<std::uint32_t>(slot);
-  }
-  return ranks;
+std::vector<std::uint32_t> shownRowIds(std::span<const bitoscope::decode::AnnotationRow> shownRows) {
+  std::vector<std::uint32_t> ids(shownRows.size());
+  std::ranges::transform(shownRows, ids.begin(), &bitoscope::decode::AnnotationRow::id);
+  return ids;
 }
 
 std::optional<std::size_t> shownRowSlot(std::span<const bitoscope::decode::AnnotationRow> shownRows,

@@ -37,7 +37,4 @@ class Logger {
   std::unique_ptr<LogFileSink> fileSink_;
 };
 
-void setGlobalLogger(Logger* logger);
-Logger* globalLogger();
-
 }

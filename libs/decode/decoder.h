@@ -5,8 +5,6 @@
 #pragma once
 
 #include <algorithm>
-#include <array>
-#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -25,6 +23,8 @@
 
 #include "option_text.h"
 #include "row_source.h"
+#include "setting_refusal.h"
+#include "spec_text.h"
 #include "stream.h"
 
 namespace bitoscope::decode {
@@ -77,25 +77,50 @@ struct AnnotationClass {
   std::string name;
   ValueFormat format{};
   AnnotationRole role = AnnotationRole::None;
+  std::vector<uint32_t> rows{};
   bool operator==(const AnnotationClass&) const = default;
 };
 
 struct AnnotationRow {
   uint32_t id = 0;
   std::string name;
+  std::string requires_channel{};
+  bool told_late = false;
   bool operator==(const AnnotationRow&) const = default;
 };
 
 enum class EdgeKind { Rising, Falling, Any };
 
-class SignalView {
+struct CaptureFacts {
+  uint64_t sample_rate_milli_hz = 0;
+  uint32_t channel_count = 0;
+  uint64_t total_samples = 0;
+  bool total_is_bound = false;
+};
+
+class SignalView;
+
+class CaptureSamples {
  public:
-  virtual ~SignalView() = default;
+  virtual ~CaptureSamples() = default;
+  virtual CaptureFacts facts() const = 0;
+  virtual const SignalView* signalView() const { return nullptr; }
+};
+
+class SignalView : public CaptureSamples {
+ public:
+  CaptureFacts facts() const override { return {sampleRateMilliHz(), channelCount(), sampleCount()}; }
+  const SignalView* signalView() const override { return this; }
+
   virtual uint32_t channelCount() const = 0;
   virtual uint64_t sampleCount() const = 0;
   virtual uint64_t sampleRateMilliHz() const = 0;
   virtual bool level(uint32_t channel, uint64_t index) const = 0;
-  virtual std::optional<uint64_t> nextEdge(uint32_t channel, uint64_t from, EdgeKind edge) const = 0;
+  virtual std::optional<uint64_t> nextEdgeBefore(uint32_t channel, uint64_t from, EdgeKind edge, uint64_t limit) const = 0;
+
+  std::optional<uint64_t> nextEdge(uint32_t channel, uint64_t from, EdgeKind edge) const {
+    return nextEdgeBefore(channel, from, edge, sampleCount());
+  }
 
   virtual std::string readError() const { return {}; }
 };
@@ -110,43 +135,6 @@ class AnnotationSink {
     (void)bytes;
   }
   virtual void settled(uint64_t) {}
-};
-
-inline constexpr uint64_t kWatermarkStride = uint64_t{1} << 16;
-
-template <std::size_t N = 64>
-class AnnotationBatch {
- public:
-  explicit AnnotationBatch(AnnotationSink& sink) : sink_(sink) {}
-  ~AnnotationBatch() { flush(); }
-  AnnotationBatch(const AnnotationBatch&) = delete;
-  AnnotationBatch& operator=(const AnnotationBatch&) = delete;
-
-  void emit(Annotation a) {
-    buffer_[count_++] = a;
-    if (count_ == N) flush();
-  }
-  void settle(uint64_t watermark) {
-    watermark_ = watermark;
-    if (watermark_ >= passed_ + kWatermarkStride) flush();
-  }
-  void flush() {
-    if (count_ > 0) {
-      sink_.add(std::span<const Annotation>(buffer_.data(), count_));
-      count_ = 0;
-    }
-    if (watermark_ != passed_) {
-      sink_.settled(watermark_);
-      passed_ = watermark_;
-    }
-  }
-
- private:
-  AnnotationSink& sink_;
-  std::array<Annotation, N> buffer_{};
-  std::size_t count_ = 0;
-  uint64_t watermark_ = 0;
-  uint64_t passed_ = 0;
 };
 
 using ChannelMap = std::map<std::string, uint32_t>;
@@ -168,12 +156,14 @@ struct StreamOutputs {
   std::vector<std::string> wanted;
 };
 
-struct CaptureFacts {
-  uint64_t sample_rate_milli_hz = 0;
-  uint32_t channel_count = 0;
-  uint64_t total_samples = 0;
-  bool total_is_bound = false;
+struct Reading {
+  Reading(const CaptureSamples& of, StreamInputs* streams = nullptr) : samples(of), inputs(streams) {}
+
+  const CaptureSamples& samples;
+  StreamInputs* inputs;
 };
+
+struct JobWatch;
 
 std::string displayOf(const Decoder& decoder);
 
@@ -222,36 +212,49 @@ class Decoder {
 
   const InputMap& boundInputs() const { return bound_inputs_; }
 
-  // WHY: isConfigured() is its own flag: empty boundInputs() or resolvedOptions() does not tell configured from not.
   bool isConfigured() const { return configured_; }
 
   std::expected<void, std::string> configure(const ChannelMap& channels, const OptionMap& options,
                                              const InputMap& inputs = {}) {
-    if (auto r = checkDeclaration(*this, MixedDeclarations::Allowed); !r) return r;
+    if (auto taken = takeSettings(channels, options, inputs); !taken) {
+      return std::unexpected(std::move(taken.error().why));
+    }
+    return {};
+  }
+
+  std::expected<void, SettingRefusal> takeSettings(const ChannelMap& channels, const OptionMap& options,
+                                                   const InputMap& inputs = {}) {
+    const auto refused = [](std::string why, std::vector<SettingField> fields) {
+      return std::unexpected(SettingRefusal{std::move(why), std::move(fields)});
+    };
+    if (auto r = checkDeclaration(*this, MixedDeclarations::Allowed); !r) return refused(std::move(r.error()), {});
     const std::vector<ChannelSpec> channel_specs = this->channels();
     const std::vector<OptionSpec> option_specs = this->options();
 
     for (const auto& [name, index] : channels) {
       if (!hasChannel(channel_specs, name)) {
-        return std::unexpected(std::format("decoder '{}' has no channel '{}'", this->name(), name));
+        return refused(std::format("decoder '{}' has no channel '{}'", this->name(), name),
+                       {{SettingKind::Channel, name}});
       }
       if (index >= kMaxChannels) {
-        return std::unexpected(std::format("channel '{}' is bound to {}, capture has at most {} channels",
-                                           name, index, kMaxChannels));
+        return refused(std::format("channel '{}' is bound to {}, capture has at most {} channels", name, index,
+                                   kMaxChannels),
+                       {{SettingKind::Channel, name}});
       }
     }
     for (const ChannelSpec& spec : channel_specs) {
       if (spec.required && !channels.contains(spec.name)) {
-        return std::unexpected(std::format("channel '{}' is required by decoder '{}'", spec.name,
-                                           this->name()));
+        return refused(std::format("channel '{}' is required by decoder '{}'", spec.name, this->name()),
+                       {{SettingKind::Channel, spec.name}});
       }
     }
     if (!allowsSharedChannels()) {
       for (auto a = channels.begin(); a != channels.end(); ++a) {
         for (auto b = std::next(a); b != channels.end(); ++b) {
           if (a->second == b->second) {
-            return std::unexpected(std::format("channels '{}' and '{}' are both bound to channel {}",
-                                               a->first, b->first, a->second));
+            return refused(std::format("channels '{}' and '{}' are both bound to channel {}", a->first, b->first,
+                                       a->second),
+                           {{SettingKind::Channel, a->first}, {SettingKind::Channel, b->first}});
           }
         }
       }
@@ -262,16 +265,18 @@ class Decoder {
       const auto spec = std::find_if(input_specs.begin(), input_specs.end(),
                                      [&](const InputSpec& s) { return s.name == name; });
       if (spec == input_specs.end()) {
-        return std::unexpected(std::format("decoder '{}' has no input '{}'", this->name(), name));
+        return refused(std::format("decoder '{}' has no input '{}'", this->name(), name),
+                       {{SettingKind::Input, name}});
       }
       if (auto r = checkBinding(displayOf(*this), *spec, bound.source, bound.output, bound.width, bound.width_note);
           !r) {
-        return r;
+        return refused(std::move(r.error()), {{SettingKind::Input, name}});
       }
     }
     for (const InputSpec& spec : input_specs) {
       if (spec.required && !inputs.contains(spec.name)) {
-        return std::unexpected(std::format("input '{}' is required by decoder '{}'", spec.name, this->name()));
+        return refused(std::format("input '{}' is required by decoder '{}'", spec.name, this->name()),
+                       {{SettingKind::Input, spec.name}});
       }
     }
 
@@ -283,16 +288,14 @@ class Decoder {
       if (spec == option_specs.end()) {
         const std::vector<std::string> missing = unsupportedOptions();
         if (std::find(missing.begin(), missing.end(), name) != missing.end()) {
-          return std::unexpected(
-              std::format("decoder '{}': option '{}' is not supported yet", this->name(), name));
+          return refused(std::format("decoder '{}': option '{}' is not supported yet", this->name(), name),
+                         {{SettingKind::Option, name}});
         }
-        return std::unexpected(std::format("decoder '{}' has no option '{}'", this->name(), name));
+        return refused(std::format("decoder '{}' has no option '{}'", this->name(), name),
+                       {{SettingKind::Option, name}});
       }
-      if (spec->type == OptionType::Integer && !isInteger(value)) {
-        return std::unexpected(std::format("option '{}' needs whole number, got '{}'", name, value));
-      }
-      auto accepted = checkValue(*spec, value);
-      if (!accepted) return std::unexpected(std::move(accepted.error()));
+      auto accepted = acceptedOptionText(*spec, value);
+      if (!accepted) return refused(std::move(accepted.error()), {{SettingKind::Option, name}});
       resolved[name] = std::move(*accepted);
     }
 
@@ -303,78 +306,29 @@ class Decoder {
     return {};
   }
 
-  std::expected<void, std::string> checkCapture(const CaptureFacts& facts) const {
-    if (!configured_) {
-      return std::unexpected(std::format("decoder '{}' is not configured", name()));
-    }
-    for (const auto& [channel_name, index] : bound_) {
-      if (index >= facts.channel_count) {
-        return std::unexpected(std::format("channel '{}' is bound to {}, capture has {} channels",
-                                           channel_name, index, facts.channel_count));
-      }
-    }
-    return checkCaptureFacts(facts);
+  std::expected<void, std::string> checkCapture(const CaptureFacts& facts) {
+    if (auto r = checkOwnRules(facts); !r) return r;
+    return askAboutCapture(facts);
   }
 
-  std::expected<void, std::string> decode(const SignalView& view, AnnotationSink& sink,
+  // IMPLEMENT: Who runs the decoder watches it and may stop it. Nothing, the default, fits a decoder that ends soon.
+  virtual void watchJob(const JobWatch&) {}
+
+  std::expected<void, std::string> decode(const Reading& reading, AnnotationSink& sink,
                                           StreamOutputs* outputs = nullptr) {
-    if (auto r = requireEntry(Reads::Samples); !r) return r;
-    if (auto r = checkCapture({view.sampleRateMilliHz(), view.channelCount(), view.sampleCount()}); !r) {
-      return r;
-    }
-    OutputsScope scope(*this);
-    if (auto r = openOutputs(outputs, view.sampleCount()); !r) return r;
-    live_.samples = view.sampleCount();
-    GuardedSink guard(sink, view.sampleCount(), annotationClasses());
-    auto ran = run(view, guard);
-    const std::string stream_error = scope.close();
-    // WHY: A view that failed to read fails the decode first: its answers were not the capture's samples.
-    if (const std::string unread = view.readError(); !unread.empty()) {
-      return std::unexpected(std::format("decoder '{}': {}", name(), unread));
-    }
-    return finish(ran, guard, stream_error);
-  }
-
-  std::expected<void, std::string> decodeStreams(StreamInputs& inputs, const CaptureFacts& facts,
-                                                 AnnotationSink& sink, StreamOutputs* outputs = nullptr) {
-    if (auto r = requireEntry(Reads::Streams); !r) return r;
+    const CaptureFacts facts = reading.samples.facts();
     if (auto r = refuseBound(facts); !r) return r;
-    if (auto r = checkCapture(facts); !r) return r;
-    if (auto r = checkInputsGiven(inputs); !r) return r;
+    if (auto r = checkOwnRules(facts); !r) return r;
+    if (auto r = checkInputsGiven(reading.inputs); !r) return r;
     OutputsScope scope(*this);
     if (auto r = openOutputs(outputs, facts.total_samples); !r) return r;
-    live_.inputs = &inputs;
-    live_.samples = facts.total_samples;
+    live_.inputs = reading.inputs;
+    live_.facts = facts;
     GuardedSink guard(sink, facts.total_samples, annotationClasses());
-    auto ran = runStreams(guard);
+    auto ran = run(reading, guard);
     const std::string stream_error = scope.close();
-    return finish(ran, guard, stream_error);
-  }
-
-  std::expected<void, std::string> decodeMixed(const SignalView& view, StreamInputs& inputs, const CaptureFacts& facts,
-                                               AnnotationSink& sink, StreamOutputs* outputs = nullptr) {
-    if (auto r = requireEntry(Reads::SamplesAndStreams); !r) return r;
-    if (auto r = refuseBound(facts); !r) return r;
-    if (auto r = checkCapture(facts); !r) return r;
-    if (view.sampleCount() != facts.total_samples || view.channelCount() != facts.channel_count ||
-        view.sampleRateMilliHz() != facts.sample_rate_milli_hz) {
-      return std::unexpected(std::format(
-          "decoder '{}': capture facts ({} samples, {} channels, {} mHz) do not describe signal view ({} samples, {} "
-          "channels, {} mHz)",
-          name(), facts.total_samples, facts.channel_count, facts.sample_rate_milli_hz, view.sampleCount(),
-          view.channelCount(), view.sampleRateMilliHz()));
-    }
-    if (auto r = checkInputsGiven(inputs); !r) return r;
-    OutputsScope scope(*this);
-    if (auto r = openOutputs(outputs, facts.total_samples); !r) return r;
-    live_.inputs = &inputs;
-    live_.samples = facts.total_samples;
-    GuardedSink guard(sink, facts.total_samples, annotationClasses());
-    auto ran = runMixed(view, guard);
-    const std::string stream_error = scope.close();
-    // WHY: A view that failed to read is reported before anything the decoder computed from its answers.
-    if (const std::string unread = view.readError(); !unread.empty()) {
-      return std::unexpected(std::format("decoder '{}': {}", name(), unread));
+    if (const SignalView* view = reading.samples.signalView(); view != nullptr && !view->readError().empty()) {
+      return std::unexpected(std::format("decoder '{}': {}", name(), view->readError()));
     }
     return finish(ran, guard, stream_error);
   }
@@ -396,17 +350,12 @@ class Decoder {
   // rate, "one of these channels is needed"). Called through checkCapture(), never directly.
   virtual std::expected<void, std::string> checkCaptureFacts(const CaptureFacts&) const { return {}; }
 
-  // IMPLEMENT: A sample decoder's work (decode()); an upper decoder's is runStreams() (decodeStreams()), and a decoder's
-  // that reads both is runMixed() (decodeMixed()). Each has a default refusal so a decoder implements only
-  // the one it is.
-  virtual std::expected<void, std::string> run(const SignalView&, AnnotationSink&) {
-    return std::unexpected(std::format("decoder '{}' does not decode samples", name()));
-  }
-  virtual std::expected<void, std::string> runStreams(AnnotationSink&) {
-    return std::unexpected(std::format("decoder '{}' does not decode streams", name()));
-  }
-  virtual std::expected<void, std::string> runMixed(const SignalView&, AnnotationSink&) {
-    return std::unexpected(std::format("decoder '{}' does not decode samples and streams", name()));
+  virtual std::expected<void, std::string> askAboutCapture(const CaptureFacts&) { return {}; }
+
+  // IMPLEMENT: The decoder's work: it reads reading.samples, its bound streams (input()), or both. A sample source without
+  // signalView() is a capture that is still being made.
+  virtual std::expected<void, std::string> run(const Reading&, AnnotationSink&) {
+    return std::unexpected(std::format("decoder '{}' does not decode", name()));
   }
 
   StreamWriter* output(std::string_view name) {
@@ -421,7 +370,8 @@ class Decoder {
     const auto it = live_.inputs->find(std::string(name));
     return it == live_.inputs->end() ? nullptr : it->second;
   }
-  uint64_t captureSamples() const { return live_.samples; }
+  uint64_t captureSamples() const { return live_.facts.total_samples; }
+  const CaptureFacts& captureFacts() const { return live_.facts; }
 
   std::optional<uint32_t> channel(std::string_view name) const {
     const auto it = bound_.find(std::string(name));
@@ -438,32 +388,27 @@ class Decoder {
   }
 
  private:
-  std::expected<void, std::string> requireEntry(Reads entry) const {
-    switch (reads()) {
-      case Reads::Samples:
-        if (entry == Reads::Samples) return {};
-        return std::unexpected(std::format("decoder '{}' reads samples, not streams: run it with decode()", name()));
-      case Reads::Streams:
-        if (entry == Reads::Streams) return {};
-        return std::unexpected(
-            std::format("decoder '{}' reads streams, not samples: run it with decodeStreams()", name()));
-      case Reads::SamplesAndStreams:
-        if (entry == Reads::SamplesAndStreams) return {};
-        return std::unexpected(
-            std::format("decoder '{}' reads samples and streams: run it with decodeMixed()", name()));
+  std::expected<void, std::string> checkOwnRules(const CaptureFacts& facts) const {
+    if (!configured_) {
+      return std::unexpected(std::format("decoder '{}' is not configured", name()));
     }
-    return std::unexpected(std::format("decoder '{}' reads nothing this library knows", name()));
+    for (const auto& [channel_name, index] : bound_) {
+      if (index >= facts.channel_count) {
+        return std::unexpected(std::format("channel '{}' is bound to {}, capture has {} channels",
+                                           channel_name, index, facts.channel_count));
+      }
+    }
+    return checkCaptureFacts(facts);
   }
 
   std::expected<void, std::string> refuseBound(const CaptureFacts& facts) const {
-    if (!facts.total_is_bound) return {};
+    if (!facts.total_is_bound || reads() == Reads::Samples) return {};
     return std::unexpected(std::format("decoder '{}' {}", name(), kStreamsNeedFinalLength));
   }
 
-  std::expected<void, std::string> checkInputsGiven(const StreamInputs& inputs) const {
+  std::expected<void, std::string> checkInputsGiven(const StreamInputs* inputs) const {
     for (const auto& [bound, fed_by] : bound_inputs_) {
-      const auto it = inputs.find(bound);
-      if (it == inputs.end() || it->second == nullptr) {
+      if (inputs == nullptr || !inputs->contains(bound) || inputs->at(bound) == nullptr) {
         return std::unexpected(std::format("decoder '{}': input '{}' was given no stream", name(), bound));
       }
     }
@@ -500,7 +445,6 @@ class Decoder {
     return {};
   }
 
-  // WHY: The destructor drops writers WITHOUT flushing: an abandoned decode must not reach the caller's sink.
   class OutputsScope {
    public:
     explicit OutputsScope(Decoder& d) : d_(d) {}
@@ -526,7 +470,7 @@ class Decoder {
       d_.live_.writers.clear();
       d_.live_.guard.reset();
       d_.live_.inputs = nullptr;
-      d_.live_.samples = 0;
+      d_.live_.facts = {};
     }
     Decoder& d_;
   };
@@ -567,7 +511,6 @@ class Decoder {
       }
       if (error_.empty()) out_.addBytes(annotation, bytes);
     }
-    // WHY: settled() is not forwarded after a refused batch: its dropped rest may begin before the watermark.
     void settled(uint64_t watermark) override {
       if (error_.empty()) out_.settled(watermark);
     }
@@ -603,50 +546,6 @@ class Decoder {
   static bool hasChannel(const std::vector<ChannelSpec>& specs, const std::string& name) {
     return std::any_of(specs.begin(), specs.end(), [&](const ChannelSpec& s) { return s.name == name; });
   }
-  // WHY: A String option value '1.0' is accepted as '1': old setups keep UART stop_bits written as a float.
-  static std::expected<std::string, std::string> checkValue(const OptionSpec& spec, const std::string& value) {
-    const auto allowedList = [&spec] {
-      std::string list;
-      for (const std::string& allowed : spec.allowed_values) {
-        if (!list.empty()) list += ", ";
-        list += allowed;
-      }
-      return list;
-    };
-    const auto listed = [](const std::vector<std::string>& list, const std::string& text) {
-      return std::find(list.begin(), list.end(), text) != list.end();
-    };
-    const std::string canonical = spec.type == OptionType::String ? canonicalOptionText(value) : value;
-    if (listed(spec.unsupported_values, value) || listed(spec.unsupported_values, canonical)) {
-      return std::unexpected(std::format("option '{}': '{}' is not supported yet, allowed: {}", spec.name,
-                                         value, allowedList()));
-    }
-    std::string accepted = value;
-    if (!spec.allowed_values.empty() && !listed(spec.allowed_values, value)) {
-      if (!listed(spec.allowed_values, canonical)) {
-        return std::unexpected(
-            std::format("option '{}' cannot be '{}', allowed: {}", spec.name, value, allowedList()));
-      }
-      accepted = canonical;
-    }
-    if (spec.type == OptionType::Integer && (spec.min || spec.max)) {
-      int64_t number = 0;
-      std::from_chars(value.data(), value.data() + value.size(), number);
-      if ((spec.min && number < *spec.min) || (spec.max && number > *spec.max)) {
-        const std::string low = spec.min ? std::to_string(*spec.min) : std::string("any");
-        const std::string high = spec.max ? std::to_string(*spec.max) : std::string("any");
-        return std::unexpected(std::format("option '{}' cannot be {}, allowed: {} to {}", spec.name,
-                                           value, low, high));
-      }
-    }
-    return accepted;
-  }
-  static bool isInteger(const std::string& text) {
-    int64_t value = 0;
-    const char* end = text.data() + text.size();
-    const auto r = std::from_chars(text.data(), end, value);
-    return !text.empty() && r.ec == std::errc() && r.ptr == end;
-  }
 
   bool configured_ = false;
   ChannelMap bound_;
@@ -660,7 +559,7 @@ class Decoder {
     std::vector<std::unique_ptr<StreamWriter>> writers;
     std::unique_ptr<GuardedStreamSink> guard;
     StreamInputs* inputs = nullptr;
-    uint64_t samples = 0;
+    CaptureFacts facts;
   } live_;
 };
 
@@ -669,6 +568,9 @@ inline std::expected<void, std::string> checkDeclaration(const Decoder& decoder,
   const std::vector<ChannelSpec> channels = decoder.channels();
   const std::vector<InputSpec> inputs = decoder.inputs();
   const std::vector<OptionSpec> options = decoder.options();
+  if (!fitsSpecValue(name)) {
+    return std::unexpected(std::format("decoder '{}': its name may not have space, comma or colon", name));
+  }
   if (mixed == MixedDeclarations::Refused && !channels.empty() && !inputs.empty()) {
     return std::unexpected(
         std::format("decoder '{}' declares both channels and inputs; decoder reads samples or streams", name));
@@ -686,6 +588,10 @@ inline std::expected<void, std::string> checkDeclaration(const Decoder& decoder,
     if (names[i].name == "id") {
       return std::unexpected(std::format("decoder '{}': {} name 'id' is reserved", name, names[i].kind));
     }
+    if (!fitsSpecKey(names[i].name)) {
+      return std::unexpected(std::format("decoder '{}': {} name '{}' may not have space, comma, colon or '='", name,
+                                         names[i].kind, names[i].name));
+    }
     for (std::size_t j = 0; j < i; ++j) {
       if (names[j].name == names[i].name) {
         return std::unexpected(std::format("decoder '{}' uses name '{}' twice ({} and {})", name, names[i].name,
@@ -694,9 +600,21 @@ inline std::expected<void, std::string> checkDeclaration(const Decoder& decoder,
     }
   }
 
+  for (const OptionSpec& option : options) {
+    const auto unwritable = std::ranges::find_if_not(option.allowed_values, fitsSpecValue);
+    if (unwritable != option.allowed_values.end()) {
+      return std::unexpected(std::format("decoder '{}': value '{}' of option '{}' may not have space, comma or colon",
+                                         name, *unwritable, option.name));
+    }
+  }
+
   const std::vector<OutputSpec> outputs = decoder.outputs();
   for (std::size_t i = 0; i < outputs.size(); ++i) {
     const OutputSpec& out = outputs[i];
+    if (!fitsSpecValue(out.name)) {
+      return std::unexpected(
+          std::format("decoder '{}': output name '{}' may not have space, comma or colon", name, out.name));
+    }
     for (std::size_t j = 0; j < i; ++j) {
       if (outputs[j].name == out.name) {
         return std::unexpected(std::format("decoder '{}' declares output '{}' twice", name, out.name));

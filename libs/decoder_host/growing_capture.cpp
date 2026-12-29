@@ -19,8 +19,8 @@ class SessionCapture final : public GrowingCapture {
   const capture::CapturePlan& plan() const override { return session_->buffer().plan(); }
   bool hasPyramid() const override { return session_->buffer().hasPyramid(); }
   capture::CaptureExtent publishedExtent() const override { return session_->snapshot().extent; }
-  std::span<const capture::IndexRecord> indexRange(uint64_t first, uint64_t end) const override {
-    return session_->buffer().indexRange(first, end);
+  std::optional<capture::IndexRecord> windowAt(uint64_t sample) const override {
+    return session_->buffer().windowAt(sample);
   }
   std::expected<void, std::string> read(uint32_t channel, uint64_t first_byte, std::span<uint8_t> out) const override {
     return session_->buffer().read(channel, first_byte, out);
@@ -60,6 +60,17 @@ std::optional<capture::CaptureExtent> CaptureEnd::waitForStored(std::chrono::mil
   std::unique_lock lock(mutex_);
   kept_.wait_for(lock, wait, [this] { return stored_.has_value(); });
   return stored_;
+}
+
+GrowingSamples::GrowingSamples(std::shared_ptr<const GrowingCapture> capture, std::shared_ptr<const CaptureEnd> end,
+                               uint64_t bound_samples)
+    : capture_(std::move(capture)), end_(std::move(end)), bound_samples_(bound_samples) {}
+
+decode::CaptureFacts GrowingSamples::facts() const {
+  return {.sample_rate_milli_hz = capture_->plan().sampleRateMilliHz(),
+          .channel_count = capture_->plan().channels(),
+          .total_samples = bound_samples_,
+          .total_is_bound = true};
 }
 
 }

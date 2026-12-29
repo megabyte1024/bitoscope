@@ -6,15 +6,9 @@
 
 #include <format>
 
+#include "path_text.h"
+
 namespace bitoscope::gui_test_input {
-
-namespace {
-
-std::filesystem::path pathFromUtf8(std::string_view text) {
-  return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));
-}
-
-}
 
 PreferencesChoice choosePreferencesFile(bool hookActive, std::optional<std::string_view> overrideValue,
                                         const std::filesystem::path& defaultFile) {
@@ -32,7 +26,7 @@ PreferencesChoice choosePreferencesFile(bool hookActive, std::optional<std::stri
     choice.note = "BITOSCOPE_PREFERENCES is set but empty: no preferences file is read or saved";
     return choice;
   }
-  std::filesystem::path wanted = pathFromUtf8(*overrideValue);
+  std::filesystem::path wanted = display_text::pathOf(*overrideValue);
   if (!wanted.is_absolute()) {
     choice.file.clear();
     choice.note = std::format(

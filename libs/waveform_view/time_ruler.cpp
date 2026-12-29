@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
+#include <limits>
 #include <string>
 
 #include "fixed_time.h"
@@ -15,16 +17,32 @@ namespace bitoscope::waveform_view {
 
 namespace {
 
+constexpr int64_t kMostPs = (std::numeric_limits<int64_t>::max)();
+constexpr int64_t kWidestStepPs = 5'000'000'000'000'000'000;
+static_assert(kWidestStepPs > kMostPs / 2);
+
 int64_t chooseStep(double minStepPs) {
-  if (minStepPs <= 1.0) return 1;
-  int64_t decade = 1;
-  while (true) {
+  for (int64_t decade = 1;; decade *= 10) {
     for (const int lead : {1, 2, 5}) {
       const int64_t candidate = lead * decade;
-      if (static_cast<double>(candidate) >= minStepPs) return candidate;
+      if (static_cast<double>(candidate) >= minStepPs || candidate == kWidestStepPs) return candidate;
     }
-    decade *= 10;
   }
+}
+
+struct MajorTicks {
+  int64_t first;
+  int64_t last;
+};
+
+MajorTicks majorTicksAround(double firstTimePs, double lastTimePs, int64_t stepPs) {
+  const int64_t most = (kMostPs - 1) / stepPs;
+  const auto held = [most](double tick) {
+    if (tick >= static_cast<double>(most)) return most;
+    return tick <= -static_cast<double>(most) ? -most : static_cast<int64_t>(tick);
+  };
+  const double step = static_cast<double>(stepPs);
+  return {held(std::floor(firstTimePs / step)), held(std::ceil(lastTimePs / step))};
 }
 
 struct RulerUnit {
@@ -43,7 +61,7 @@ RulerUnit unitForStep(int64_t stepPs) {
 
 std::string labelInUnit(int64_t timePs, const RulerUnit& unit) {
   if (timePs == 0) return "0";
-  return std::to_string(timePs / unit.picoseconds) + " " + unit.name;
+  return std::format("{} {}", timePs / unit.picoseconds, unit.name);
 }
 
 constexpr double kLabelGapPixels = 8.0;
@@ -51,14 +69,12 @@ constexpr double kLabelGapPixels = 8.0;
 double widestLabelWidthForStep(int64_t stepPs, double firstTimeApprox, double lastTimeApprox,
                                 const LabelWidthFn& measureLabelWidth) {
   const RulerUnit unit = unitForStep(stepPs);
-  const int64_t kLo = static_cast<int64_t>(std::floor(firstTimeApprox / static_cast<double>(stepPs)));
-  const int64_t kHi = static_cast<int64_t>(std::ceil(lastTimeApprox / static_cast<double>(stepPs)));
-  const double widthLo = measureLabelWidth(labelInUnit(kLo * stepPs, unit));
-  const double widthHi = measureLabelWidth(labelInUnit(kHi * stepPs, unit));
+  const MajorTicks ticks = majorTicksAround(firstTimeApprox, lastTimeApprox, stepPs);
+  const double widthLo = measureLabelWidth(labelInUnit(ticks.first * stepPs, unit));
+  const double widthHi = measureLabelWidth(labelInUnit(ticks.last * stepPs, unit));
   return (std::max)(widthLo, widthHi);
 }
 
-// WHY: Major spacing is 2 * widest label + gap: end labels shift inward by up to half a width each.
 int64_t chooseMajorStep(double psPerPixel, double minMajorSpacingPixels, double firstTimeApprox,
                          double lastTimeApprox, const LabelWidthFn& measureLabelWidth) {
   int64_t stepPs = chooseStep(psPerPixel * minMajorSpacingPixels);
@@ -98,16 +114,16 @@ std::vector<RulerTick> buildTimeRuler(const Viewport& viewport, double minMajorS
   const int64_t minorStepPs = minorTicksPerMajor > 1 ? majorStepPs / minorTicksPerMajor : 0;
   const RulerUnit unit = unitForStep(majorStepPs);
 
-  const int64_t kStart = static_cast<int64_t>(std::floor(firstTimeApprox / static_cast<double>(majorStepPs))) - 1;
-  const int64_t kEnd = static_cast<int64_t>(std::ceil(lastTimeApprox / static_cast<double>(majorStepPs))) + 1;
+  const double stepApprox = static_cast<double>(majorStepPs);
+  const MajorTicks majors = majorTicksAround(firstTimeApprox - stepApprox, lastTimeApprox + stepApprox, majorStepPs);
 
-  for (int64_t k = kStart; k <= kEnd; ++k) {
+  for (int64_t k = majors.first; k <= majors.last; ++k) {
     const int64_t majorTimePs = k * majorStepPs;
     const int64_t majorSample = viewport.timePicosecondsToSample(majorTimePs);
     const double majorPixel = viewport.samplePixelX(majorSample);
     if (majorPixel >= -1.0 && majorPixel <= static_cast<double>(width) + 1.0) {
       RulerTick tick;
-      tick.pixelX = majorPixel;
+      tick.layoutPixelX = majorPixel;
       tick.sample = majorSample;
       tick.major = true;
       tick.label = labelInUnit(majorTimePs, unit);
@@ -115,12 +131,14 @@ std::vector<RulerTick> buildTimeRuler(const Viewport& viewport, double minMajorS
     }
     if (minorStepPs > 0) {
       for (int m = 1; m < minorTicksPerMajor; ++m) {
-        const int64_t minorTimePs = majorTimePs + static_cast<int64_t>(m) * minorStepPs;
+        const int64_t afterMajorPs = static_cast<int64_t>(m) * minorStepPs;
+        if (majorTimePs > kMostPs - afterMajorPs) break;
+        const int64_t minorTimePs = majorTimePs + afterMajorPs;
         const int64_t minorSample = viewport.timePicosecondsToSample(minorTimePs);
         const double minorPixel = viewport.samplePixelX(minorSample);
         if (minorPixel >= -1.0 && minorPixel <= static_cast<double>(width) + 1.0) {
           RulerTick tick;
-          tick.pixelX = minorPixel;
+          tick.layoutPixelX = minorPixel;
           tick.sample = minorSample;
           tick.major = false;
           ticks.push_back(tick);
@@ -134,7 +152,7 @@ std::vector<RulerTick> buildTimeRuler(const Viewport& viewport, double minMajorS
     for (RulerTick& tick : ticks) {
       if (!tick.major || tick.label.empty()) continue;
       const double labelWidth = measureLabelWidth(tick.label);
-      double left = tick.pixelX - labelWidth * 0.5;
+      double left = tick.layoutPixelX - labelWidth * 0.5;
       if (labelWidth <= widthPx) {
         left = std::clamp(left, 0.0, widthPx - labelWidth);
       }

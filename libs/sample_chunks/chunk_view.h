@@ -4,8 +4,6 @@
 
 #pragma once
 
-// WHY: payload is borrowed from a ring slot recycled once the call returns: never keep the span past the call.
-
 #include <cstdint>
 #include <span>
 

@@ -7,18 +7,20 @@
 #include <algorithm>
 #include <utility>
 
+#include "column_of_sample.h"
+
 namespace bitoscope::waveform_view {
+
+using annotation_groups::AnnotationGroups;
+using annotation_groups::AnnotationRange;
+using annotation_groups::AnnotationReader;
+using annotation_groups::AnnotationRef;
+using annotation_groups::BlockCursor;
+using annotation_groups::RowClass;
+using annotation_groups::firstEndingAfter;
 
 namespace {
 
-// WHY: quotient() repeats layoutAnnotationRow()'s and summarizeRow()'s expression on the same doubles: no
-// rounding disagreement.
-double quotient(std::uint64_t sample, double first, double spp) {
-  return (static_cast<double>(sample) - first) / spp;
-}
-
-// WHY: Row is in the high half so keys sort as result groups do, by row then class: ties are broken in that
-// order.
 std::uint64_t keyOf(std::uint32_t row, std::uint32_t cls) { return (std::uint64_t{row} << 32) | cls; }
 
 std::size_t beginsBelow(AnnotationReader& reader, std::size_t g, std::uint64_t sample, bool orEqual) {
@@ -30,8 +32,6 @@ std::size_t beginsBelow(AnnotationReader& reader, std::size_t g, std::uint64_t s
 std::size_t firstEndAbove(AnnotationReader& reader, std::size_t g, std::uint64_t sample) {
   const AnnotationGroups& groups = reader.groups();
   if (groups.groupRegular(g)) {
-    // WHY: Search the begins, not the ends: spans are disjoint and in order, so only the span just before can end
-    // past its begin.
     std::size_t probes = 0;
     const std::size_t past =
       reader.firstBeginNotBeforeByTable(g, [sample](std::uint64_t b) { return b <= sample; }, probes);
@@ -61,7 +61,6 @@ decode::WordSpan spanOf(AnnotationReader& reader, const WordAt& w) {
   return {w.begin, w.begin + reader.length(w.group, w.index), reader.value(w.group, w.index)};
 }
 
-// WHY: Words never overlap, so the first word ending after sample is also the one beginning first.
 std::optional<WordAt> firstWordEndingAfter(AnnotationReader& reader, const DerivedRowSource& source,
                                            std::uint64_t sample) {
   std::optional<WordAt> best;
@@ -83,8 +82,6 @@ std::expected<void, std::string> deriveSpan(const DerivedRows& derived, const De
   };
   std::expected<void, std::string> made;
   if (const auto* grid = std::get_if<decode::BitGrid>(&source.rule)) {
-    // WHY: Check the bit count here: bitGridFrom() caps grids at 64 bits, a grid made any other way must not write
-    // past out.
     if (grid->count > decode::kMaxEdgeBits) {
       return std::unexpected(std::string("declared bit count must be 1 to 64"));
     }
@@ -206,7 +203,6 @@ std::expected<void, std::string> appendDerivedBits(AnnotationReader& reader, con
     const WordAt word{next->group, next->index, next->begin};
     if (++next->index < next->last) next->begin = reader.begin(next->group, next->index, next->own);
     const decode::WordSpan span = spanOf(reader, word);
-    // WHY: A range starts at the first annotation of ANY row reaching it, so it can hold words that ended before it.
     if (span.end <= begin) continue;
     if (auto made = deriveSpan(derived, source, span, bits); !made) return made;
     for (std::uint32_t k = 0; k < bits.count; ++k) {
@@ -269,8 +265,6 @@ std::size_t laneRangeCount(AnnotationReader& reader, const AnnotationRange& rang
     }
   }
   if (derivedFirst) {
-    // WHY: Count again: a stored group sorting between the derived bit and the stored first now starts its part at a
-    // tie.
     count = 0;
     for (std::size_t g = 0; g < groups.groupCount(); ++g) {
       const std::uint64_t key = keyOf(groups.groupRow(g), groups.groupClass(g));
@@ -346,13 +340,13 @@ std::optional<decode::Annotation> laneRowAnnotationAt(AnnotationReader& reader, 
     const std::uint64_t b = reader.begin(g, i);
     if (!word || b < word->begin) word = WordAt{g, i, b};
   }
-  if (!word || !(quotient(word->begin, first, spp) < right)) return std::nullopt;
+  if (!word || !(columnOfSample(word->begin, first, spp) < right)) return std::nullopt;
   WordBits bits;
   if (!deriveSpan(derived, *s, spanOf(reader, *word), bits)) return std::nullopt;
   for (std::uint32_t k = 0; k < bits.count; ++k) {
     const decode::Annotation& bit = bits.bits[k];
-    if (!(quotient(bit.end, first, spp) > left)) continue;
-    if (quotient(bit.begin, first, spp) < right) return bit;
+    if (!(columnOfSample(bit.end, first, spp) > left)) continue;
+    if (columnOfSample(bit.begin, first, spp) < right) return bit;
     return std::nullopt;
   }
   return std::nullopt;

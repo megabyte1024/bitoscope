@@ -5,12 +5,15 @@
 #include "raw_capture_buffer.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <format>
 #include <limits>
 #include <new>
 
+#include "arena_block.h"
 #include "crc32c.h"
+#include "large_memory.h"
 #include "lz4_block.h"
 #include "run_segment.h"
 
@@ -33,6 +36,50 @@ void flattenRing(std::vector<T>& ring, size_t head, size_t count) {
   ring.resize(count);
 }
 
+const IndexRecord* recordAt(std::span<const IndexRecord> records, uint64_t sample) {
+  const auto after = std::upper_bound(records.begin(), records.end(), sample,
+                                      [](uint64_t s, const IndexRecord& r) { return s < r.first_sample_index; });
+  if (after == records.begin()) return nullptr;
+  const IndexRecord& at = *(after - 1);
+  return sample < at.endSample() ? &at : nullptr;
+}
+
+std::expected<void, std::string> decodeBytes(SegmentCodec codec, std::span<const uint8_t> stored,
+                                             std::span<uint8_t> decoded) {
+  if (codec == SegmentCodec::Lz4) {
+    if (auto r = bitoscope::host::lz4Decompress(stored, decoded); !r) {
+      return std::unexpected(std::format("decompress: {}", r.error()));
+    }
+  } else if (codec == SegmentCodec::Runs) {
+    if (auto r = decodeRunSegment(stored, decoded); !r) return std::unexpected(std::format("decode: {}", r.error()));
+  } else if (codec == SegmentCodec::Pulses) {
+    if (auto r = decodePulseSegment(stored, decoded); !r) return std::unexpected(std::format("decode: {}", r.error()));
+  } else {
+    std::memcpy(decoded.data(), stored.data(), stored.size());
+  }
+  return {};
+}
+
+PackedSegment finishedSegment(SegmentCodec codec, std::span<const uint8_t> bytes) {
+  return PackedSegment{codec, bitoscope::host::crc32c(bytes), bytes};
+}
+
+}
+
+RawCaptureBuffer::~RawCaptureBuffer() { free_worker::mayFree(memoryBytes(), "RawCaptureBuffer::~RawCaptureBuffer"); }
+
+uint64_t RawCaptureBuffer::writtenBesideBlocks() const {
+  uint64_t bytes = records_.size() * sizeof(IndexRecord) + segments_.size() * sizeof(ChannelSegment);
+  if (pyramid_ && mode_ != StoreMode::Armed) {
+    bytes += (std::min)(pyramidBytes(), LivePyramid::bytesFor(reservation_.plan.channels(), sampleCount()));
+  }
+  return bytes;
+}
+
+uint64_t RawCaptureBuffer::memoryBytes() const {
+  uint64_t bytes = writtenBesideBlocks();
+  for (uint64_t i = 0; i < reservation_.blockCount(); ++i) bytes += reservation_.block(i).size();
+  return bytes - (std::min)(bytes, given_back_bytes_);
 }
 
 std::expected<RawCaptureBuffer, std::string> RawCaptureBuffer::create(Reservation&& reservation,
@@ -60,11 +107,17 @@ std::expected<RawCaptureBuffer, std::string> RawCaptureBuffer::create(Reservatio
     }
   }
   buffer.compress_bound_ = buffer.scratch_.region_bytes_;
+  if (plan.samplesPackedTogether() != plan.samplesPerWindow()) {
+    auto joining = PackScratch::create(plan.channels(), plan.samplesPackedTogether());
+    if (!joining) return std::unexpected(joining.error());
+    buffer.joining_scratch_ = std::move(*joining);
+  }
   buffer.max_windows_ = captureIndexWindows(plan, buffer.reservation_.arenaBytes());
   try {
     buffer.records_.reserve(static_cast<size_t>(buffer.max_windows_));
     buffer.segments_.reserve(static_cast<size_t>(buffer.max_windows_) * plan.channels());
     buffer.placed_.resize(plan.channels());
+    if (plan.samplesPackedTogether() != plan.samplesPerWindow()) buffer.open_ = std::make_unique<OpenWindowSlot>();
   } catch (const std::bad_alloc&) {
     return std::unexpected("out of memory reserving capture index");
   }
@@ -75,7 +128,8 @@ std::expected<RawCaptureBuffer, std::string> RawCaptureBuffer::create(Reservatio
 
 std::expected<AppendOutcome,
     std::string> RawCaptureBuffer::appendWindow(bitoscope::host::WindowLease& lease) {
-  auto packed = packWindow(lease, scratch_);
+  if (finalized_) return std::unexpected("capture buffer is finalized");
+  auto packed = packForAppend(lease);
   if (!packed) return std::unexpected(packed.error());
   return appendPacked(*packed);
 }
@@ -83,12 +137,12 @@ std::expected<AppendOutcome,
 std::expected<AppendOutcome,
     std::string> RawCaptureBuffer::appendWindow(bitoscope::host::WindowLease& lease,
     ArenaBlockSupply& supply) {
-  auto packed = packWindow(lease, scratch_);
+  if (finalized_) return std::unexpected("capture buffer is finalized");
+  auto packed = packForAppend(lease);
   if (!packed) return std::unexpected(packed.error());
   return appendPacked(*packed, &supply);
 }
 
-// WHY: Pad bits are zeroed in the LEASE's own buffer to save a copy: nothing reads a window after storing.
 std::expected<PackedWindow,
     std::string> RawCaptureBuffer::packWindow(bitoscope::host::WindowLease& lease,
     PackScratch& scratch) const {
@@ -106,14 +160,7 @@ std::expected<PackedWindow,
           info.num_samples, need));
     }
   }
-  if (scratch.channels_ != plan.channels() || scratch.region_bytes_ != compress_bound_ ||
-      scratch.segments_.size() != plan.channels() ||
-      (pyramid_ && scratch.bucket_bytes_ < windowBucketBytes(plan.channels(), plan.samplesPerWindow()))) {
-    return std::unexpected(std::format(
-        "pack scratch was made for {} channels and {}-byte regions, capture has {} "
-        "channels and {}-byte regions",
-        scratch.channels_, scratch.region_bytes_, plan.channels(), compress_bound_));
-  }
+  if (auto checked = checkScratch(scratch); !checked) return std::unexpected(checked.error());
 
   for (uint32_t c = 0; c < plan.channels(); ++c) {
     const std::span<uint8_t> raw = lease.channel(c).first(static_cast<size_t>(need));
@@ -121,26 +168,16 @@ std::expected<PackedWindow,
       raw[raw.size() - 1] &= static_cast<uint8_t>((1u << used) - 1u);
     }
 
-    const std::span<uint8_t> room(scratch.packed_.get() + uint64_t{c} * compress_bound_,
-                                  static_cast<size_t>(compress_bound_));
-    auto compressed = bitoscope::host::lz4Compress(raw, room);
-    if (!compressed) return std::unexpected(compressed.error());
-
-    // WHY: Hard bound, apart from the 95% policy: a segment never costs more arena than raw (guaranteedSamples()).
-    const bool fits = uint64_t{*compressed} < need;
-    const bool worth_it = uint64_t{*compressed} * 100 <= need * uint64_t{kLz4AcceptPercent};
-    PackedSegment& segment = scratch.segments_[c];
-    if (fits && worth_it) {
-      segment.codec = SegmentCodec::Lz4;
-      segment.bytes = room.first(*compressed);
-    } else {
-      segment.codec = SegmentCodec::None;
-      segment.bytes = raw;
+    if (open_) {
+      scratch.segments_[c] = PackedSegment{SegmentCodec::None, 0, raw};
+      continue;
     }
-    segment.payload_crc32c = bitoscope::host::crc32c(segment.bytes);
+    auto segment = packSegment(raw, scratch, c);
+    if (!segment) return std::unexpected(segment.error());
+    scratch.segments_[c] = *segment;
   }
   WindowBuckets buckets;
-  if (pyramid_ && buckets_live_.value.load(std::memory_order_acquire)) {
+  if (wantsBuckets()) {
     const uint32_t stride = maxWindowBuckets(plan.samplesPerWindow());
     for (uint32_t c = 0; c < plan.channels(); ++c) {
       buckets.count = windowBucketBits(info.first_sample_index, info.num_samples,
@@ -154,6 +191,116 @@ std::expected<PackedWindow,
   return PackedWindow{info, std::span<const PackedSegment>(scratch.segments_), buckets};
 }
 
+std::expected<void, std::string> RawCaptureBuffer::checkScratch(const PackScratch& scratch) const {
+  const CapturePlan& plan = reservation_.plan;
+  if (scratch.channels_ != plan.channels() || scratch.region_bytes_ != compress_bound_ ||
+      scratch.segments_.size() != plan.channels() ||
+      (pyramid_ && scratch.bucket_bytes_ < windowBucketBytes(plan.channels(), plan.samplesPerWindow()))) {
+    return std::unexpected(std::format(
+        "pack scratch was made for {} channels and {}-byte regions, capture has {} "
+        "channels and {}-byte regions",
+        scratch.channels_, scratch.region_bytes_, plan.channels(), compress_bound_));
+  }
+  return {};
+}
+
+std::expected<PackedWindow, std::string> RawCaptureBuffer::packRunWindow(const RunWindow& window,
+    PackScratch& scratch, RunPacking packing) const {
+  const CapturePlan& plan = reservation_.plan;
+  bitoscope::host::WindowInfo info;
+  info.first_sample_index = window.first_sample;
+  info.sample_rate_milli_hz = plan.sampleRateMilliHz();
+  info.num_channels = static_cast<uint32_t>(window.channels.size());
+  info.num_samples = window.kept_samples;
+  if (auto checked = checkWindowInfo(info); !checked) return std::unexpected(checked.error());
+  if (auto checked = checkScratch(scratch); !checked) return std::unexpected(checked.error());
+
+  const uint32_t samples = window.kept_samples;
+  const size_t need = static_cast<size_t>((uint64_t{samples} + 7) / 8);
+  const uint32_t stride = maxWindowBuckets(plan.samplesPerWindow());
+  const bool wants_buckets = wantsBuckets();
+  WindowBuckets buckets;
+  for (uint32_t c = 0; c < plan.channels(); ++c) {
+    RunChannel channel = window.channels[c];
+    if (samples != window.num_samples) {
+      const auto raw = unpackRunChannel(window, c, scratch);
+      if (!raw) return std::unexpected(raw.error());
+      if (const uint32_t used = samples % 8; used != 0) (*raw)[need - 1] &= static_cast<uint8_t>((1u << used) - 1u);
+      channel = {SegmentCodec::None, raw->first(need)};
+    }
+    if (open_) {
+      scratch.segments_[c] = PackedSegment{channel.codec, 0, channel.bytes};
+    } else if (packing == RunPacking::AsTheyCame) {
+      scratch.segments_[c] = finishedSegment(channel.codec, channel.bytes);
+    } else {
+      auto segment = channel.codec == SegmentCodec::Runs ? packRuns(channel.bytes, need, scratch, c)
+                                                         : packSegment(channel.bytes, scratch, c);
+      if (!segment) return std::unexpected(segment.error());
+      scratch.segments_[c] = *segment;
+    }
+    if (!wants_buckets) continue;
+    const std::span<uint8_t> out = scratch.buckets().subspan(uint64_t{c} * stride, stride);
+    if (channel.codec == SegmentCodec::Runs && window.first_sample % Pyramid::kBaseBucketSamples == 0) {
+      const auto count = runWindowBucketBits(window.first_sample, samples, channel.bytes, out);
+      if (!count) return std::unexpected(count.error());
+      buckets.count = *count;
+      continue;
+    }
+    if (channel.codec == SegmentCodec::Runs) {
+      const auto raw = unpackRunChannel(window, c, scratch);
+      if (!raw) return std::unexpected(raw.error());
+      channel.bytes = *raw;
+    }
+    buckets.count = windowBucketBits(window.first_sample, samples, channel.bytes, out);
+  }
+  if (wants_buckets) {
+    buckets.first_bucket = window.first_sample / Pyramid::kBaseBucketSamples;
+    buckets.stride = stride;
+    buckets.bits = scratch.buckets();
+  }
+  return PackedWindow{info, std::span<const PackedSegment>(scratch.segments_), buckets};
+}
+
+std::expected<std::span<uint8_t>, std::string> RawCaptureBuffer::unpackRunChannel(const RunWindow& window,
+    uint32_t channel, PackScratch& scratch) {
+  const size_t bytes = static_cast<size_t>((uint64_t{window.num_samples} + 7) / 8);
+  try {
+    scratch.unpacked_runs_.resize(bytes * window.channels.size());
+  } catch (const std::bad_alloc&) {
+    return std::unexpected(std::format("no memory to unpack window at sample {}", window.first_sample));
+  }
+  const std::span<uint8_t> raw = std::span(scratch.unpacked_runs_).subspan(channel * bytes, bytes);
+  if (auto decoded = decodeBytes(window.channels[channel].codec, window.channels[channel].bytes, raw); !decoded) {
+    return std::unexpected(decoded.error());
+  }
+  return raw;
+}
+
+std::expected<PackedSegment, std::string> RawCaptureBuffer::packRuns(std::span<const uint8_t> runs,
+    size_t canonical_bytes, PackScratch& scratch, uint32_t channel) const {
+  const std::span<uint8_t> room = scratch.room(channel).first((std::min)(runs.size(), scratch.room(channel).size()));
+  const auto pulses = scratch.pulses_.packRunsIfFits(runs, canonical_bytes, room);
+  if (!pulses) return std::unexpected(pulses.error());
+  if (*pulses) return finishedSegment(SegmentCodec::Pulses, room.first(**pulses));
+  return finishedSegment(SegmentCodec::Runs, runs);
+}
+
+std::expected<PackedSegment, std::string> RawCaptureBuffer::packSegment(std::span<const uint8_t> raw,
+    PackScratch& scratch, uint32_t channel) const {
+  const std::span<uint8_t> room = scratch.room(channel);
+  static_assert(kPackAcceptPercent < 100, "stored segment never takes more arena than raw one");
+  const uint64_t most = uint64_t{raw.size()} * kPackAcceptPercent / 100;
+
+  const auto pulses = scratch.pulses_.packIfFits(raw, room.first(static_cast<size_t>(most)));
+  if (!pulses) return std::unexpected(pulses.error());
+  if (*pulses) return finishedSegment(SegmentCodec::Pulses, room.first(**pulses));
+
+  const auto lz4 = bitoscope::host::lz4Compress(raw, room);
+  if (!lz4) return std::unexpected(lz4.error());
+  if (*lz4 <= most) return finishedSegment(SegmentCodec::Lz4, room.first(*lz4));
+  return finishedSegment(SegmentCodec::None, raw);
+}
+
 std::expected<AppendOutcome,
     std::string> RawCaptureBuffer::appendPacked(const PackedWindow& packed,
     ArenaBlockSupply* supply) {
@@ -163,29 +310,110 @@ std::expected<AppendOutcome,
         "capture buffer is armed: its windows go through appendArmed() until "
         "settleHistory()");
   }
-  const uint64_t stored_end = records_.empty() ? 0 : records_.back().endSample();
-  if (auto checked = checkPacked(packed, stored_end); !checked) {
+  if (auto checked = checkPacked(packed, sampleCount()); !checked) {
     return std::unexpected(checked.error());
   }
+  if (open_) return appendToOpenWindow(packed, supply);
   const bitoscope::host::WindowInfo& info = packed.info;
 
   const std::optional<Trial> trial = trialPlace(packed);
   const bool past_pyramid = pyramid_ && info.first_sample_index + info.num_samples > pyramid_capacity_;
   if (!trial || records_.size() >= max_windows_ || past_pyramid) {
-    overflow_samples_ += info.num_samples;
-    return AppendOutcome::Full;
+    return storeNoMore(info.num_samples, AppendOutcome::Full);
   }
-  auto taken = takePlacedBlocks(info.first_sample_index, supply);
+  const auto taken = takePlacedBlocks(info.first_sample_index, supply);
   if (!taken) return std::unexpected(taken.error());
-  if (!*taken) {
-    overflow_samples_ += info.num_samples;
-    return AppendOutcome::Full;
-  }
+  if (*taken != AppendOutcome::Stored) return storeNoMore(info.num_samples, *taken);
 
   storePlaced(packed, *trial, records_.size());
   stored_samples_ += info.num_samples;
   if (supply != nullptr) prepareNextBlock(*supply, info.first_sample_index + info.num_samples);
   return AppendOutcome::Stored;
+}
+
+std::expected<AppendOutcome, std::string> RawCaptureBuffer::appendToOpenWindow(const PackedWindow& packed,
+    ArenaBlockSupply* supply) {
+  const CapturePlan& plan = reservation_.plan;
+  const bitoscope::host::WindowInfo& info = packed.info;
+  if (filling_ && filling_->samples() + uint64_t{info.num_samples} > plan.samplesPackedTogether()) {
+    if (auto done = packOpenWindow(); !done) return std::unexpected(done.error());
+  }
+  const uint32_t before = filling_ ? filling_->samples() : 0;
+  if (before % 8 != 0) {
+    return std::unexpected(std::format("window at sample {} does not start on byte boundary", info.first_sample_index));
+  }
+  const auto full = [&] { return storeNoMore(info.num_samples, AppendOutcome::Full); };
+  const uint32_t samples = before + info.num_samples;
+  const bool past_pyramid = pyramid_ && info.first_sample_index + info.num_samples > pyramid_capacity_;
+  if (past_pyramid || records_.size() >= max_windows_) return full();
+  const auto unpacked = [bytes = (uint64_t{samples} + 7) / 8](uint32_t) { return bytes; };
+  if (!trialPlace(unpacked)) return full();
+  const auto taken = takePlacedBlocks(info.first_sample_index, supply);
+  if (!taken) return std::unexpected(taken.error());
+  if (*taken != AppendOutcome::Stored) return storeNoMore(info.num_samples, *taken);
+  if (!filling_) {
+    try {
+      filling_ = std::make_shared<OpenWindow>(info.first_sample_index, plan.channels(), plan.samplesPackedTogether());
+    } catch (const std::bad_alloc&) {
+      return full();
+    }
+    open_->set(filling_);
+  }
+  for (uint32_t c = 0; c < plan.channels(); ++c) {
+    const PackedSegment& segment = packed.segments[c];
+    if (auto decoded = decodeBytes(segment.codec, segment.bytes, filling_->roomAfter(c, before, info.num_samples));
+        !decoded) {
+      return std::unexpected(std::format("channel {} at sample {}: {}", c, info.first_sample_index, decoded.error()));
+    }
+  }
+  if (pyramid_) pyramid_->fold(packed.buckets);
+  filling_->filled(samples);
+  readable_end_.value.store(info.first_sample_index + info.num_samples, std::memory_order_release);
+  stored_samples_ += info.num_samples;
+  if (samples == plan.samplesPackedTogether()) {
+    if (auto done = packOpenWindow(); !done) return std::unexpected(done.error());
+  }
+  if (supply != nullptr) prepareNextBlock(*supply, info.first_sample_index + info.num_samples);
+  return AppendOutcome::Stored;
+}
+
+std::expected<void, std::string> RawCaptureBuffer::packOpenWindow() {
+  if (!filling_) return {};
+  const uint32_t samples = filling_->samples();
+  if (samples != 0) {
+    const CapturePlan& plan = reservation_.plan;
+    for (uint32_t c = 0; c < plan.channels(); ++c) {
+      auto segment = packSegment(filling_->bytes(c, samples), joining_scratch_, c);
+      if (!segment) return std::unexpected(segment.error());
+      joining_scratch_.segments_[c] = *segment;
+    }
+    PackedWindow packed{{}, joining_scratch_.segments_, {}};
+    packed.info.first_sample_index = filling_->firstSample();
+    packed.info.sample_rate_milli_hz = plan.sampleRateMilliHz();
+    packed.info.num_channels = plan.channels();
+    packed.info.num_samples = samples;
+    const std::optional<Trial> trial = trialPlace(packed);
+    if (!trial) return std::unexpected("packed window takes more room than its samples unpacked");
+    if (auto taken = takePlacedBlocks(packed.info.first_sample_index, nullptr); !taken) {
+      return std::unexpected(taken.error());
+    }
+    storePlaced(packed, *trial, records_.size());
+  }
+  open_->set(nullptr);
+  filling_.reset();
+  return {};
+}
+
+std::expected<void, std::string> RawCaptureBuffer::finalize() {
+  if (auto packed = packOpenWindow(); !packed) return packed;
+  finalized_ = true;
+  scratch_ = PackScratch();
+  joining_scratch_ = PackScratch();
+  if (pyramidHistory() != PyramidHistory::Pending) {
+    history_raw_ = {};
+    history_buckets_ = {};
+  }
+  return {};
 }
 
 void RawCaptureBuffer::prepareNextBlock(ArenaBlockSupply& supply, uint64_t stored_end) const {
@@ -208,7 +436,7 @@ std::expected<void, std::string> RawCaptureBuffer::armHistory(uint64_t retain_sa
                                ? "capture buffer is already armed"
                                : "capture buffer has settled its history; it arms once");
   }
-  if (!records_.empty() || overflow_samples_ != 0) {
+  if (!records_.empty() || overflowSamples() != 0) {
     return std::unexpected(
         "capture buffer already holds windows; only empty buffer can be armed");
   }
@@ -218,6 +446,7 @@ std::expected<void, std::string> RawCaptureBuffer::armHistory(uint64_t retain_sa
   if (max_windows_ == 0) {
     return std::unexpected("capture buffer has no index to arm");
   }
+  if (open_) return std::unexpected("capture buffer that packs several windows together cannot be armed");
   mode_ = StoreMode::Armed;
   buckets_live_.value.store(false, std::memory_order_release);
   published_.store(kNotReadable);
@@ -230,7 +459,6 @@ std::expected<void, std::string> RawCaptureBuffer::armHistory(uint64_t retain_sa
   return {};
 }
 
-// WHY: Retire old windows BEFORE the trial placement: ring floor (invariant I7) counts the room they free.
 std::expected<AppendOutcome,
     std::string> RawCaptureBuffer::appendArmed(const PackedWindow& packed) {
   if (finalized_) return std::unexpected("capture buffer is finalized");
@@ -258,12 +486,13 @@ std::expected<AppendOutcome,
 
 std::expected<AppendOutcome,
     std::string> RawCaptureBuffer::appendWindowArmed(bitoscope::host::WindowLease& lease) {
-  auto packed = packWindow(lease, scratch_);
+  auto packed = packForAppend(lease);
   if (!packed) return std::unexpected(packed.error());
   return appendArmed(*packed);
 }
 
-std::expected<uint64_t, std::string> RawCaptureBuffer::settleHistory(uint64_t requested_begin) {
+std::expected<uint64_t, std::string> RawCaptureBuffer::settleHistory(uint64_t requested_begin,
+    uint64_t requested_end) {
   if (finalized_) return std::unexpected("capture buffer is finalized");
   if (mode_ != StoreMode::Armed) {
     return std::unexpected(mode_ == StoreMode::Linear
@@ -272,6 +501,7 @@ std::expected<uint64_t, std::string> RawCaptureBuffer::settleHistory(uint64_t re
   }
   if (rec_count_ == 0) return std::unexpected("armed capture buffer holds no history");
   while (rec_count_ > 1 && record(0).endSample() <= requested_begin) evictOldest();
+  while (rec_count_ > 1 && record(rec_count_ - 1).first_sample_index >= requested_end) dropNewest();
   const uint64_t origin = record(0).first_sample_index;
   origin_ = origin;
   flattenIndex();
@@ -302,7 +532,7 @@ std::string RawCaptureBuffer::describeSample(uint64_t store_sample) const {
 
 std::expected<void, std::string> RawCaptureBuffer::read(uint32_t channel, uint64_t first_byte,
     std::span<uint8_t> out) const {
-  const std::span<const IndexRecord> records = publishedRecords();
+  std::span<const IndexRecord> records = publishedRecords();
   if (published_.load(std::memory_order_relaxed) == kNotReadable) {
     return std::unexpected(
         "capture buffer is armed: its history is read once settleHistory() has made it "
@@ -319,16 +549,19 @@ std::expected<void, std::string> RawCaptureBuffer::read(uint32_t channel, uint64
   }
 
   uint64_t byte = first_byte;
-  const auto after = std::upper_bound(records.begin(), records.end(), byte * 8,
-                                      [](uint64_t sample, const IndexRecord& r) {
-                                        return sample < r.first_sample_index;
-                                      });
-  const IndexRecord* rec = after == records.begin() ? nullptr : &*(after - 1);
+  const IndexRecord* rec = recordAt(records, byte * 8);
   size_t done = 0;
   while (done < out.size()) {
     const uint64_t sample = byte * 8;
-    if (rec == nullptr || sample < rec->first_sample_index || sample >= rec->endSample()) {
-      return std::unexpected(std::format("sample {} is not stored", describeSample(sample)));
+    if (rec == nullptr) {
+      if (const size_t n = readOpenWindow(channel, byte, out.subspan(done)); n != 0) {
+        done += n;
+        byte += n;
+        continue;
+      }
+      records = publishedRecords();
+      rec = recordAt(records, sample);
+      if (rec == nullptr) return std::unexpected(std::format("sample {} is not stored", describeSample(sample)));
     }
     if (rec->first_sample_index % 8 != 0) {
       return std::unexpected(std::format(
@@ -350,9 +583,31 @@ std::expected<void, std::string> RawCaptureBuffer::read(uint32_t channel, uint64
     std::memcpy(out.data() + done, decoded->data() + in_window, static_cast<size_t>(n));
     done += static_cast<size_t>(n);
     byte += n;
-    rec = window + 1 < records.size() ? &records[window + 1] : nullptr;
+    rec = window + 1 < records.size() && records[window + 1].first_sample_index == byte * 8 ? &records[window + 1]
+                                                                                             : nullptr;
   }
   return {};
+}
+
+size_t RawCaptureBuffer::readOpenWindow(uint32_t channel, uint64_t first_byte, std::span<uint8_t> out) const {
+  const std::shared_ptr<const OpenWindow> window = open_ ? open_->now() : nullptr;
+  if (!window || first_byte < window->firstSample() / 8) return 0;
+  const std::span<const uint8_t> bytes = window->bytes(channel, window->samples());
+  const uint64_t from = first_byte - window->firstSample() / 8;
+  if (from >= bytes.size()) return 0;
+  const size_t n = (std::min)(out.size(), bytes.size() - static_cast<size_t>(from));
+  std::memcpy(out.data(), bytes.data() + from, n);
+  return n;
+}
+
+std::optional<IndexRecord> RawCaptureBuffer::windowAt(uint64_t sample) const {
+  while (sample < readableSampleCount()) {
+    if (const IndexRecord* rec = recordAt(publishedRecords(), sample)) return *rec;
+    const std::shared_ptr<const OpenWindow> window = open_ ? open_->now() : nullptr;
+    if (window && sample >= window->firstSample()) return IndexRecord{window->firstSample(), window->samples()};
+    if (!open_) break;
+  }
+  return std::nullopt;
 }
 
 std::expected<bool, std::string> RawCaptureBuffer::readWholeWindow(uint32_t channel,
@@ -373,7 +628,6 @@ std::expected<bool, std::string> RawCaptureBuffer::readWholeWindow(uint32_t chan
   return true;
 }
 
-// WHY: Arena bytes are not cleared (too costly); stale bytes stay unreachable as every read goes through records_.
 std::expected<Reservation, std::string> RawCaptureBuffer::releaseReservation() {
   if (!finalized_) return std::unexpected("capture buffer is not finalized");
   if (released_) return std::unexpected("capture buffer's memory was already released");
@@ -382,6 +636,7 @@ std::expected<Reservation, std::string> RawCaptureBuffer::releaseReservation() {
   }
   released_ = true;
   published_.store(0);
+  readable_end_.value.store(0, std::memory_order_release);
   records_.clear();
   segments_.clear();
   return std::move(reservation_);
@@ -447,8 +702,29 @@ std::expected<uint64_t, std::string> RawCaptureBuffer::releaseUnusedBlocks() {
     freed += reservation_.blockSize(i);
     reservation_.blocks[static_cast<size_t>(i)].reset();
   }
+  if (!blocks_released_) given_back_bytes_ = givePagesBackOutsideOfSamples();
   blocks_released_ = true;
   return freed;
+}
+
+uint64_t RawCaptureBuffer::givePagesBackOutsideOfSamples() {
+  using Range = std::pair<uint64_t, uint64_t>;
+  const std::array<Range, 2> unused = wrapped_ ? std::array<Range, 2>{Range{cursor_, head_}, Range{0, 0}}
+                                               : std::array<Range, 2>{Range{0, head_}, Range{cursor_, arenaBytes()}};
+  uint64_t given = 0;
+  for (uint64_t i = 0; i < reservation_.blockCount(); ++i) {
+    const std::shared_ptr<uint8_t[]>& block = reservation_.blocks[static_cast<size_t>(i)];
+    if (!block) continue;
+    const uint64_t start = i * reservation_.block_bytes;
+    const uint64_t end = start + reservation_.blockSize(i);
+    for (const auto& [from, to] : unused) {
+      const uint64_t first = (std::max)(from, start);
+      const uint64_t last = (std::min)(to, end);
+      if (first >= last) continue;
+      given += givePagesOfBlockBack(block, static_cast<size_t>(first - start), static_cast<size_t>(last - start));
+    }
+  }
+  return given;
 }
 
 std::expected<void, std::string> RawCaptureBuffer::pyramidSummary(uint32_t channel, uint64_t begin,
@@ -460,7 +736,7 @@ std::expected<void, std::string> RawCaptureBuffer::pyramidSummary(uint32_t chann
       case PyramidHistory::Pending:
         return std::unexpected("history before trigger is still being summarized");
       case PyramidHistory::Failed:
-        return std::unexpected("history before trigger could not be summarized: " + history_error_);
+        return std::unexpected(std::format("history before trigger could not be summarized: {}", history_error_));
       case PyramidHistory::None:
       case PyramidHistory::Ready:
         break;
@@ -469,13 +745,12 @@ std::expected<void, std::string> RawCaptureBuffer::pyramidSummary(uint32_t chann
   return pyramid_->summary(channel, begin, end, available, out);
 }
 
-std::optional<Bucket> RawCaptureBuffer::pyramidRangeExact(uint32_t channel, uint64_t begin,
-    uint64_t end) const {
-  if (!pyramid_) return std::nullopt;
+uint8_t RawCaptureBuffer::pyramidRangeExact(uint32_t channel, uint64_t begin, uint64_t end) const {
+  if (!pyramid_) return 0;
   if (begin < history_end_.value.load(std::memory_order_relaxed) &&
       history_.value.load(std::memory_order_acquire) != PyramidHistory::Ready &&
       history_.value.load(std::memory_order_acquire) != PyramidHistory::None) {
-    return std::nullopt;
+    return 0;
   }
   return pyramid_->exactRange(channel, begin, end, readableSampleCount());
 }
@@ -505,27 +780,13 @@ std::expected<void, std::string> RawCaptureBuffer::decodeSegmentInto(size_t wind
         "segment for channel {} at sample {} failed its checksum", channel,
         describeSample(live_records_[window_index].first_sample_index)));
   }
-  if (seg.codec() == SegmentCodec::Lz4) {
-    auto r = bitoscope::host::lz4Decompress(stored, decoded);
-    if (!r) {
-      return std::unexpected(std::format(
-          "segment for channel {} at sample {} failed to decompress: {}", channel,
-          describeSample(live_records_[window_index].first_sample_index), r.error()));
-    }
-  } else if (seg.codec() == SegmentCodec::Runs) {
-    auto r = decodeRunSegment(stored, decoded);
-    if (!r) {
-      return std::unexpected(std::format(
-          "segment for channel {} at sample {} failed to decode: {}", channel,
-          describeSample(live_records_[window_index].first_sample_index), r.error()));
-    }
-  } else {
-    std::memcpy(decoded.data(), stored.data(), stored.size());
+  if (auto r = decodeBytes(seg.codec(), stored, decoded); !r) {
+    return std::unexpected(std::format("segment for channel {} at sample {} failed to {}", channel,
+                                       describeSample(live_records_[window_index].first_sample_index), r.error()));
   }
   return {};
 }
 
-// WHY: Try the cursor BEFORE the arena's front: front first abandons room the ring floor counts on.
 std::optional<uint64_t> RawCaptureBuffer::ringPlace(uint64_t at, uint64_t bytes,
     bool& wrapped) const {
   if (!wrapped) {
@@ -541,9 +802,14 @@ std::optional<uint64_t> RawCaptureBuffer::ringPlace(uint64_t at, uint64_t bytes,
 }
 
 std::optional<RawCaptureBuffer::Trial> RawCaptureBuffer::trialPlace(const PackedWindow& packed) {
+  return trialPlace([&packed](uint32_t channel) { return uint64_t{packed.segments[channel].bytes.size()}; });
+}
+
+template <typename BytesOfChannel>
+std::optional<RawCaptureBuffer::Trial> RawCaptureBuffer::trialPlace(const BytesOfChannel& bytes_of) {
   Trial trial{cursor_, wrapped_};
   for (uint32_t c = 0; c < reservation_.plan.channels(); ++c) {
-    const uint64_t bytes = packed.segments[c].bytes.size();
+    const uint64_t bytes = bytes_of(c);
     const auto at = ringPlace(trial.cursor, bytes, trial.wrapped);
     if (!at) return std::nullopt;
     placed_[c] = *at;
@@ -552,7 +818,7 @@ std::optional<RawCaptureBuffer::Trial> RawCaptureBuffer::trialPlace(const Packed
   return trial;
 }
 
-std::expected<bool, std::string> RawCaptureBuffer::takePlacedBlocks(uint64_t first_sample,
+std::expected<AppendOutcome, std::string> RawCaptureBuffer::takePlacedBlocks(uint64_t first_sample,
     ArenaBlockSupply* supply) {
   for (uint32_t c = 0; c < reservation_.plan.channels(); ++c) {
     const uint64_t index = placed_[c] / reservation_.block_bytes;
@@ -564,10 +830,11 @@ std::expected<bool, std::string> RawCaptureBuffer::takePlacedBlocks(uint64_t fir
     }
     auto supplied = supply->supply(index, reservation_.blockSize(index));
     if (!supplied && supplied.error().kind == BlockRefusal::Kind::Late) return std::unexpected(supplied.error().why);
-    if (!supplied || *supplied == nullptr) return false;
+    if (!supplied && supplied.error().kind == BlockRefusal::Kind::Stopped) return AppendOutcome::Stopped;
+    if (!supplied || *supplied == nullptr) return AppendOutcome::Full;
     block = std::move(*supplied);
   }
-  return true;
+  return AppendOutcome::Stored;
 }
 
 void RawCaptureBuffer::storePlaced(const PackedWindow& packed, const Trial& trial, uint64_t slot) {
@@ -596,10 +863,15 @@ void RawCaptureBuffer::storePlaced(const PackedWindow& packed, const Trial& tria
   } else {
     records_[static_cast<size_t>(slot)] = record;
   }
-  if (pyramid_ && mode_ != StoreMode::Armed) {
+  if (pyramid_ && mode_ != StoreMode::Armed && packed.buckets.count != 0) {
     pyramid_->fold(packed.buckets, history_.value.load(std::memory_order_acquire) == PyramidHistory::Pending);
   }
   if (mode_ != StoreMode::Armed) published_.store(records_.size());
+}
+
+AppendOutcome RawCaptureBuffer::storeNoMore(uint64_t samples, AppendOutcome why) {
+  overflow_samples_.store(overflowSamples() + samples);
+  return why;
 }
 
 void RawCaptureBuffer::retireHistory(uint64_t first, uint64_t end) {
@@ -616,6 +888,12 @@ void RawCaptureBuffer::evictOldest() {
   --rec_count_;
   head_ = rec_count_ == 0 ? cursor_ : segment(0, 0).storage_offset;
   wrapped_ = rec_count_ != 0 && head_ >= cursor_;
+}
+
+void RawCaptureBuffer::dropNewest() {
+  --rec_count_;
+  const ChannelSegment& last = segment(rec_count_ - 1, reservation_.plan.channels() - 1);
+  cursor_ = last.storage_offset + last.storedBytes();
 }
 
 void RawCaptureBuffer::flattenIndex() {

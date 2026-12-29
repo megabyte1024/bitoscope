@@ -4,8 +4,7 @@
 
 #pragma once
 
-// WHY: tr() pointers stay valid only until the next install(): swap catalogs between frames, never during one.
-
+#include <cstdint>
 #include <format>
 #include <memory>
 #include <string>
@@ -26,7 +25,7 @@ class Translator {
 
   const char* tr(const char* msgid) const;
   const char* trc(const char* context, const char* msgid) const;
-  const char* trn(const char* msgid, const char* msgidPlural, unsigned long n) const;
+  const char* trn(const char* msgid, const char* msgidPlural, std::uint64_t n) const;
 
   template <typename... Args>
   std::string format(const char* msgid, const Args&... args) const {
@@ -34,7 +33,7 @@ class Translator {
   }
 
   template <typename... Args>
-  std::string formatN(const char* msgid, const char* msgidPlural, unsigned long n,
+  std::string formatN(const char* msgid, const char* msgidPlural, std::uint64_t n,
                       const Args&... args) const {
     return formatWithFallback(trn(msgid, msgidPlural, n), n == 1 ? msgid : msgidPlural,
                               std::make_format_args(args...));

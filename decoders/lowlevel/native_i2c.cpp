@@ -17,10 +17,9 @@ using plugin::ValueFormat;
 DecoderDeclaration NativeI2c::declaration() const {
   DecoderDeclaration d;
   d.name = "i2c";
-  d.version = "0.5.0";
+  d.version = "0.6.0";
   d.channels = {{.name = "scl", .description = "clock", .display = "SCL"},
                 {.name = "sda", .description = "data", .display = "SDA"}};
-  // WHY: address_format option is unsupported: address always shown shifted (7-bit), reference default.
   d.unsupportedOptions = {"address_format"};
   d.options = {
       {.name = "show_bits",
@@ -33,28 +32,28 @@ DecoderDeclaration NativeI2c::declaration() const {
       {.id = kClassAddressWrite,
        .name = "Address write",
        .format = ValueFormat::address7,
-       .role = AnnotationRole::address},
+       .role = AnnotationRole::address, .rows = {kRowBytes}},
       {.id = kClassAddressRead,
        .name = "Address read",
        .format = ValueFormat::address7,
-       .role = AnnotationRole::address},
+       .role = AnnotationRole::address, .rows = {kRowBytes}},
       {.id = kClassDataWrite,
        .name = "Data write",
        .format = ValueFormat::hex,
        .hexDigits = 2,
-       .role = AnnotationRole::data},
+       .role = AnnotationRole::data, .rows = {kRowBytes}},
       {.id = kClassDataRead,
        .name = "Data read",
        .format = ValueFormat::hex,
        .hexDigits = 2,
-       .role = AnnotationRole::data},
-      {.id = kClassAck, .name = "ACK", .role = AnnotationRole::ok},
-      {.id = kClassNack, .name = "NACK", .role = AnnotationRole::error},
-      {.id = kClassStart, .name = "Start", .role = AnnotationRole::start},
-      {.id = kClassStartRepeat, .name = "Start repeat", .role = AnnotationRole::start},
-      {.id = kClassStop, .name = "Stop", .role = AnnotationRole::stop},
-      {.id = kClassIncompleteByte, .name = "Incomplete byte", .role = AnnotationRole::error},
-      {.id = kClassBit, .format = ValueFormat::decimal, .role = AnnotationRole::bit},
+       .role = AnnotationRole::data, .rows = {kRowBytes}},
+      {.id = kClassAck, .name = "ACK", .role = AnnotationRole::ok, .rows = {kRowAck}},
+      {.id = kClassNack, .name = "NACK", .role = AnnotationRole::error, .rows = {kRowAck}},
+      {.id = kClassStart, .name = "Start", .role = AnnotationRole::start, .rows = {kRowMarkers}},
+      {.id = kClassStartRepeat, .name = "Start repeat", .role = AnnotationRole::start, .rows = {kRowMarkers}},
+      {.id = kClassStop, .name = "Stop", .role = AnnotationRole::stop, .rows = {kRowMarkers}},
+      {.id = kClassIncompleteByte, .name = "Incomplete byte", .role = AnnotationRole::error, .rows = {kRowErrors}},
+      {.id = kClassBit, .format = ValueFormat::decimal, .role = AnnotationRole::bit, .rows = {kRowBits}},
   };
   d.rows = {
       {kRowBits, "Bits"}, {kRowBytes, "Bytes"}, {kRowAck, "ACK"}, {kRowMarkers, "Markers"}, {kRowErrors, "Errors"}};
@@ -70,76 +69,76 @@ DecoderDeclaration NativeI2c::declaration() const {
 
 namespace {
 
-
-// WHY: Byte and ACK annotations stay pending until next SCL fall: eager search needs unbounded look-ahead.
 class I2cJob {
  public:
   explicit I2cJob(plugin::Annotations& out) : out_(out) {}
 
   void change(uint64_t at, bool scl_was, bool sda_was, bool scl_now, bool sda_now) {
-    if (pending_ && scl_was && !scl_now) resolve(at);
-
-    if (scl_now && scl_was) {
-      if (sda_was && !sda_now) {
-        const uint32_t cls = inTransfer_ ? NativeI2c::kClassStartRepeat : NativeI2c::kClassStart;
-        inTransfer_ = true;
-        addressNext_ = true;
-        bits_ = 0;
-        value_ = 0;
-        out_.emit(at, at + 1, NativeI2c::kRowMarkers, cls, 0);
-      } else if (!sda_was && sda_now) {
-        inTransfer_ = false;
-        bits_ = 0;
-        out_.emit(at, at + 1, NativeI2c::kRowMarkers, NativeI2c::kClassStop, 0);
-      }
-      return;
+    if (clocked_ && !scl_now) takeBit(at);
+    if (scl_was && scl_now) {
+      condition(at, sda_was);
+    } else if (scl_now && inTransfer_) {
+      clocked_ = true;
+      clockedAt_ = at;
+      clockedLevel_ = sda_now;
     }
-    if (!scl_now || scl_was || !inTransfer_) return;
-    if (bits_ == 0) byteBegin_ = at;
-    if (bits_ < 8) {
-      value_ = (value_ << 1) | (sda_now ? 1u : 0u);
-      if (++bits_ < 8) return;
-      if (addressNext_) {
-        reading_ = (value_ & 1u) != 0;
-        addressNext_ = false;
-        setPending(byteBegin_, NativeI2c::kRowBytes,
-                   reading_ ? NativeI2c::kClassAddressRead : NativeI2c::kClassAddressWrite, value_ >> 1);
-      } else {
-        setPending(byteBegin_, NativeI2c::kRowBytes,
-                   reading_ ? NativeI2c::kClassDataRead : NativeI2c::kClassDataWrite, value_);
-      }
-      return;
-    }
-    bits_ = 0;
-    value_ = 0;
-    setPending(at, NativeI2c::kRowAck, sda_now ? NativeI2c::kClassNack : NativeI2c::kClassAck, 0);
   }
 
   void finish(uint64_t end) {
-    if (pending_) resolve(end);
-    if (inTransfer_ && bits_ > 0 && bits_ < 8) {
-      out_.emit(byteBegin_, end, NativeI2c::kRowErrors, NativeI2c::kClassIncompleteByte, 0);
-    }
+    if (clocked_) takeBit(end);
+    cutByte(end);
   }
 
   uint64_t oldestOpen() const {
-    if (pending_) return pendingBegin_;
-    if (inTransfer_ && bits_ > 0 && bits_ < 8) return byteBegin_;
-    return UINT64_MAX;
+    if (insideByte()) return byteBegin_;
+    return clocked_ ? clockedAt_ : UINT64_MAX;
   }
 
  private:
-  void setPending(uint64_t begin, uint32_t row, uint32_t cls, uint64_t value) {
-    pending_ = true;
-    pendingBegin_ = begin;
-    pendingRow_ = row;
-    pendingClass_ = cls;
-    pendingValue_ = value;
+  bool insideByte() const { return bits_ > 0 && bits_ < 8; }
+
+  void condition(uint64_t at, bool start) {
+    clocked_ = false;
+    cutByte(at);
+    uint32_t cls = NativeI2c::kClassStop;
+    if (start) cls = inTransfer_ ? NativeI2c::kClassStartRepeat : NativeI2c::kClassStart;
+    inTransfer_ = start;
+    addressNext_ = start;
+    out_.emit(at, at + 1, NativeI2c::kRowMarkers, cls, 0);
   }
 
-  void resolve(uint64_t end) {
-    pending_ = false;
-    out_.emit(pendingBegin_, end, pendingRow_, pendingClass_, pendingValue_);
+  void takeBit(uint64_t end) {
+    clocked_ = false;
+    if (bits_ == 8) {
+      out_.emit(clockedAt_, end, NativeI2c::kRowAck, clockedLevel_ ? NativeI2c::kClassNack : NativeI2c::kClassAck, 0);
+      bits_ = 0;
+      return;
+    }
+    if (bits_ == 0) {
+      byteBegin_ = clockedAt_;
+      value_ = 0;
+    }
+    value_ = (value_ << 1) | (clockedLevel_ ? 1u : 0u);
+    if (++bits_ == 8) emitByte(end);
+  }
+
+  void emitByte(uint64_t end) {
+    if (addressNext_) {
+      addressNext_ = false;
+      reading_ = (value_ & 1u) != 0;
+      out_.emit(byteBegin_, end, NativeI2c::kRowBytes,
+                reading_ ? NativeI2c::kClassAddressRead : NativeI2c::kClassAddressWrite, value_ >> 1);
+    } else {
+      out_.emit(byteBegin_, end, NativeI2c::kRowBytes,
+                reading_ ? NativeI2c::kClassDataRead : NativeI2c::kClassDataWrite, value_);
+    }
+  }
+
+  void cutByte(uint64_t end) {
+    if (insideByte()) {
+      out_.emit(byteBegin_, end, NativeI2c::kRowErrors, NativeI2c::kClassIncompleteByte, 0);
+    }
+    bits_ = 0;
   }
 
   plugin::Annotations& out_;
@@ -151,11 +150,9 @@ class I2cJob {
   uint32_t value_ = 0;
   uint64_t byteBegin_ = 0;
 
-  bool pending_ = false;
-  uint64_t pendingBegin_ = 0;
-  uint32_t pendingRow_ = 0;
-  uint32_t pendingClass_ = 0;
-  uint64_t pendingValue_ = 0;
+  bool clocked_ = false;
+  bool clockedLevel_ = false;
+  uint64_t clockedAt_ = 0;
 };
 
 }

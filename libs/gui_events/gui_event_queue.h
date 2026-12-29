@@ -4,8 +4,8 @@
 
 #pragma once
 
-// WHY: Queue is deliberately UNBOUNDED: a bound would drop events or block posters, and no event may be lost.
-
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <deque>
 #include <functional>
@@ -20,8 +20,11 @@ class GuiEventQueue {
   using Event = std::function<void(const GuiEventHandlers& handlers)>;
 
   void post(Event event);
+  void wakeWithNothingToTell();
 
   std::size_t drain(const GuiEventHandlers& handlers);
+
+  void waitForEvent(std::chrono::milliseconds limit);
 
   void setWakeCallback(std::function<void()> wake);
 
@@ -29,6 +32,7 @@ class GuiEventQueue {
 
  private:
   mutable std::mutex mutex_;
+  std::condition_variable posted_;
   std::deque<Event> queue_;
   std::function<void()> wake_;
 };

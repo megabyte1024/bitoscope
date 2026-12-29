@@ -32,8 +32,6 @@ struct WindowPosition {
   bool operator==(const WindowPosition&) const = default;
 };
 
-// WHY: WindowPlacement units depend on its WindowSystem key (physical for win32/x11, logical for
-// wayland/cocoa); never mix.
 struct WindowPlacement {
   std::optional<WindowPosition> position;
   int32_t width = 0;
@@ -70,6 +68,8 @@ enum class UnsavedCapturePolicy {
   DontSave,
 };
 
+inline constexpr uint32_t kSystemCursorSizeMax = 1024;
+
 struct ToolPanels {
   bool logOpen = false;
 
@@ -89,6 +89,22 @@ struct SessionPanelState {
 
   std::optional<waveform_view::PinSide> lanePinSide{};
 
+  std::string trigger{};
+
+  std::string triggerPath{};
+
+  bool triggerFromFile = false;
+
+  std::string triggerFile{};
+
+  std::string triggerLoaded{};
+
+  bool timingOpen = false;
+
+  std::optional<int32_t> timingHeight{};
+
+  bool patternGraph = false;
+
   bool operator==(const SessionPanelState&) const = default;
 };
 
@@ -97,7 +113,6 @@ struct Preferences {
 
   std::string language;
 
-  // WHY: std::map, not unordered_map, so serializePreferences() writes keys in a fixed order.
   std::map<WindowSystem, WindowPlacement> windowPlacements;
 
   ToolPanels toolPanels;
@@ -107,6 +122,9 @@ struct Preferences {
   bool fullScreen = false;
 
   bool reduceIdleFrameRate = false;
+  bool systemThemeDark = false;
+  std::string systemCursorTheme;
+  uint32_t systemCursorSize = 0;
 
   FontChoice fontChoice = FontChoice::System;
 

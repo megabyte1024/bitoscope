@@ -2,7 +2,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-// WHY: fontconfig is loaded with dlopen, not linked: its development headers are not a build prerequisite.
 #pragma once
 
 #include <expected>

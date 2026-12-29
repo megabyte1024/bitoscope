@@ -15,6 +15,22 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
 #: gui/app/capture_panel.cpp
+msgid "With {} channel at most {}"
+msgid_plural "With {} channels at most {}"
+msgstr[0] ""
+msgstr[1] ""
+
+#: gui/app/capture_panel.cpp
+msgid "With channel {} at most {}"
+msgid_plural "With channels {} at most {}"
+msgstr[0] ""
+msgstr[1] ""
+
+#: gui/app/capture_panel.cpp
+msgid "over {} days"
+msgstr ""
+
+#: gui/app/capture_panel.cpp
 msgid "No channel is selected: select at least one."
 msgstr ""
 
@@ -31,29 +47,23 @@ msgid "This device does not offer sample rate {}."
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "With {} channel this device samples at most at {}; {} is too fast. Choose lower rate or fewer channels."
-msgid_plural "With {} channels this device samples at most at {}; {} is too fast. Choose lower rate or fewer channels."
-msgstr[0] ""
-msgstr[1] ""
-
-#: gui/app/capture_panel.cpp
 msgid "Capture length is zero."
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "Trigger uses channel {}, which is not captured: select it, or clear its trigger."
+msgid "Capture is longer than {} days: at {} it can have at most {} samples."
+msgstr ""
+
+#: gui/app/capture_panel.cpp
+msgid "Trigger: {}. Select this channel, or clear trigger."
 msgstr ""
 
 #: gui/app/capture_panel.cpp
 msgid "Pre-trigger share is not between 0 and 100 %."
 msgstr ""
 
-#: gui/app/capture_panel.cpp gui/app/panels.cpp
-msgid "Could not change '{}': {}"
-msgstr ""
-
 #: gui/app/capture_panel.cpp
-msgid "Saving: Start waits until save has ended."
+msgid "Saving: capture can start when save has ended"
 msgstr ""
 
 #: gui/app/capture_panel.cpp gui/app/panels.cpp
@@ -65,30 +75,30 @@ msgid "This device cannot capture: {}"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "Device is not open: capture was not started."
+msgid "Device is not open"
+msgstr ""
+
+#: gui/app/capture_panel.cpp
+msgid "Shown capture is let go first: memory does not hold both"
+msgstr ""
+
+#: gui/app/capture_panel.cpp
+msgid "Stopped before anything was captured"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
 msgid "Capture failed, nothing kept: {}"
 msgstr ""
 
-#: gui/app/capture_panel.cpp
-msgid "With {} channel at most {}"
-msgid_plural "With {} channels at most {}"
-msgstr[0] ""
-msgstr[1] ""
-
-#: gui/app/capture_panel.cpp
-msgid "With {} channel this device samples at most at {}"
-msgid_plural "With {} channels this device samples at most at {}"
-msgstr[0] ""
-msgstr[1] ""
+#: gui/app/capture_panel.cpp gui/app/gui_app.cpp gui/app/panels.cpp
+msgid "Device lost: {}"
+msgstr ""
 
 #: gui/app/capture_panel.cpp gui/app/panels.cpp
 msgid "Sample rate"
 msgstr ""
 
-#: gui/app/capture_panel.cpp gui/app/waveform_panel.cpp
+#: gui/app/capture_panel.cpp gui/app/waveform_drawing.cpp
 msgid "{} sample"
 msgid_plural "{} samples"
 msgstr[0] ""
@@ -103,7 +113,27 @@ msgid "Samples to capture: choose from list, or type count (1.5M) or time at sam
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "Length not changed: {}"
+msgid "{} of {} samples"
+msgstr ""
+
+#: gui/app/capture_panel.cpp
+msgid "Short capture, memory full: {}"
+msgstr ""
+
+#: gui/app/capture_panel.cpp
+msgid "Short capture, stopped by user: {}"
+msgstr ""
+
+#: gui/app/capture_panel.cpp
+msgid "Short capture, stopped with session: {}"
+msgstr ""
+
+#: gui/app/capture_panel.cpp
+msgid "After trigger: {} of {} samples"
+msgstr ""
+
+#: gui/app/capture_panel.cpp
+msgid "Not saved"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
@@ -131,27 +161,15 @@ msgid "Attempt {} lost its start: {}"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "{} of {} samples"
+msgid "Stopped: last one stays"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "Short capture, memory full: {}"
+msgid "Stopped: nothing kept"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "Short capture, stopped by user: {}"
-msgstr ""
-
-#: gui/app/capture_panel.cpp
-msgid "Short capture, stopped with session: {}"
-msgstr ""
-
-#: gui/app/capture_panel.cpp
-msgid "After trigger: {} of {} samples"
-msgstr ""
-
-#: gui/app/capture_panel.cpp gui/app/session_file_panel.cpp
-msgid "Not saved"
+msgid "Capture failed: last one stays"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
@@ -159,121 +177,71 @@ msgid "Capture failed: nothing kept"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "Save unsaved changes?"
+msgid "saving {}"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "Capture in {} is not saved. New capture replaces it."
+msgid "next in {} s"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "Remember my choice and do not ask again"
-msgstr ""
-
-#: gui/app/capture_panel.cpp gui/app/session_file_panel.cpp
-msgid "Saving..."
+msgid "waiting for trigger ({} s)"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "Not saved: {}"
-msgstr ""
-
-#: gui/app/capture_panel.cpp gui/app/panels.cpp
-msgid "Save"
+msgid "capturing: {}"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "Save capture, then start new one"
+msgid "starting..."
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "Don't save"
-msgstr ""
-
-#: gui/app/capture_panel.cpp gui/app/firmware_panel.cpp gui/app/panels.cpp gui/app/session_file_panel.cpp
-msgid "Cancel"
+msgid "device gone"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "Start anyway?"
+msgid "{} failures in succession"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "Probably not enough memory for whole capture."
+msgid "start refused"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "All pre-trigger samples and at least {} samples after trigger ({}) fit even if nothing compresses; usually more fit."
+msgid "file not saved"
+msgstr ""
+
+#: gui/app/capture_panel.cpp gui/app/decoder_panel.cpp
+msgid "waiting for decoders"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "At least {} samples ({}) fit even if nothing compresses, unless memory is taken meanwhile; usually more fit."
+msgid "{} captured"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "Start anyway"
+msgid "{} failed"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "Not enough memory"
+msgid "drivers"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "Not even smallest part of this capture fits in memory free now, so nothing was started."
+msgid "Closing: saving {}"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "What would work:"
+msgid "Closing: waiting until firmware of {} is written"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "At most {} channel"
-msgid_plural "At most {} channels"
-msgstr[0] ""
-msgstr[1] ""
-
-#: gui/app/capture_panel.cpp
-msgid "Sample rate of {} or lower"
+msgid "Closing: waiting for {}"
 msgstr ""
 
 #: gui/app/capture_panel.cpp
-msgid "Length of {} samples or fewer"
-msgstr ""
-
-#: gui/app/capture_panel.cpp
-msgid "More free memory: close other programs or other sessions' captures"
-msgstr ""
-
-#: gui/app/capture_panel.cpp gui/app/session_file_panel.cpp
-msgid "OK"
-msgstr ""
-
-#: gui/app/capture_panel.cpp
-msgid "Cannot start capture"
-msgstr ""
-
-#: gui/app/capture_panel.cpp
-msgid "{} has unsaved changes."
-msgstr ""
-
-#: gui/app/capture_panel.cpp
-msgid "Closing bitoscope loses them."
-msgstr ""
-
-#: gui/app/capture_panel.cpp
-msgid "Closing panel loses them."
-msgstr ""
-
-#: gui/app/capture_panel.cpp
-msgid "Save, then go on closing"
-msgstr ""
-
-#: gui/app/capture_panel.cpp
-msgid "Save, then close panel"
-msgstr ""
-
-#: gui/app/capture_panel.cpp
-msgid "Keep bitoscope open"
+msgid "Closing: waiting for decoders"
 msgstr ""
 
 #: gui/app/color_popup.cpp
@@ -290,6 +258,34 @@ msgstr ""
 
 #: gui/app/color_popup.cpp
 msgid "Reset to default"
+msgstr ""
+
+#: gui/app/decoder_lanes.cpp
+msgid "16-bit LE"
+msgstr ""
+
+#: gui/app/decoder_lanes.cpp
+msgid "16-bit BE"
+msgstr ""
+
+#: gui/app/decoder_lanes.cpp
+msgid "32-bit LE"
+msgstr ""
+
+#: gui/app/decoder_lanes.cpp
+msgid "32-bit BE"
+msgstr ""
+
+#: gui/app/decoder_lanes.cpp
+msgid "Float LE"
+msgstr ""
+
+#: gui/app/decoder_lanes.cpp
+msgid "Float BE"
+msgstr ""
+
+#: gui/app/decoder_lanes.cpp
+msgid "Not drawn: {}"
 msgstr ""
 
 #: gui/app/decoder_panel.cpp
@@ -330,6 +326,10 @@ msgstr ""
 
 #: gui/app/decoder_panel.cpp gui/app/panels.cpp
 msgid "Decoders"
+msgstr ""
+
+#: gui/app/decoder_panel.cpp gui/app/panels.cpp libs/gui_trigger/row_words.cpp
+msgid "Decoders are starting"
 msgstr ""
 
 #: gui/app/decoder_panel.cpp
@@ -376,7 +376,7 @@ msgstr ""
 msgid "Aa"
 msgstr ""
 
-#: gui/app/find_box.cpp gui/app/waveform_panel.cpp
+#: gui/app/find_box.cpp gui/app/waveform_popups.cpp
 msgid "Hex"
 msgstr ""
 
@@ -412,7 +412,7 @@ msgstr ""
 msgid "Firmware file"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp gui/app/session_file_panel.cpp
+#: gui/app/firmware_panel.cpp gui/app/saved_trigger_panel.cpp gui/app/session_file_panel.cpp gui/app/trigger_matches.cpp
 msgid "All files"
 msgstr ""
 
@@ -473,7 +473,7 @@ msgid "Choose analyzer to update."
 msgstr ""
 
 #: gui/app/firmware_panel.cpp
-msgid "No analyzer that bitoscope can update is connected. Connect FNIRSI DLA analyzer: it appears here after some seconds."
+msgid "No analyzer that bitoscope can update is connected. Connect one: it appears here after some seconds."
 msgstr ""
 
 #: gui/app/firmware_panel.cpp
@@ -485,7 +485,11 @@ msgid "Analyzer: {}"
 msgstr ""
 
 #: gui/app/firmware_panel.cpp
-msgid "Analyzer is in update mode: it waits for new firmware and cannot capture. In this mode it cannot report its model, so choose it below."
+msgid "Analyzer is in update mode: it waits for new firmware and cannot capture."
+msgstr ""
+
+#: gui/app/firmware_panel.cpp
+msgid "In this mode it cannot report its model, so choose it below."
 msgstr ""
 
 #: gui/app/firmware_panel.cpp
@@ -493,15 +497,7 @@ msgid "Not updating now? Press Leave update mode: analyzer restarts with firmwar
 msgstr ""
 
 #: gui/app/firmware_panel.cpp
-msgid "Channels on your analyzer:"
-msgstr ""
-
-#: gui/app/firmware_panel.cpp
-msgid "16 channels"
-msgstr ""
-
-#: gui/app/firmware_panel.cpp
-msgid "32 channels"
+msgid "Model of your analyzer:"
 msgstr ""
 
 #: gui/app/firmware_panel.cpp
@@ -517,7 +513,11 @@ msgid "Check file"
 msgstr ""
 
 #: gui/app/firmware_panel.cpp
-msgid "Choose firmware file (.bin), then press Check file: FNIRSI firmware file, file with own MCU image and FNIRSI FPGA image, or MCU or FPGA image alone."
+msgid "Choose firmware file, then press Check file."
+msgstr ""
+
+#: gui/app/firmware_panel.cpp
+msgid "This analyzer takes: {}"
 msgstr ""
 
 #: gui/app/firmware_panel.cpp
@@ -529,7 +529,11 @@ msgid "Update could not start. Try again; if it keeps failing, unplug analyzer a
 msgstr ""
 
 #: gui/app/firmware_panel.cpp
-msgid "Update takes about 5 minutes. Do not unplug analyzer until it ends."
+msgid "Update takes up to {}. Do not unplug analyzer until it ends."
+msgstr ""
+
+#: gui/app/firmware_panel.cpp
+msgid "Do not unplug analyzer until update ends."
 msgstr ""
 
 #: gui/app/firmware_panel.cpp
@@ -592,12 +596,16 @@ msgstr ""
 msgid "Close"
 msgstr ""
 
-#: gui/app/gui_app.cpp
-msgid "Device in use by {} until its capture ends"
+#: gui/app/firmware_panel.cpp gui/app/panels.cpp gui/app/question_panel.cpp gui/app/saved_trigger_panel.cpp gui/app/signal_take_panel.cpp
+msgid "Cancel"
 msgstr ""
 
 #: gui/app/gui_app.cpp gui/app/panels.cpp
-msgid "Device lost: {}"
+msgid "Capture"
+msgstr ""
+
+#: gui/app/gui_app.cpp
+msgid "Device in use by {} until its capture ends"
 msgstr ""
 
 #: gui/app/gui_app.cpp gui/app/panels.cpp
@@ -618,6 +626,102 @@ msgstr ""
 
 #: gui/app/gui_app.cpp
 msgid "Firmware update runs on device"
+msgstr ""
+
+#: gui/app/gui_app.cpp
+msgid "Settings are not stored: {}"
+msgstr ""
+
+#: gui/app/gui_app.cpp
+msgid "Stored settings could not be read. Their file is kept as {}"
+msgstr ""
+
+#: gui/app/gui_app.cpp
+msgid "File could not be read: {}"
+msgstr ""
+
+#: gui/app/gui_app.cpp
+msgid "{} was not written: {}"
+msgstr ""
+
+#: gui/app/lane_dragging.cpp gui/app/waveform_popups.cpp
+msgid "Pin to top"
+msgstr ""
+
+#: gui/app/lane_dragging.cpp gui/app/waveform_popups.cpp
+msgid "Pin to bottom"
+msgstr ""
+
+#: gui/app/lane_headers.cpp
+msgid "Trigger on rising edge"
+msgstr ""
+
+#: gui/app/lane_headers.cpp
+msgid "Trigger while high"
+msgstr ""
+
+#: gui/app/lane_headers.cpp
+msgid "Trigger on falling edge"
+msgstr ""
+
+#: gui/app/lane_headers.cpp
+msgid "Trigger while low"
+msgstr ""
+
+#: gui/app/lane_headers.cpp
+msgid "Trigger on any edge"
+msgstr ""
+
+#: gui/app/lane_headers.cpp
+msgid "Pinned to top: click to unpin, right-click for more"
+msgstr ""
+
+#: gui/app/lane_headers.cpp
+msgid "Pinned to bottom: click to unpin, right-click for more"
+msgstr ""
+
+#: gui/app/lane_headers.cpp
+msgid "Pin lane to top (right-click for more)"
+msgstr ""
+
+#: gui/app/lane_headers.cpp
+msgid "Pin lane to bottom (right-click for more)"
+msgstr ""
+
+#: gui/app/lane_headers.cpp
+msgid "Used by trigger: {}"
+msgstr ""
+
+#: gui/app/lane_headers.cpp
+msgid "Choose channel's color"
+msgstr ""
+
+#: gui/app/lane_headers.cpp
+msgid "On several channels: any edge, while all levels hold"
+msgstr ""
+
+#: gui/app/lane_headers.cpp
+msgid "Trigger with steps is set: change it in Trigger view"
+msgstr ""
+
+#: gui/app/lane_headers.cpp gui/app/trigger_panel.cpp
+msgid "Click to show Trigger view"
+msgstr ""
+
+#: gui/app/lane_headers.cpp
+msgid "Choose decoder color"
+msgstr ""
+
+#: gui/app/lane_headers.cpp
+msgid "decoding..."
+msgstr ""
+
+#: gui/app/lane_headers.cpp
+msgid "decoding {}%"
+msgstr ""
+
+#: gui/app/lane_headers.cpp
+msgid "decoding starts when capture ends"
 msgstr ""
 
 #: gui/app/panels.cpp
@@ -663,7 +767,15 @@ msgid "firmware loading"
 msgstr ""
 
 #: gui/app/panels.cpp
+msgid "driver is started again"
+msgstr ""
+
+#: gui/app/panels.cpp
 msgid "not available"
+msgstr ""
+
+#: gui/app/panels.cpp
+msgid "no answer yet"
 msgstr ""
 
 #: gui/app/panels.cpp
@@ -694,7 +806,7 @@ msgstr ""
 msgid "info"
 msgstr ""
 
-#: gui/app/panels.cpp gui/app/session_file_panel.cpp
+#: gui/app/panels.cpp gui/app/question_panel.cpp
 msgid "File"
 msgstr ""
 
@@ -710,7 +822,11 @@ msgstr ""
 msgid "Open recent"
 msgstr ""
 
-#: gui/app/panels.cpp
+#: gui/app/panels.cpp gui/app/question_panel.cpp gui/app/saved_trigger_panel.cpp
+msgid "Save"
+msgstr ""
+
+#: gui/app/panels.cpp gui/app/saved_trigger_panel.cpp
 msgid "Save as..."
 msgstr ""
 
@@ -734,7 +850,7 @@ msgstr ""
 msgid "Ctrl+F"
 msgstr ""
 
-#: gui/app/panels.cpp
+#: gui/app/panels.cpp gui/app/repeat_panel.cpp
 msgid "Next"
 msgstr ""
 
@@ -764,6 +880,10 @@ msgstr ""
 
 #: gui/app/panels.cpp
 msgid "Log"
+msgstr ""
+
+#: gui/app/panels.cpp
+msgid "Trigger timing"
 msgstr ""
 
 #: gui/app/panels.cpp
@@ -895,7 +1015,7 @@ msgstr ""
 msgid "Start"
 msgstr ""
 
-#: gui/app/panels.cpp gui/app/waveform_panel.cpp
+#: gui/app/panels.cpp gui/app/waveform_popups.cpp
 msgid "Reset lane order"
 msgstr ""
 
@@ -944,6 +1064,14 @@ msgid "File > New session..."
 msgstr ""
 
 #: gui/app/panels.cpp
+msgid "Repeat"
+msgstr ""
+
+#: gui/app/panels.cpp
+msgid "Capture again and again until Stop. Nothing is recorded between two captures."
+msgstr ""
+
+#: gui/app/panels.cpp
 msgid "Save capture..."
 msgstr ""
 
@@ -976,6 +1104,10 @@ msgid "(connecting: {})"
 msgstr ""
 
 #: gui/app/panels.cpp
+msgid "Connect again"
+msgstr ""
+
+#: gui/app/panels.cpp
 msgid "Device"
 msgstr ""
 
@@ -983,8 +1115,32 @@ msgstr ""
 msgid "Share of length before trigger, when channel has one"
 msgstr ""
 
+#: gui/app/panels.cpp gui/app/saved_trigger_panel.cpp gui/app/trigger_diagram.cpp gui/app/trigger_graph.cpp gui/app/trigger_panel.cpp
+msgid "Trigger"
+msgstr ""
+
 #: gui/app/panels.cpp
-msgid "Capture"
+msgid "Wait between"
+msgstr ""
+
+#: gui/app/panels.cpp
+msgid "Pause between two captures of Repeat, 0 to 3'600'000 ms"
+msgstr ""
+
+#: gui/app/panels.cpp
+msgid "Save each"
+msgstr ""
+
+#: gui/app/panels.cpp
+msgid "Repeat saves every capture to numbered files in new folder; name is asked when Repeat starts"
+msgstr ""
+
+#: gui/app/panels.cpp
+msgid "Keep last"
+msgstr ""
+
+#: gui/app/panels.cpp
+msgid "Number of last captures kept in memory, 1 to 1'000"
 msgstr ""
 
 #: gui/app/panels.cpp
@@ -1036,6 +1192,10 @@ msgid "Reset all"
 msgstr ""
 
 #: gui/app/panels.cpp
+msgid "Could not change '{}': {}"
+msgstr ""
+
+#: gui/app/panels.cpp
 msgid "Fixed while device captures"
 msgstr ""
 
@@ -1084,11 +1244,19 @@ msgid "All"
 msgstr ""
 
 #: gui/app/panels.cpp
-msgid "Hide channels whose lane stays high or low for whole capture"
+msgid "No capture is shown"
 msgstr ""
 
 #: gui/app/panels.cpp
-msgid "No capture is shown"
+msgid "Samples before trigger are still being summarized"
+msgstr ""
+
+#: gui/app/panels.cpp
+msgid "No channel has pulses: every lane stays high or low"
+msgstr ""
+
+#: gui/app/panels.cpp
+msgid "Hide channels whose lane stays high or low for whole capture"
 msgstr ""
 
 #: gui/app/panels.cpp
@@ -1108,7 +1276,7 @@ msgid "Select every channel"
 msgstr ""
 
 #: gui/app/panels.cpp
-msgid "No channel has pulses: every lane stays high or low"
+msgid "New session"
 msgstr ""
 
 #: gui/app/panels.cpp
@@ -1117,10 +1285,6 @@ msgstr ""
 
 #: gui/app/panels.cpp
 msgid "Session {}"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "New session"
 msgstr ""
 
 #: gui/app/panels.cpp
@@ -1288,6 +1452,14 @@ msgid "Previous match"
 msgstr ""
 
 #: gui/app/panels.cpp
+msgid "Next trigger match"
+msgstr ""
+
+#: gui/app/panels.cpp
+msgid "Previous trigger match"
+msgstr ""
+
+#: gui/app/panels.cpp
 msgid "Zoom in"
 msgstr ""
 
@@ -1300,11 +1472,403 @@ msgid "Reset zoom"
 msgstr ""
 
 #: gui/app/panels.cpp
-msgid "Delete selected marker"
+msgid "Delete selected marker or trigger step"
+msgstr ""
+
+#: gui/app/panels.cpp
+msgid "Move selected trigger step"
+msgstr ""
+
+#: gui/app/panels.cpp
+msgid "Move trigger step in its timing diagram"
 msgstr ""
 
 #: gui/app/panels.cpp
 msgid "Clear selected marker"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "OK"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "{} capture in {} is not saved."
+msgid_plural "{} captures in {} are not saved."
+msgstr[0] ""
+msgstr[1] ""
+
+#: gui/app/question_panel.cpp
+msgid "Trigger is not saved."
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Trigger '{}' has changes that are not saved."
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "{} captures in {} sessions are not saved:"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Captures and changes of triggers in {} sessions are not saved:"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "{}: {} capture"
+msgid_plural "{}: {} captures"
+msgstr[0] ""
+msgstr[1] ""
+
+#: gui/app/question_panel.cpp
+msgid "{}: trigger"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "{}: trigger '{}'"
+msgstr ""
+
+#: gui/app/question_panel.cpp gui/app/session_file_panel.cpp
+msgid "Saving..."
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Save all"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "What has file is saved there. Several captures of one session without file get one name and numbers."
+msgstr ""
+
+#: gui/app/question_panel.cpp gui/app/saved_trigger_panel.cpp
+msgid "Don't save"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Still saving"
+msgstr ""
+
+#: gui/app/question_panel.cpp gui/app/saved_trigger_panel.cpp
+msgid "Save unsaved changes?"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Start anyway?"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Not enough memory"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Cannot start capture"
+msgstr ""
+
+#: gui/app/question_panel.cpp gui/app/saved_trigger_panel.cpp
+msgid "File changed"
+msgstr ""
+
+#: gui/app/question_panel.cpp gui/app/saved_trigger_panel.cpp
+msgid "Replace"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Files not opened"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "These files were open last time and could not be opened now. They are tried again at next start."
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Opening..."
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Try again"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Remove from list"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "File stays on disk, but is not opened at next start."
+msgstr ""
+
+#: gui/app/question_panel.cpp gui/app/saved_trigger_panel.cpp
+msgid "Replace {}?"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "File holds other capture now, not this one."
+msgstr ""
+
+#: gui/app/question_panel.cpp gui/app/saved_trigger_panel.cpp
+msgid "File was changed meanwhile: replace it?"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "New capture replaces it."
+msgid_plural "New capture replaces them."
+msgstr[0] ""
+msgstr[1] ""
+
+#: gui/app/question_panel.cpp
+msgid "Save capture, then start new one"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Remember my choice and do not ask again"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Not saved: {}"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Save was cancelled: capture was not started."
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Probably not enough memory for whole capture."
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "All pre-trigger samples and at least {} samples after trigger ({}) fit even if nothing compresses; usually more fit."
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "At least {} samples ({}) fit even if nothing compresses, unless memory is taken meanwhile; usually more fit."
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Start anyway"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Not even smallest part of this capture fits in memory free now, so nothing was started."
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "What would work:"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "At most {} channel"
+msgid_plural "At most {} channels"
+msgstr[0] ""
+msgstr[1] ""
+
+#: gui/app/question_panel.cpp
+msgid "Sample rate of {} or lower"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Length of {} samples or fewer"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "More free memory: close other programs or other sessions' captures"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "What is not saved is lost when bitoscope closes."
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "What is not saved is lost when panel closes."
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Save, then go on closing"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Save, then close panel"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Keep bitoscope open"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "bitoscope closes by itself when these files are written:"
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "If you close without waiting, they may be missing or incomplete."
+msgstr ""
+
+#: gui/app/question_panel.cpp
+msgid "Close without waiting"
+msgstr ""
+
+#: gui/app/repeat_panel.cpp
+msgid "{} of {} samples, memory full"
+msgstr ""
+
+#: gui/app/repeat_panel.cpp
+msgid "{} of {} samples, stopped by user"
+msgstr ""
+
+#: gui/app/repeat_panel.cpp
+msgid "{} of {} samples, stopped with session"
+msgstr ""
+
+#: gui/app/repeat_panel.cpp
+msgid "{} samples"
+msgstr ""
+
+#: gui/app/repeat_panel.cpp gui/app/session_file_panel.cpp
+msgid "Saved to {}"
+msgstr ""
+
+#: gui/app/repeat_panel.cpp
+msgid "Capture {} is shown, new ones are only listed"
+msgstr ""
+
+#: gui/app/repeat_panel.cpp
+msgid "Previous"
+msgstr ""
+
+#: gui/app/repeat_panel.cpp
+msgid "Newest"
+msgstr ""
+
+#: gui/app/repeat_panel.cpp
+msgid "Newest is shown"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "New trigger"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Unnamed trigger"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Trigger was not opened: {}"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Lines keep channels of file: {0} and {1} would share channel {2}"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Trigger was not saved: {}"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Trigger was not renamed: {}"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Trigger was not deleted: {}"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Folder could not be opened: {}"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Open trigger"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp gui/app/session_file_panel.cpp
+msgid "Open dialog could not be shown: {}"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Save trigger"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp gui/app/session_file_panel.cpp gui/app/trigger_matches.cpp
+msgid "Save dialog could not be shown: {}"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Trigger was not saved: examples are not replaced, choose other folder"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Only first {} files are listed"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Folder cannot be read: {}"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Reading..."
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "No saved trigger"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Examples"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Rename..."
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Delete..."
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Open file..."
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Open folder"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Lines"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "channel {}"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Rename trigger"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Delete trigger"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Trigger in {} is not saved. New trigger replaces it."
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Trigger in {} is not saved. Other trigger replaces it."
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Name of trigger"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Delete file {}? Trigger stays in this session, not saved."
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp gui/app/waveform_popups.cpp
+msgid "Rename"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp gui/app/waveform_popups.cpp
+msgid "Delete"
+msgstr ""
+
+#: gui/app/saved_trigger_panel.cpp
+msgid "Trigger was not saved: platform named no configuration directory"
 msgstr ""
 
 #: gui/app/session_file_panel.cpp
@@ -1316,6 +1880,18 @@ msgid "Capture is running: it can be saved when it ends"
 msgstr ""
 
 #: gui/app/session_file_panel.cpp
+msgid "Repeat is on: stop it to save"
+msgstr ""
+
+#: gui/app/session_file_panel.cpp
+msgid "Waiting for decoders: capture can be saved when they are ready"
+msgstr ""
+
+#: gui/app/session_file_panel.cpp
+msgid "Capture was not saved: {}"
+msgstr ""
+
+#: gui/app/session_file_panel.cpp
 msgid "bitoscope session"
 msgstr ""
 
@@ -1324,7 +1900,7 @@ msgid "Open session"
 msgstr ""
 
 #: gui/app/session_file_panel.cpp
-msgid "Open dialog could not be shown: {}"
+msgid "Save each capture of {}"
 msgstr ""
 
 #: gui/app/session_file_panel.cpp
@@ -1332,31 +1908,15 @@ msgid "Save {}"
 msgstr ""
 
 #: gui/app/session_file_panel.cpp
-msgid "Save dialog could not be shown: {}"
-msgstr ""
-
-#: gui/app/session_file_panel.cpp
-msgid "Capture cannot be saved: {}"
-msgstr ""
-
-#: gui/app/session_file_panel.cpp
 msgid "Saving {}..."
 msgstr ""
 
 #: gui/app/session_file_panel.cpp
-msgid "Capture was not saved: {}"
-msgstr ""
-
-#: gui/app/session_file_panel.cpp
-msgid "Saved to {}"
+msgid "View and decoders could not be saved: {}"
 msgstr ""
 
 #: gui/app/session_file_panel.cpp
 msgid "View could not be saved: {}"
-msgstr ""
-
-#: gui/app/session_file_panel.cpp
-msgid "Decoders could not be saved: {}"
 msgstr ""
 
 #: gui/app/session_file_panel.cpp
@@ -1368,11 +1928,11 @@ msgid "Opening {}..."
 msgstr ""
 
 #: gui/app/session_file_panel.cpp
-msgid "{} could not be opened: {}"
+msgid "Not found, removed from recent files: {}"
 msgstr ""
 
 #: gui/app/session_file_panel.cpp
-msgid "Not opened"
+msgid "{} could not be opened: {}"
 msgstr ""
 
 #: gui/app/session_file_panel.cpp
@@ -1413,84 +1973,794 @@ msgstr ""
 msgid "Clear list"
 msgstr ""
 
-#: gui/app/session_file_panel.cpp
-msgid "Not found, removed from recent files: {}"
+#: gui/app/signal_lanes.cpp
+msgid "Traces cannot be drawn: this platform has no waveform pass yet."
 msgstr ""
 
-#: gui/app/session_file_panel.cpp
-msgid "Replace"
+#: gui/app/signal_lanes.cpp
+msgid "Waiting for samples..."
 msgstr ""
 
-#: gui/app/session_file_panel.cpp
-msgid "Replace {}?"
+#: gui/app/signal_lanes.cpp
+msgid "No capture yet: press Start"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "Dec"
+#: gui/app/signal_take_panel.cpp
+msgid "Looking at signal..."
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "ASCII"
+#: gui/app/signal_take_panel.cpp
+msgid "Trigger on this"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "16-bit LE"
+#: gui/app/signal_take_panel.cpp
+msgid "Add to trigger as step {}"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "16-bit BE"
+#: gui/app/signal_take_panel.cpp gui/app/trigger_panel.cpp libs/gui_trigger/diagram_edit.cpp
+msgid "Trigger has at most {} steps"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "32-bit LE"
+#: gui/app/signal_take_panel.cpp
+msgid "Select fewer items: trigger step takes at most {}"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "32-bit BE"
+#: gui/app/signal_take_panel.cpp gui/app/trigger_diagram.cpp
+msgid "Trigger can be changed again when capture is over."
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "Float LE"
+#: gui/app/signal_take_panel.cpp
+msgid "Capture signal first, then select piece of it with cursors"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "Float BE"
+#: gui/app/signal_take_panel.cpp
+msgid "Select piece of signal first: show cursors (C) and put one on each side of it"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "Pinned to top: click to unpin, right-click for more"
+#: gui/app/signal_take_panel.cpp
+msgid "Looking at signal: {} %"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "Pinned to bottom: click to unpin, right-click for more"
+#: gui/app/signal_take_panel.cpp libs/gui_trigger/diagram.cpp
+msgid "no edge"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "Pin lane to top (right-click for more)"
+#: gui/app/signal_take_panel.cpp
+msgid "over {} edges"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "Pin lane to bottom (right-click for more)"
+#: gui/app/signal_take_panel.cpp
+msgid "{} edge"
+msgid_plural "{} edges"
+msgstr[0] ""
+msgstr[1] ""
+
+#: gui/app/signal_take_panel.cpp
+msgid "With levels"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "Trigger on rising edge"
+#: gui/app/signal_take_panel.cpp
+msgid "Chosen lines have to keep their level between steps as well"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "Trigger while high"
+#: gui/app/signal_take_panel.cpp
+msgid "None"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "Trigger on falling edge"
+#: gui/app/signal_take_panel.cpp
+msgid "Takes choice of every line away"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "Trigger while low"
+#: gui/app/signal_take_panel.cpp gui/app/trigger_diagram.cpp
+msgid "Take from selected signal"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "Trigger on any edge"
+#: gui/app/signal_take_panel.cpp
+msgid "Use"
+msgstr ""
+
+#: gui/app/signal_take_panel.cpp
+msgid "Replaces trigger by this one (Enter)"
+msgstr ""
+
+#: gui/app/trigger_card.cpp gui/app/trigger_diagram.cpp
+msgid "{}, channel {}"
+msgstr ""
+
+#: gui/app/trigger_card.cpp gui/app/trigger_diagram.cpp
+msgid "Choose line"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Remove line"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "stays low"
+msgstr ""
+
+#: gui/app/trigger_card.cpp libs/gui_trigger/graph.cpp
+msgid "low"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "stays high"
+msgstr ""
+
+#: gui/app/trigger_card.cpp libs/gui_trigger/graph.cpp
+msgid "high"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "rising"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "falling"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "either"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Remove limit"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "shorter than"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "longer than"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "between"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "outside"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "and"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "is there"
+msgstr ""
+
+#: gui/app/trigger_card.cpp libs/gui_trigger/graph.cpp
+msgid "begins"
+msgstr ""
+
+#: gui/app/trigger_card.cpp libs/gui_trigger/graph.cpp
+msgid "ends"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "is there for"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "lasted"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "When pattern counts: at once, when it begins or ends, after some time, or by how long it lasted"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "edge number"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "fewer than"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "more than"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "after pause of"
+msgstr ""
+
+#: gui/app/trigger_card.cpp libs/gui_trigger/graph.cpp
+msgid "after start"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "after step before"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "between edges of"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "in one pulse of"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Where counting of edges begins"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Line has no edge for this long before counting begins"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "First chosen line is lowest bit"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "bit {}"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "value of"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "bit {}: {}"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "bit {}: {}\nDrag to change order, click to choose lines"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "+ bit"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Chooses lines of value, lowest bit first"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "is"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "is not"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "is from"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "is not from"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "is below"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "is above"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Remove value"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "no value is below 0"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "no value is above {}"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Decimal, hex or binary number: 63, 0x3F, 0b111111"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "to"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "read at edge"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "read after edge"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "read before edge"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "When levels and value of other lines are read"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "all within"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Empty: any one of edges is enough. Time: all of them, at most this far apart"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "any one"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "with"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "no edge for"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "clock"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "data"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "setup"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Found when data changes less than this before clock edge"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "not checked"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "hold"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Found when data changes less than this after clock edge"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "time"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Add decoder..."
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Opens Decoders view: choose decoder and its channels there"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Decoder whose items are waited for"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Choose decoder"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Row of decoder, as its lane shows it"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Row"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "As lane shows them: 9F, ?? for any, not 00, 10 to 1F"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Decimal, hex or binary number: 100'000, -5, 0x3F"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Compare items instead of number"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "1 item"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "2 items"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "3 items"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "4 items"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "number of"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Items that follow each other are read as one number"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "unsigned"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "signed"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "high first"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "low first"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Whether first item has highest or lowest digits"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "any item with value"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Which items make number"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "at any item"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "at first item"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "at item number"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "repeating from item"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Where these items may begin, counted from start"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Where these items may begin, counted from step before"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "items apart"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "+ line"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Edge on any one of lines is enough"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "+ with"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Other line must be low or high at edge"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "None of lines may have edge"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "One more line that must be low or high"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "+ data"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "One more data line"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "+ number"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Compares number made of 1 to 4 items with limits"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "+ value"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Several lines read as one number"
+msgstr ""
+
+#: gui/app/trigger_card.cpp gui/app/trigger_diagram.cpp
+msgid "Not changed: {}"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Capture channel {}"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "+ condition"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Adds condition; whichever comes first counts"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "+ while"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Line must stay low or high from step before until this step is over"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "+ without"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Line must have no edge from step before until this step is over"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "+ not before"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Shortest time after start"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "+ within"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Longest time after start"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "less"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "more"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Hides settings that are not used"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Shows settings that few triggers need"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Earlier (Ctrl+Up)"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Later (Ctrl+Down)"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Remove step (Delete)"
+msgstr ""
+
+#: gui/app/trigger_card.cpp gui/app/trigger_diagram.cpp
+msgid "Trigger waits here"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "or"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Remove condition"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "not before"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "within"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "while"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "without"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "then,"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "then"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Shortest time after step before"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "Longest time after step before"
+msgstr ""
+
+#: gui/app/trigger_card.cpp
+msgid "No channel is captured"
+msgstr ""
+
+#: gui/app/trigger_diagram.cpp
+msgid "+ Line"
+msgstr ""
+
+#: gui/app/trigger_diagram.cpp
+msgid "Shows one more line, to draw on it"
+msgstr ""
+
+#: gui/app/trigger_diagram.cpp
+msgid "Every captured line is shown"
+msgstr ""
+
+#: gui/app/trigger_diagram.cpp gui/app/trigger_graph.cpp
+msgid "Trigger pattern"
+msgstr ""
+
+#: gui/app/trigger_diagram.cpp
+msgid "From signal"
+msgstr ""
+
+#: gui/app/trigger_diagram.cpp
+msgid "Makes trigger from edges between cursors"
+msgstr ""
+
+#: gui/app/trigger_diagram.cpp
+msgid "Show line, then click it to draw edge or drag along it to draw pulse"
+msgstr ""
+
+#: gui/app/trigger_diagram.cpp
+msgid "any time"
+msgstr ""
+
+#: gui/app/trigger_diagram.cpp
+msgid "Hide line"
+msgstr ""
+
+#: gui/app/trigger_diagram.cpp gui/app/trigger_graph.cpp
+msgid "start"
+msgstr ""
+
+#: gui/app/trigger_diagram.cpp
+msgid "must stay so"
+msgstr ""
+
+#: gui/app/trigger_diagram.cpp
+msgid "any level"
+msgstr ""
+
+#: gui/app/trigger_graph.cpp
+msgid "Timing"
+msgstr ""
+
+#: gui/app/trigger_graph.cpp
+msgid "Graph"
+msgstr ""
+
+#: gui/app/trigger_graph.cpp
+msgid "No steps yet"
+msgstr ""
+
+#: gui/app/trigger_graph.cpp gui/app/trigger_panel.cpp
+msgid "+ Add step"
+msgstr ""
+
+#: gui/app/trigger_graph.cpp libs/gui_trigger/armed_counts.cpp
+msgid "never seen"
+msgstr ""
+
+#: gui/app/trigger_matches.cpp
+msgid "Previous match (Shift+F4)"
+msgstr ""
+
+#: gui/app/trigger_matches.cpp
+msgid "Next match (F4)"
+msgstr ""
+
+#: gui/app/trigger_matches.cpp
+msgid "Save as table..."
+msgstr ""
+
+#: gui/app/trigger_matches.cpp
+msgid "Match {}"
+msgstr ""
+
+#: gui/app/trigger_matches.cpp
+msgid "Save table of matches"
+msgstr ""
+
+#: gui/app/trigger_matches.cpp
+msgid "Table"
+msgstr ""
+
+#: gui/app/trigger_matches.cpp
+msgid "Table was not written: trigger or capture has changed meanwhile"
+msgstr ""
+
+#: gui/app/trigger_matches.cpp
+msgid "Table of matches saved to {}"
+msgstr ""
+
+#: gui/app/trigger_matches.cpp
+msgid "Table was not written: {}"
+msgstr ""
+
+#: gui/app/trigger_panel.cpp libs/gui_trigger/graph.cpp libs/gui_trigger/match_box.cpp
+msgid "Step {0}: {1}"
+msgstr ""
+
+#: gui/app/trigger_panel.cpp
+msgid "Trigger kept in capture cannot be read: {}"
+msgstr ""
+
+#: gui/app/trigger_panel.cpp
+msgid "Capture starts when"
+msgstr ""
+
+#: gui/app/trigger_panel.cpp
+msgid "Start is pressed."
+msgstr ""
+
+#: gui/app/trigger_panel.cpp
+msgid "Before and after trigger"
+msgstr ""
+
+#: gui/app/trigger_panel.cpp
+msgid "Share of length before trigger"
+msgstr ""
+
+#: gui/app/trigger_panel.cpp
+msgid "No trigger"
+msgstr ""
+
+#: gui/app/trigger_panel.cpp
+msgid "Timing diagram and graph"
+msgstr ""
+
+#: gui/app/trigger_panel.cpp
+msgid "Shows trigger below signals: drawing that mouse changes, and graph that shows where it waits"
+msgstr ""
+
+#: gui/app/waveform_drawing.cpp
+msgid "{} at {}, {} channels"
 msgstr ""
 
 #: gui/app/waveform_panel.cpp
@@ -1529,90 +2799,1138 @@ msgstr ""
 msgid "No capture yet"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "decoding..."
+#: gui/app/waveform_popups.cpp
+msgid "Dec"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "decoding {}%"
+#: gui/app/waveform_popups.cpp
+msgid "ASCII"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "decoding starts when capture ends"
-msgstr ""
-
-#: gui/app/waveform_panel.cpp
-msgid "Choose channel's color"
-msgstr ""
-
-#: gui/app/waveform_panel.cpp
-msgid "Choose decoder color"
-msgstr ""
-
-#: gui/app/waveform_panel.cpp
-msgid "Not drawn: {}"
-msgstr ""
-
-#: gui/app/waveform_panel.cpp
-msgid "Traces cannot be drawn: this platform has no waveform pass yet."
-msgstr ""
-
-#: gui/app/waveform_panel.cpp
-msgid "Waiting for samples..."
-msgstr ""
-
-#: gui/app/waveform_panel.cpp
-msgid "No capture yet: press Start"
-msgstr ""
-
-#: gui/app/waveform_panel.cpp
-msgid "Pin to top"
-msgstr ""
-
-#: gui/app/waveform_panel.cpp
-msgid "Pin to bottom"
-msgstr ""
-
-#: gui/app/waveform_panel.cpp
-msgid "{} at {}, {} channels"
-msgstr ""
-
-#: gui/app/waveform_panel.cpp
+#: gui/app/waveform_popups.cpp
 msgid "Unpin"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
+#: gui/app/waveform_popups.cpp
 msgid "Rename channel"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "Delete"
-msgstr ""
-
-#: gui/app/waveform_panel.cpp
+#: gui/app/waveform_popups.cpp
 msgid "Delete all"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
-msgid "Rename"
-msgstr ""
-
-#: gui/app/waveform_panel.cpp
+#: gui/app/waveform_popups.cpp
 msgid "Marker name"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
+#: gui/app/waveform_popups.cpp
 msgid "Channel color"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
+#: gui/app/waveform_popups.cpp
 msgid "Restore default color of channel"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
+#: gui/app/waveform_popups.cpp
 msgid "Decoder color"
 msgstr ""
 
-#: gui/app/waveform_panel.cpp
+#: gui/app/waveform_popups.cpp
 msgid "Restore default color of decoder"
 msgstr ""
+
+#: gui/platform/linux/main_linux.cpp
+msgid "Waiting for file dialog of desktop. Press Escape to go on without it."
+msgstr ""
+
+#: libs/gui_trigger/armed_counts.cpp
+msgid "seen once"
+msgstr ""
+
+#: libs/gui_trigger/armed_counts.cpp
+msgid "seen {0} time"
+msgid_plural "seen {0} times"
+msgstr[0] ""
+msgstr[1] ""
+
+#: libs/gui_trigger/armed_counts.cpp
+msgid "step {0} {1}"
+msgstr ""
+
+#: libs/gui_trigger/asked_text.cpp
+msgid "number {0}"
+msgstr ""
+
+#: libs/gui_trigger/asked_text.cpp
+msgid "9F: this value, 4?: one digit open, ??: any item, ?? x7: seven of them\nnot 00, below 10, above 80, 10 to 1F, \"OK\" as text"
+msgstr ""
+
+#: libs/gui_trigger/asked_text.cpp
+msgid "Names: {0}"
+msgstr ""
+
+#: libs/gui_trigger/capture_span.cpp
+msgid "Nothing before, {0} after"
+msgstr ""
+
+#: libs/gui_trigger/capture_span.cpp
+msgid "{0} before, nothing after"
+msgstr ""
+
+#: libs/gui_trigger/capture_span.cpp
+msgid "{0} before, {1} after"
+msgstr ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "Edge"
+msgstr ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "Pulse"
+msgstr ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "Interval"
+msgstr ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "Quiet"
+msgstr ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "Pattern"
+msgstr ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "Edge count"
+msgstr ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "Setup and hold"
+msgstr ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "Wait"
+msgstr ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "Decoded"
+msgstr ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "Any of"
+msgstr ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "Line rises, falls or changes"
+msgstr ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "Glitch, or level that lasts too long"
+msgstr ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "Edge comes too soon, too late or not at all"
+msgstr ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "No edge for some time: clock stopped, bus silent"
+msgstr ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "Levels of several lines, or value of bus"
+msgstr ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "Certain edge of many, or wrong number of edges"
+msgstr ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "Data changes too close to clock edge"
+msgstr ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "Time passes after step before"
+msgstr ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "Bytes, address, NACK, errors: items of any decoder"
+msgstr ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "One of several conditions, whichever comes first"
+msgstr ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "{0} = {1} sample"
+msgid_plural "{0} = {1} samples"
+msgstr[0] ""
+msgstr[1] ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "{0} = {1} sample, rounded up"
+msgid_plural "{0} = {1} samples, rounded up"
+msgstr[0] ""
+msgstr[1] ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "{0} = {1} sample, rounded down"
+msgid_plural "{0} = {1} samples, rounded down"
+msgstr[0] ""
+msgstr[1] ""
+
+#: libs/gui_trigger/card_facts.cpp
+msgid "{0} is below one sample, {1}"
+msgstr ""
+
+#: libs/gui_trigger/diagram.cpp libs/gui_trigger/graph.cpp libs/trigger_sentence/decoded_sentence.cpp libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} to {1}"
+msgstr ""
+
+#: libs/gui_trigger/diagram.cpp
+msgid "only at once"
+msgstr ""
+
+#: libs/gui_trigger/diagram.cpp
+msgid "never"
+msgstr ""
+
+#: libs/gui_trigger/diagram.cpp
+msgid "no rising edge"
+msgstr ""
+
+#: libs/gui_trigger/diagram.cpp
+msgid "no falling edge"
+msgstr ""
+
+#: libs/gui_trigger/diagram.cpp libs/gui_trigger/graph.cpp libs/trigger_sentence/decoded_sentence.cpp libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0}, {1}"
+msgstr ""
+
+#: libs/gui_trigger/diagram.cpp libs/trigger_sentence/decoded_sentence.cpp
+msgid "not {0}"
+msgstr ""
+
+#: libs/gui_trigger/diagram.cpp libs/gui_trigger/graph.cpp libs/trigger_sentence/decoded_sentence.cpp
+msgid "not {0} to {1}"
+msgstr ""
+
+#: libs/gui_trigger/diagram.cpp libs/trigger_sentence/decoded_sentence.cpp
+msgid "below {0}"
+msgstr ""
+
+#: libs/gui_trigger/diagram.cpp libs/trigger_sentence/decoded_sentence.cpp
+msgid "above {0}"
+msgstr ""
+
+#: libs/gui_trigger/diagram.cpp
+msgid "rises {0}"
+msgstr ""
+
+#: libs/gui_trigger/diagram.cpp
+msgid "falls {0}"
+msgstr ""
+
+#: libs/gui_trigger/diagram.cpp
+msgid "changes {0}"
+msgstr ""
+
+#: libs/gui_trigger/diagram_edit.cpp
+msgid "Draw between two steps, not across them"
+msgstr ""
+
+#: libs/gui_trigger/diagram_edit.cpp
+msgid "Nothing to remove here"
+msgstr ""
+
+#: libs/gui_trigger/diagram_edit.cpp
+msgid "Line is picked already"
+msgstr ""
+
+#: libs/gui_trigger/diagram_edit.cpp
+msgid "Step has this line already"
+msgstr ""
+
+#: libs/gui_trigger/diagram_edit.cpp libs/gui_trigger/diagram_time.cpp
+msgid "Change this step on its card"
+msgstr ""
+
+#: libs/gui_trigger/diagram_edit.cpp
+msgid "Drag edge, number of step or free place"
+msgstr ""
+
+#: libs/gui_trigger/diagram_edit.cpp
+msgid "Pick line first"
+msgstr ""
+
+#: libs/gui_trigger/diagram_edit.cpp
+msgid "Value of bus is set on card of step"
+msgstr ""
+
+#: libs/gui_trigger/diagram_edit.cpp
+msgid "Click left or right of step {0}"
+msgstr ""
+
+#: libs/gui_trigger/diagram_edit.cpp
+msgid "Levels are drawn between two steps"
+msgstr ""
+
+#: libs/gui_trigger/diagram_edit.cpp
+msgid "Step {0} is measured here: draw left or right of it"
+msgstr ""
+
+#: libs/gui_trigger/diagram_edit.cpp
+msgid "Remove step {0}"
+msgstr ""
+
+#: libs/gui_trigger/diagram_edit.cpp
+msgid "Drop it left or right of other step"
+msgstr ""
+
+#: libs/gui_trigger/diagram_edit.cpp
+msgid "Move step {0} to place {1}"
+msgstr ""
+
+#: libs/gui_trigger/diagram_edit.cpp
+msgid "Pulse needs one rising and one falling edge"
+msgstr ""
+
+#: libs/gui_trigger/diagram_edit.cpp
+msgid "Take levels between these edges away first"
+msgstr ""
+
+#: libs/gui_trigger/diagram_edit.cpp
+msgid "Take shortest time between these edges away first"
+msgstr ""
+
+#: libs/gui_trigger/diagram_time.cpp
+msgid "One time is needed here, such as 5 ms"
+msgstr ""
+
+#: libs/gui_trigger/diagram_time.cpp
+msgid "Time has to be above 0"
+msgstr ""
+
+#: libs/gui_trigger/diagram_time.cpp
+msgid "Step needs its time: Delete removes step"
+msgstr ""
+
+#: libs/gui_trigger/diagram_time.cpp
+msgid "First time is above second one"
+msgstr ""
+
+#: libs/gui_trigger/diagram_time.cpp
+msgid "Type two times, such as 1 ms to 2 ms, or < {0}"
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Click line: add edge. Drag edge: change order. Click time: change limit."
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Release: apply. Escape: leave as it was."
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Click: show card. Drag: change order. Delete: remove step."
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Click: set limit."
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Click: type time. Delete: remove limit."
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Click: type time."
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Click: add decoded step."
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Click: change direction. Drag: change order. Delete: remove."
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Click: change level. Delete: remove."
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Click: pick line."
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Click: line is low at this step."
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Click: line is high at this step."
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Step is measured here: draw left or right of it."
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Click: add edge. Drag along line: no edge for some time."
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Click: line stays low here."
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Click: line stays high here."
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Drag along line: low pulse."
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Drag along line: high pulse."
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Click: line stays low here. Drag along line: low pulse."
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Click: line stays high here. Drag along line: high pulse."
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Any time: {0}"
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Click: {0}"
+msgstr ""
+
+#: libs/gui_trigger/diagram_words.cpp
+msgid "Now: {0}\nClick: {1}"
+msgstr ""
+
+#: libs/gui_trigger/from_signal.cpp
+msgid "Choose lines whose edges trigger waits for"
+msgstr ""
+
+#: libs/gui_trigger/from_signal.cpp
+msgid "No edge between cursors on chosen lines"
+msgstr ""
+
+#: libs/gui_trigger/from_signal.cpp
+msgid "More than {0} edges are selected, but trigger has at most {1} steps: select less, or fewer lines"
+msgstr ""
+
+#: libs/gui_trigger/from_signal.cpp
+msgid "{0} edges are selected, but trigger has at most {1} steps: select less, or fewer lines"
+msgstr ""
+
+#: libs/gui_trigger/from_signal.cpp
+msgid "Nothing to trigger on here"
+msgstr ""
+
+#: libs/gui_trigger/from_signal.cpp
+msgid "Several edges are here: zoom in to choose one"
+msgstr ""
+
+#: libs/gui_trigger/from_signal.cpp
+msgid "Capture could not be read: {0}"
+msgstr ""
+
+#: libs/gui_trigger/from_signal.cpp
+msgid "Trigger is not found where it was taken from: this is fault of program, see log"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "any of {0}"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "rises"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "falls"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "changes"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} rises"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} falls"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} changes"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} low"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} high"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp libs/trigger_sentence/decoded_sentence.cpp
+msgid "is {0}"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp libs/trigger_sentence/decoded_sentence.cpp
+msgid "is not {0}"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp libs/trigger_sentence/decoded_sentence.cpp
+msgid "< {0}"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp libs/trigger_sentence/decoded_sentence.cpp
+msgid "> {0}"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "edge"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "same sample"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "within {0}"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "with {0}"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "read {0} later"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "read {0} earlier"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "low pulse"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "high pulse"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "rising edges"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "falling edges"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "edges"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "{0} apart"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "quiet"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "pattern"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "for {0}"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "lasts {0}"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "{0} rising edge"
+msgid_plural "{0} rising edges"
+msgstr[0] ""
+msgstr[1] ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "{0} falling edge"
+msgid_plural "{0} falling edges"
+msgstr[0] ""
+msgstr[1] ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "{0} edge"
+msgid_plural "{0} edges"
+msgstr[0] ""
+msgstr[1] ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "fewer than {0}"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp libs/trigger_sentence/trigger_sentence.cpp
+msgid "more than {0}"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "after {0} pause"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "between {0} edges"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "in {0} low pulse"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "in {0} high pulse"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "setup {0}"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "hold {0}"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "wait"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "{0} item as number"
+msgid_plural "{0} items as number"
+msgstr[0] ""
+msgstr[1] ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "not before {0}"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} is high"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} is low"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "{0} passed"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "edge on {0}"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "items differ"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} rises {1}"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} falls {1}"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} changes {1}"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "{0} before {1}"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "Step {0} begins anew when:"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "Attempt that waits at step {0} ends when:"
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "Step {0} has to be seen again."
+msgstr ""
+
+#: libs/gui_trigger/graph.cpp
+msgid "Waiting at step {0}"
+msgstr ""
+
+#: libs/gui_trigger/lookback.cpp
+msgid "First steps may lie before beginning of capture: keep some time before trigger"
+msgstr ""
+
+#: libs/gui_trigger/lookback.cpp
+msgid "Trigger looks back up to {0}, but nothing is kept before it"
+msgstr ""
+
+#: libs/gui_trigger/lookback.cpp
+msgid "Trigger looks back up to {0}, but only {1} are kept before it"
+msgstr ""
+
+#: libs/gui_trigger/lookback.cpp
+msgid "{0}, and length is only {1}"
+msgstr ""
+
+#: libs/gui_trigger/lookback.cpp
+msgid "Keep {0} before trigger"
+msgstr ""
+
+#: libs/gui_trigger/match_box.cpp
+msgid "Waiting for decoders to start"
+msgstr ""
+
+#: libs/gui_trigger/match_box.cpp
+msgid "Waiting for lane of {0} to be decoded: {1} %"
+msgstr ""
+
+#: libs/gui_trigger/match_box.cpp
+msgid "Decoding {0} to look for matches: {1} %"
+msgstr ""
+
+#: libs/gui_trigger/match_box.cpp
+msgid "Looking for matches: {} %"
+msgstr ""
+
+#: libs/gui_trigger/match_box.cpp
+msgid "No match in this capture"
+msgstr ""
+
+#: libs/gui_trigger/match_box.cpp
+msgid "Capture keeps {} before its trigger, so first steps may lie before its beginning"
+msgstr ""
+
+#: libs/gui_trigger/match_box.cpp
+msgid "More than {} matches in this capture"
+msgstr ""
+
+#: libs/gui_trigger/match_box.cpp
+msgid "{} match in this capture"
+msgid_plural "{} matches in this capture"
+msgstr[0] ""
+msgstr[1] ""
+
+#: libs/gui_trigger/match_box.cpp
+msgid "Match {0} at {1}"
+msgstr ""
+
+#: libs/gui_trigger/session_decoders.cpp
+msgid "kept in trigger"
+msgstr ""
+
+#: libs/gui_trigger/trigger_use.cpp
+msgid "Step {0}"
+msgstr ""
+
+#: libs/gui_trigger/trigger_use.cpp
+msgid "Steps {0}"
+msgstr ""
+
+#: libs/trigger_sentence/decoded_sentence.cpp
+msgid "{0} {1}"
+msgstr ""
+
+#: libs/trigger_sentence/decoded_sentence.cpp
+msgid "{0} times {1}"
+msgstr ""
+
+#: libs/trigger_sentence/decoded_sentence.cpp
+msgid "signed number from {0} item"
+msgid_plural "signed number from {0} items"
+msgstr[0] ""
+msgstr[1] ""
+
+#: libs/trigger_sentence/decoded_sentence.cpp
+msgid "number from {0} item"
+msgid_plural "number from {0} items"
+msgstr[0] ""
+msgstr[1] ""
+
+#: libs/trigger_sentence/decoded_sentence.cpp
+msgid "{0} ({1})"
+msgstr ""
+
+#: libs/trigger_sentence/decoded_sentence.cpp
+msgid "{0}, low item first,"
+msgstr ""
+
+#: libs/trigger_sentence/decoded_sentence.cpp
+msgid "any"
+msgstr ""
+
+#: libs/trigger_sentence/decoded_sentence.cpp
+msgid "not equal to {0}"
+msgstr ""
+
+#: libs/trigger_sentence/decoded_sentence.cpp
+msgid "equal to {0}"
+msgstr ""
+
+#: libs/trigger_sentence/decoded_sentence.cpp
+msgid "{0} sends {1}"
+msgstr ""
+
+#: libs/trigger_sentence/decoded_sentence.cpp
+msgid "{0} as item {1} or every {2} items after it"
+msgstr ""
+
+#: libs/trigger_sentence/decoded_sentence.cpp
+msgid "{0} as first item"
+msgstr ""
+
+#: libs/trigger_sentence/decoded_sentence.cpp
+msgid "{0} as item {1}"
+msgstr ""
+
+#: libs/trigger_sentence/decoded_sentence.cpp
+msgid "item {0}, every {1}"
+msgstr ""
+
+#: libs/trigger_sentence/decoded_sentence.cpp
+msgid "first item"
+msgstr ""
+
+#: libs/trigger_sentence/decoded_sentence.cpp
+msgid "item {0}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0}."
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0},"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "then {0}."
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "then {0},"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} and {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} or {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} rise"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} fall"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} change"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} on same sample"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} at most {1} apart"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} is {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} is not {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} is {1} to {2}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} is not {1} to {2}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} is below {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} is above {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} at {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} not at {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} from {1} to {2}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} not from {1} to {2}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} below {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} above {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "less than {0}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "less than {0} or more than {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} has no edge for {1}"
+msgid_plural "{0} have no edge for {1}"
+msgstr[0] ""
+msgstr[1] ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} with {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} is low for {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} is high for {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} has no rising edge for {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} has no falling edge for {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "rising edges of {0} are {1} apart"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "falling edges of {0} are {1} apart"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "edges of {0} are {1} apart"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "pattern {0} begins"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "pattern {0} ends"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} for {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "pattern {0} lasts {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} after pause of {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} between two rising edges of {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} between two falling edges of {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} between two edges of {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} in one low pulse of {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} in one high pulse of {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} after start"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} changes less than {1} before {2}"
+msgid_plural "{0} change less than {1} before {2}"
+msgstr[0] ""
+msgstr[1] ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} changes less than {1} after {2}"
+msgid_plural "{0} change less than {1} after {2}"
+msgstr[0] ""
+msgstr[1] ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} changes less than {1} before or {2} after {3}"
+msgid_plural "{0} change less than {1} before or {2} after {3}"
+msgstr[0] ""
+msgstr[1] ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "wait of {0} is over"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0}, read {1} after edge"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0}, read {1} before edge"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "either {0}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0}, or {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} {1} to {2} after start"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} after {1} to {2}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} at least {1} after start"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} after at least {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} within {1} after start"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} within {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} stays low"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} stays high"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} while {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "rising edge of {0}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "falling edge of {0}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "edge of {0}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} without {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} and without {1}"
+msgstr ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} time"
+msgid_plural "{0} times"
+msgstr[0] ""
+msgstr[1] ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "fewer than {0} time"
+msgid_plural "fewer than {0} times"
+msgstr[0] ""
+msgstr[1] ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "more than {0} time"
+msgid_plural "more than {0} times"
+msgstr[0] ""
+msgstr[1] ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "exactly {0} time"
+msgid_plural "exactly {0} times"
+msgstr[0] ""
+msgstr[1] ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "{0} to {1} time"
+msgid_plural "{0} to {1} times"
+msgstr[0] ""
+msgstr[1] ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "other than {0} time"
+msgid_plural "other than {0} times"
+msgstr[0] ""
+msgstr[1] ""
+
+#: libs/trigger_sentence/trigger_sentence.cpp
+msgid "fewer than {0} or more than {1} time"
+msgid_plural "fewer than {0} or more than {1} times"
+msgstr[0] ""
+msgstr[1] ""

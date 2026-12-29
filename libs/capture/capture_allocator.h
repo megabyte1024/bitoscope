@@ -17,6 +17,8 @@
 #include <string>
 #include <vector>
 
+#include "arena_block.h"
+#include "arena_memory.h"
 #include "block_clearing.h"
 #include "capture_plan.h"
 #include "history_ring_floor.h"
@@ -38,20 +40,20 @@ class SystemBlockSource final : public BlockSource {
   std::expected<std::shared_ptr<uint8_t[]>, std::string> allocate(uint64_t bytes) override {
     if (bytes > std::numeric_limits<size_t>::max()) {
       return std::unexpected(std::format("{} bytes does not fit this platform's address space",
-                                         bytes));
+                                         plan_detail::withThousands(bytes)));
     }
     try {
-      return std::make_shared_for_overwrite<uint8_t[]>(static_cast<size_t>(bytes));
+      return makeArenaBlock(static_cast<size_t>(bytes));
     } catch (const std::bad_alloc&) {
-      return std::unexpected(std::format("out of memory allocating {} bytes", bytes));
+      return std::unexpected(std::format("out of memory allocating {} bytes", plan_detail::withThousands(bytes)));
     } catch (const std::length_error&) {
-      return std::unexpected(std::format("cannot allocate {} bytes", bytes));
+      return std::unexpected(std::format("cannot allocate {} bytes", plan_detail::withThousands(bytes)));
     }
   }
 };
 
 struct BlockRefusal {
-  enum class Kind : uint8_t { Refused, Late };
+  enum class Kind : uint8_t { Refused, Late, Stopped };
   Kind kind = Kind::Refused;
   std::string why;
 };
@@ -59,7 +61,8 @@ struct BlockRefusal {
 class ArenaBlockSupply {
  public:
   virtual ~ArenaBlockSupply() = default;
-  virtual std::expected<std::shared_ptr<uint8_t[]>, BlockRefusal> supply(uint64_t index, uint64_t bytes) = 0;
+  virtual std::expected<std::shared_ptr<uint8_t[]>, BlockRefusal> supply(uint64_t index, uint64_t bytes,
+                                                                          const EndAskedFn& end_asked = {}) = 0;
   virtual void prepare([[maybe_unused]] uint64_t index, [[maybe_unused]] uint64_t bytes) {}
 };
 
@@ -75,8 +78,8 @@ struct AllocatorSettings {
   ArenaCap arena_cap = ArenaCap::Plan;
   uint32_t clearing_workers = 1;
   ClearingThreads* clearing_threads = nullptr;
-  bool held_back_taken_before_arena = false;
   bool commit_without_clearing = false;
+  EndAskedFn end_asked{};
 };
 
 class Reservation {
@@ -136,39 +139,18 @@ class Reservation {
   std::vector<std::shared_ptr<uint8_t[]>> blocks;
 };
 
-inline uint64_t guaranteedSamples(const Reservation& reservation) {
-  const CapturePlan& plan = reservation.plan;
-  uint64_t cursor = 0;
-  uint64_t samples = 0;
-  for (uint64_t i = 0; i < plan.slots(); ++i) {
-    const uint64_t per_channel = (plan.slotSamples(i) + 7) / 8;
-    uint64_t trial = cursor;
-    bool whole_window_fits = true;
-    for (uint32_t c = 0; c < plan.channels(); ++c) {
-      const auto at = reservation.place(trial, per_channel);
-      if (!at) {
-        whole_window_fits = false;
-        break;
-      }
-      trial = *at + per_channel;
-    }
-    if (!whole_window_fits) break;
-    cursor = trial;
-    samples += plan.slotSamples(i);
-  }
-  return samples;
-}
+uint64_t guaranteedSamples(const Reservation& reservation);
 
-inline std::string noWindowRefusal(const CapturePlan& plan, uint64_t budget_bytes) {
+inline std::string noWindowRefusal(const CapturePlan& plan, uint64_t budget_bytes, const ProgramWords& words) {
   return std::format(
-      "memory budget of {} bytes holds less than one window of {} bytes ({} channels x {} samples); lower "
-      "rate or channel count, or raise --memory-budget",
-      budget_bytes, plan.slotBytes(0), plan.channels(), plan.slotSamples(0));
+      "memory budget of {} bytes holds less than one window of {} bytes ({} channels x {} samples); {}",
+      plan_detail::withThousands(budget_bytes), plan_detail::withThousands(plan.slotBytes(0)), plan.channels(),
+      plan_detail::withThousands(plan.slotSamples(0)),
+      useOneOrFreeMemory({words.lower_rate, words.fewer_channels, words.larger_budget}));
 }
 
 struct ArenaShape {
   MemoryBudget budget;
-  std::optional<std::string> cut;
   uint64_t arena_target = 0;
   uint64_t block_bytes = 0;
   uint64_t block_count = 0;
@@ -178,11 +160,6 @@ inline std::expected<ArenaShape, std::string> shapeArena(const CapturePlan& plan
                                                          const AllocatorSettings& settings) {
   ArenaShape shape;
   shape.budget = budget;
-  if (budget.cut_from) {
-    shape.cut = std::format("free RAM fell after session's memory was planned: this device's share of {} bytes is "
-                            "cut to {} bytes",
-                            *budget.cut_from, budget.bytes);
-  }
 
   const uint64_t asked_block_bytes =
       settings.arena_block_bytes != 0 ? settings.arena_block_bytes : kArenaBlockBytes;
@@ -192,12 +169,12 @@ inline std::expected<ArenaShape, std::string> shapeArena(const CapturePlan& plan
   shape.arena_target = (std::min)(budget.bytes, cap_bytes);
 
   if (shape.arena_target < plan.slotBytes(0)) {
-    return std::unexpected(noWindowRefusal(plan, budget.bytes));
+    return std::unexpected(noWindowRefusal(plan, budget.bytes, settings.budget.words));
   }
+  shape.budget.held_back = budget_detail::heldBackFor(settings.budget, shape.arena_target);
 
-  shape.block_bytes = (std::min)(asked_block_bytes, shape.arena_target);
-  // WHY: No segment straddles a block boundary, so a block must hold the widest segment: one channel's raw window.
-  shape.block_bytes = (std::max)(shape.block_bytes, (uint64_t{plan.samplesPerWindow()} + 7) / 8);
+  const uint64_t widest_segment_bytes = (uint64_t{plan.samplesPackedTogether()} + 7) / 8;
+  shape.block_bytes = (std::max)((std::min)(asked_block_bytes, shape.arena_target), widest_segment_bytes);
   shape.block_count = (shape.arena_target + shape.block_bytes - 1) / shape.block_bytes;
   return shape;
 }
@@ -209,53 +186,12 @@ inline std::expected<ArenaShape, std::string> shapeArena(const CapturePlan& plan
   return shapeArena(plan, *budget, settings);
 }
 
-inline uint64_t withheldBytes(const MemoryBudget& budget) {
-  // WHY: Withhold held_back too: memory the capture builds after its arena (pool, scratch, index, ring) must still
-  // be there when it is built.
-  return budget.held_back > (std::numeric_limits<uint64_t>::max)() - budget.reserve
-             ? (std::numeric_limits<uint64_t>::max)()
-             : budget.reserve + budget.held_back;
-}
-
-inline MemoryBudget withHeldBackStillToCome(const MemoryBudget& budget, uint64_t free_now, uint64_t arena_taken) {
-  // WHY: Held back is resident before the arena grows; a fall beyond the arena is it: withhold only the rest.
-  const uint64_t fell = budget.available > free_now ? budget.available - free_now : 0;
-  const uint64_t beyond_arena = fell > arena_taken ? fell - arena_taken : 0;
-  MemoryBudget still_held = budget;
-  still_held.held_back -= (std::min)(budget.held_back, beyond_arena);
-  return still_held;
-}
-
-inline std::optional<std::string> freeRamRefusalAt(uint64_t free_now, const MemoryBudget& budget, uint64_t index,
-                                                   uint64_t bytes) {
-  const uint64_t reserve = budget.reserve;
-  const uint64_t held_back = budget.held_back;
-  const uint64_t withheld = withheldBytes(budget);
-  if (free_now >= withheld && free_now - withheld >= bytes) return std::nullopt;
-  return held_back != 0 ? std::format("free RAM fell to {} bytes before block {}; reserve of {} bytes plus {} bytes "
-                                      "held back for what capture takes outside its arena are kept",
-                                      free_now, index, reserve, held_back)
-                        : std::format("free RAM fell to {} bytes before block {}; reserve of {} bytes is kept",
-                                      free_now, index, reserve);
-}
-
-inline std::optional<std::string> freeRamRefusal(MemoryProbe& probe, const MemoryBudget& budget, uint64_t index,
-                                                 uint64_t bytes, std::optional<uint64_t> arena_taken = std::nullopt) {
-  auto free_now = probe.freePhysicalBytes();
-  if (!free_now) return std::format("could not re-read free RAM before block {}: {}", index, free_now.error());
-  if (!arena_taken) return freeRamRefusalAt(*free_now, budget, index, bytes);
-  return freeRamRefusalAt(*free_now, withHeldBackStillToCome(budget, *free_now, *arena_taken), index, bytes);
-}
-
-inline std::expected<Reservation, std::string> allocateCapture(
-    const CapturePlan& plan, MemoryProbe& probe, BlockSource& source,
-    const AllocatorSettings& settings) {
-  auto shape = shapeArena(plan, probe, settings);
-  if (!shape) return std::unexpected(shape.error());
-  const MemoryBudget& budget = shape->budget;
-  const uint64_t arena_target = shape->arena_target;
-  const uint64_t block_bytes = shape->block_bytes;
-  const uint64_t block_count = shape->block_count;
+inline std::expected<Reservation, std::string> takeArena(const CapturePlan& plan, const ArenaShape& shape,
+                                                         ArenaMemory& memory, MemoryProbe& probe, BlockSource& source,
+                                                         const AllocatorSettings& settings) {
+  const uint64_t arena_target = shape.arena_target;
+  const uint64_t block_bytes = shape.block_bytes;
+  const uint64_t block_count = shape.block_count;
 
   Reservation reservation;
   reservation.plan = plan;
@@ -273,18 +209,20 @@ inline std::expected<Reservation, std::string> allocateCapture(
   ClearingThreads& clearing_threads =
       settings.clearing_threads != nullptr ? *settings.clearing_threads : system_threads;
   const auto clearTaken = [&] {
-    clearBlocks(uncleared, settings.clearing_workers, clearing_threads);
+    const bool cleared = clearBlocks(uncleared, settings.clearing_workers, clearing_threads, settings.end_asked);
+    for (const std::span<uint8_t> block : uncleared) memory.took(block.size());
     uncleared.clear();
+    return cleared && !(settings.end_asked && settings.end_asked());
   };
+  const auto ended = [] { return std::unexpected("capture was ended while its memory was being taken"); };
 
   std::string stopped;
   for (uint64_t i = 0; i < block_count; ++i) {
     const uint64_t bytes = (std::min)(block_bytes, arena_target - i * block_bytes);
 
-    // WHY: Clear before the re-read: free RAM falls only as pages are written, so the reading must see them taken.
-    if (i != 0 && i % every == 0) clearTaken();
+    if (i % every == 0 && !clearTaken()) return ended();
     if (settings.policy == AllocationPolicy::Chunked && i != 0 && i % every == 0) {
-      if (auto refused = freeRamRefusal(probe, budget, i, bytes)) {
+      if (auto refused = memory.refusal(probe, i, bytes)) {
         stopped = std::move(*refused);
         break;
       }
@@ -304,17 +242,26 @@ inline std::expected<Reservation, std::string> allocateCapture(
       break;
     }
   }
-  clearTaken();
+  if (!clearTaken()) return ended();
 
   reservation.samplesFloor = (std::min)(guaranteedSamples(reservation), plan.totalSamples());
   if (reservation.samplesFloor == 0) {
     if (!stopped.empty()) return std::unexpected(stopped);
-    return std::unexpected(noWindowRefusal(plan, budget.bytes));
+    return std::unexpected(noWindowRefusal(plan, shape.budget.bytes, settings.budget.words));
   }
 
-  if (shape->cut) reservation.warnings.push_back(*shape->cut);
   if (!stopped.empty()) reservation.warnings.push_back(stopped);
   return reservation;
+}
+
+inline std::expected<Reservation, std::string> allocateCapture(
+    const CapturePlan& plan, MemoryProbe& probe, BlockSource& source,
+    const AllocatorSettings& settings, const ArenaPlannedFn& planned = {}) {
+  auto shape = shapeArena(plan, probe, settings);
+  if (!shape) return std::unexpected(shape.error());
+  const auto memory = std::make_shared<ArenaMemory>(shape->budget, shape->arena_target);
+  if (planned) planned(memory);
+  return takeArena(plan, *shape, *memory, probe, source, settings);
 }
 
 }

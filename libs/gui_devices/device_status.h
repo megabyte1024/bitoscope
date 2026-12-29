@@ -18,7 +18,9 @@ enum class ReasonWords {
   Busy,
   NoPermission,
   FirmwareLoading,
+  DriverEnded,
   Other,
+  NoAnswerYet,
   WaitingForDevice,
 };
 
@@ -43,6 +45,7 @@ struct HeaderStatus {
   HeaderKind kind = HeaderKind::Connected;
   ReasonWords reason = ReasonWords::None;
   std::string detail;
+  bool canConnectAgain = false;
   bool operator==(const HeaderStatus&) const = default;
 };
 

@@ -9,12 +9,13 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 
 #include "capture_outcome.h"
 #include "capture_session.h"
 #include "capture_settings.h"
-#include "decoder_runner.h"
+#include "decode_run.h"
 #include "decoding_prefix.h"
 #include "live_run_capture.h"
 
@@ -30,11 +31,6 @@ bool liveDecodingAllowed(const bitoscope::gui_capture::CaptureRequest& request);
 
 std::span<const std::uint32_t> settingsChannels(const std::optional<bitoscope::gui_capture::CaptureRequest>& running,
                                                 std::span<const std::uint32_t> kept);
-
-struct DecodeRun {
-  std::uint64_t id = 0;
-  std::unique_ptr<DecoderRunner> runner;
-};
 
 struct LiveAttempt {
   std::shared_ptr<const bitoscope::capture::CaptureSession> session;
@@ -52,23 +48,30 @@ class PanelDecodes {
   void cancel();
   LiveStep follow(const LiveAttempt& attempt, bool allowed, const StartLive& start);
   bool captureEnded(const bitoscope::gui_capture::CaptureOutcome& outcome);
+  bool refused(std::uint64_t run, std::size_t position);
+  void overBudget(std::uint64_t run, std::size_t position);
   bool decodeAgainAfterCapture(std::uint64_t run, std::size_t position) const;
   bitoscope::waveform_view::LaneCaptureMode laneCaptureMode(bool captureRunning, bool gateAllowed,
                                                             std::optional<std::size_t> runPosition) const;
 
-  bool runsLive() const { return live_.has_value(); }
-  std::uint64_t runId() const { return run_.id; }
-  const DecoderRunner* runner() const { return run_.runner.get(); }
+  bool readsGrowingCapture(std::size_t position) const { return run_.readsGrowingCapture(position); }
+  bool runsLive() const { return live_.has_value() && !nothingAccepted(); }
+  std::uint64_t runId() const { return run_.id(); }
 
  private:
   struct Live {
     std::uint64_t generation = 0;
     std::shared_ptr<const bitoscope::capture::CaptureSession> session;
     std::shared_ptr<LiveRunCapture> capture;
+    bool ended = false;
     bool endedShort = false;
   };
 
+  bool nothingAccepted() const;
+
   DecodeRun run_;
+  std::set<std::size_t> refused_;
+  std::set<std::size_t> overBudget_;
   std::optional<Live> live_;
   std::optional<std::uint64_t> tried_;
 };

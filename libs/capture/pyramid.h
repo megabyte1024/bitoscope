@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <expected>
+#include <format>
 #include <span>
 #include <string>
 #include <vector>
@@ -32,21 +33,19 @@ class Pyramid {
     return p;
   }
 
-  // WHY: Every append but the last must hold whole base buckets (256 samples): bits are only ever ORed in.
   std::expected<void, std::string> append(uint32_t channel, std::span<const uint8_t> bytes, uint64_t num_samples) {
     if (channel >= channels_.size()) {
-      return std::unexpected("channel " + std::to_string(channel) + " does not exist: this pyramid has " +
-                             std::to_string(channels_.size()));
+      return std::unexpected(std::format("channel {} does not exist: this pyramid has {}", channel, channels_.size()));
     }
     Channel& ch = channels_[channel];
     if (ch.partial) {
-      return std::unexpected("previous append to channel " + std::to_string(channel) +
-                             " ended part-way through 256-sample bucket; only last append may");
+      return std::unexpected(std::format("previous append to channel {} ended part-way through 256-sample bucket; "
+                                         "only last append may", channel));
     }
     if (num_samples == 0) return std::unexpected("nothing to append");
     if (bytes.size() != static_cast<size_t>((num_samples + 7) / 8)) {
-      return std::unexpected(std::to_string(num_samples) + " samples occupy " + std::to_string((num_samples + 7) / 8) +
-                             " bytes, but " + std::to_string(bytes.size()) + " were given");
+      return std::unexpected(std::format("{} samples occupy {} bytes, but {} were given", num_samples,
+                                         (num_samples + 7) / 8, bytes.size()));
     }
 
     if (ch.levels.empty()) ch.levels.emplace_back();
@@ -119,23 +118,21 @@ class Pyramid {
 
   std::expected<void, std::string> summary(uint32_t channel, uint64_t begin, uint64_t end, std::span<Bucket> out) const {
     if (channel >= channels_.size()) {
-      return std::unexpected("channel " + std::to_string(channel) + " does not exist: this pyramid has " +
-                             std::to_string(channels_.size()));
+      return std::unexpected(std::format("channel {} does not exist: this pyramid has {}", channel, channels_.size()));
     }
     const Channel& ch = channels_[channel];
-    if (ch.samples == 0) return std::unexpected("nothing has been captured on channel " + std::to_string(channel) + " yet");
+    if (ch.samples == 0) return std::unexpected(std::format("nothing has been captured on channel {} yet", channel));
     if (out.empty()) return std::unexpected("summary needs at least one column");
-    if (begin >= end) return std::unexpected("range [" + std::to_string(begin) + ", " + std::to_string(end) + ") is empty");
+    if (begin >= end) return std::unexpected(std::format("range [{}, {}) is empty", begin, end));
     if (end > ch.samples) {
-      return std::unexpected("range ends at " + std::to_string(end) + " but only " + std::to_string(ch.samples) +
-                             " samples have been captured");
+      return std::unexpected(std::format("range ends at {} but only {} samples have been captured", end, ch.samples));
     }
     const uint64_t range = end - begin;
     const uint64_t columns = out.size();
     const uint64_t width = range / columns;
     if (width < kBaseBucketSamples) {
-      return std::unexpected("columns of " + std::to_string(width) +
-                             " samples are narrower than pyramid's 256-sample base bucket: read segments directly");
+      return std::unexpected(std::format("columns of {} samples are narrower than pyramid's 256-sample base bucket: "
+                                         "read segments directly", width));
     }
 
     size_t level = 0;

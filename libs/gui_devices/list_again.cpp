@@ -25,9 +25,12 @@ ListAgainStep listAgainStep(const ListAgainMemory& before, const ListAgainInputs
   ListAgainStep step;
   step.memory.pickerOpen = now.pickerOpen;
   step.memory.waiting = now.waiting;
-  for (const std::string& driver : now.watching) {
+  std::set<std::string> drivers(now.watching.begin(), now.watching.end());
+  for (const auto& [driver, sessions] : now.waiting) drivers.insert(driver);
+  for (const std::string& driver : drivers) {
     const std::set<gs::SessionId>& waiting = waitingOn(now.waiting, driver);
-    if (!now.pickerOpen && waiting.empty()) {
+    const bool asked = now.pickerOpen && std::ranges::find(now.watching, driver) != now.watching.end();
+    if (!asked && waiting.empty()) {
       continue;
     }
     const std::set<gs::SessionId>& waitedBefore = waitingOn(before.waiting, driver);

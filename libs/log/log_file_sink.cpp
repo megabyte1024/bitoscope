@@ -76,8 +76,6 @@ bool LogFileSink::rolloverIfNeeded(uint64_t nextLineSize) {
   ec.clear();
   std::filesystem::rename(path_, rolled, ec);
   if (ec) {
-    // WHY: A failed rollover keeps writing to the existing file instead of losing the sink;
-    // the write still counts as failed.
     reopen();
     return false;
   }
@@ -117,11 +115,6 @@ bool LogFileSink::write(const LogRecord& record) {
 uint64_t LogFileSink::failedWriteCount() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return failedWriteCount_;
-}
-
-uint64_t LogFileSink::currentSize() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return currentSize_;
 }
 
 }

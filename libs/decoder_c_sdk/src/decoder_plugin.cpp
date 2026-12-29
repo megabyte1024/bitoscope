@@ -9,9 +9,11 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <format>
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -35,9 +37,8 @@ std::string text(const char* s) { return s != nullptr ? std::string(s) : std::st
 
 bool missing(const void* array, size_t count) { return count > 0 && array == nullptr; }
 
-std::string inQuotes(const std::string& s) { return "\"" + s + "\""; }
+std::string inQuotes(const std::string& s) { return std::format("\"{}\"", s); }
 
-// WHY: Descriptions get display spelling; class and row names stay as written for the program to spell later.
 std::string prose(const char* s) { return display_text::displayText(text(s)); }
 
 std::string displayOfItem(const char* given) {
@@ -55,6 +56,8 @@ std::optional<dec::StreamType> streamTypeOfC(int type) {
       return std::nullopt;
   }
 }
+
+constexpr uint32_t kMostHexDigits = 16;
 
 constexpr const char* kStreamTypes = "BITOSCOPE_STREAM_WORDS or BITOSCOPE_STREAM_SPI_TRANSFERS";
 
@@ -74,7 +77,7 @@ std::expected<void, std::string> checkPluginVersion(std::string_view version) {
         "decoder plugin has no version: set it with bitoscope_set_decoder_plugin_version() as X.Y.Z (\"1.0.0\")"));
   }
   if (auto parsed = ipc::parsePluginVersion(version); !parsed) {
-    return std::unexpected("decoder plugin's " + parsed.error());
+    return std::unexpected(std::format("decoder plugin's {}", parsed.error()));
   }
   return {};
 }
@@ -87,7 +90,7 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
   dec::DecoderInfo info;
   info.name = text(d.name);
   if (info.name.empty()) return std::unexpected(std::string("decoder needs name (host picks decoder by it)"));
-  const std::string where = "decoder " + inQuotes(info.name) + ": ";
+  const std::string where = std::format("decoder {}: ", inQuotes(info.name));
   const auto refuse = [&where](std::string why) { return std::unexpected(where + std::move(why)); };
   if (d.decode == nullptr) return refuse("no decode function");
   info.version = text(d.version);
@@ -96,7 +99,6 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
   info.allowsSharedChannels = d.allows_shared_channels != 0;
   info.display = displayOfItem(d.display);
 
-  // WHY: A decoder with neither channels nor inputs is refused here; decode::checkDeclaration() does not refuse it.
   if (d.num_channels == 0 && d.num_inputs == 0) {
     return refuse("no channels or inputs: decoder reads at least one of them");
   }
@@ -106,7 +108,8 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
     dec::ChannelSpec channel{text(c.name), prose(c.description), c.optional == 0, displayOfItem(c.display)};
     if (channel.name.empty()) return refuse("channel needs name (user binds it by name)");
     for (const dec::ChannelSpec& other : info.channels) {
-      if (other.name == channel.name) return refuse("channel " + inQuotes(channel.name) + " is declared twice");
+      if (other.name == channel.name) return refuse(std::format("channel {} is declared twice",
+                                                                inQuotes(channel.name)));
     }
     info.channels.push_back(std::move(channel));
   }
@@ -119,8 +122,7 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
     if (input.name.empty()) return refuse("input needs name (user binds it by name)");
     const auto type = streamTypeOfC(in.type);
     if (!type) {
-      return refuse("input " + inQuotes(input.name) + " has stream type " + std::to_string(in.type) + "; it is " +
-                    kStreamTypes);
+      return refuse(std::format("input {} has stream type {}; it is {}", inQuotes(input.name), in.type, kStreamTypes));
     }
     input.description = prose(in.description);
     input.type = *type;
@@ -138,8 +140,7 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
     if (output.name.empty()) return refuse("output needs name (user binds it by name)");
     const auto type = streamTypeOfC(o.type);
     if (!type) {
-      return refuse("output " + inQuotes(output.name) + " has stream type " + std::to_string(o.type) + "; it is " +
-                    kStreamTypes);
+      return refuse(std::format("output {} has stream type {}; it is {}", inQuotes(output.name), o.type, kStreamTypes));
     }
     output.description = prose(o.description);
     output.type = *type;
@@ -147,14 +148,14 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
     output.widthOption = text(o.width_option);
     output.requiresChannel = text(o.requires_channel);
     output.display = displayOfItem(o.display);
-    // WHY: Empty carries name is refused here: the wire carries NULL and empty alike, so this is the last place to tell.
     if (o.carries != nullptr) {
-      if (*o.carries == '\0') return refuse("output " + inQuotes(output.name) + " carries protocol with no name");
+      if (*o.carries == '\0') return refuse(std::format("output {} carries protocol with no name",
+                                                        inQuotes(output.name)));
       output.carries = o.carries;
     }
     if (o.carries_input != nullptr) {
       if (*o.carries_input == '\0') {
-        return refuse("output " + inQuotes(output.name) + " passes through input with no name");
+        return refuse(std::format("output {} passes through input with no name", inQuotes(output.name)));
       }
       output.carriesInput = o.carries_input;
     }
@@ -169,43 +170,45 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
     if (option.name.empty()) return refuse("option needs name");
     const std::string name = inQuotes(option.name);
     for (const dec::OptionSpec& other : info.options) {
-      if (other.name == option.name) return refuse("option " + name + " is declared twice");
+      if (other.name == option.name) return refuse(std::format("option {} is declared twice", name));
     }
     if (o.type != BITOSCOPE_OPTION_STRING && o.type != BITOSCOPE_OPTION_INTEGER) {
-      return refuse("option " + name + " has type " + std::to_string(o.type) +
-                    "; it is BITOSCOPE_OPTION_STRING or BITOSCOPE_OPTION_INTEGER");
+      return refuse(std::format("option {} has type {}; it is BITOSCOPE_OPTION_STRING or BITOSCOPE_OPTION_INTEGER",
+                                name, o.type));
     }
     option.type = o.type == BITOSCOPE_OPTION_INTEGER ? dec::OptionType::integer : dec::OptionType::string;
     option.description = prose(o.description);
     option.display = displayOfItem(o.display);
     option.defaultValue = text(o.default_value);
-    if (missing(o.allowed_values, o.num_allowed_values)) return refuse("option " + name + "'s allowed values missing");
+    if (missing(o.allowed_values, o.num_allowed_values)) {
+      return refuse(std::format("option {}'s allowed values missing", name));
+    }
     if (missing(o.unsupported_values, o.num_unsupported_values)) {
-      return refuse("option " + name + "'s unsupported values missing");
+      return refuse(std::format("option {}'s unsupported values missing", name));
     }
     for (size_t k = 0; k < o.num_allowed_values; ++k) option.allowedValues.push_back(text(o.allowed_values[k]));
     for (size_t k = 0; k < o.num_unsupported_values; ++k) {
       option.unsupportedValues.push_back(text(o.unsupported_values[k]));
     }
     if ((o.has_min != 0 || o.has_max != 0) && option.type != dec::OptionType::integer) {
-      return refuse("option " + name + " has limits, but only integer option can have them");
+      return refuse(std::format("option {} has limits, but only integer option can have them", name));
     }
     if (o.has_min != 0 && o.has_max != 0 && o.min > o.max) {
-      return refuse("option " + name + "'s minimum " + std::to_string(o.min) + " is above its maximum " +
-                    std::to_string(o.max));
+      return refuse(std::format("option {}'s minimum {} is above its maximum {}", name, o.min, o.max));
     }
     const auto listed = [&option](const std::vector<std::string>& values) {
       return std::find(values.begin(), values.end(), option.defaultValue) != values.end();
     };
     if (!option.allowedValues.empty() && !listed(option.allowedValues)) {
-      return refuse("option " + name + "'s default " + inQuotes(option.defaultValue) + " is not one of its values");
+      return refuse(std::format("option {}'s default {} is not one of its values", name,
+                                inQuotes(option.defaultValue)));
     }
     if (outsideLimits(o, option.defaultValue)) {
-      return refuse("option " + name + "'s default " + option.defaultValue + " is outside its limits");
+      return refuse(std::format("option {}'s default {} is outside its limits", name, option.defaultValue));
     }
     if (listed(option.unsupportedValues)) {
-      return refuse("option " + name + "'s default " + inQuotes(option.defaultValue) +
-                    " is one of its unsupported values");
+      return refuse(std::format("option {}'s default {} is one of its unsupported values", name,
+                                inQuotes(option.defaultValue)));
     }
     option.min = o.has_min != 0 ? dec::Limit{o.min} : dec::Limit{dec::Unbounded{}};
     option.max = o.has_max != 0 ? dec::Limit{o.max} : dec::Limit{dec::Unbounded{}};
@@ -218,7 +221,7 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
     return nullptr;
   };
 
-  if (auto checked = decode::checkDeclaration(DeclaredDecoder(info), decode::MixedDeclarations::Allowed); !checked) {
+  if (auto checked = decode::checkDeclaration(decode::DeclaredDecoder(info), decode::MixedDeclarations::Allowed); !checked) {
     return std::unexpected(std::move(checked.error()));
   }
 
@@ -226,7 +229,8 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
   for (size_t i = 0; i < d.num_unsupported_options; ++i) {
     std::string id = text(d.unsupported_options[i]);
     if (id.empty()) return refuse("unsupported option needs name");
-    if (findOption(id) != nullptr) return refuse("unsupported option " + inQuotes(id) + " is also declared option");
+    if (findOption(id) != nullptr) return refuse(std::format("unsupported option {} is also declared option",
+                                                             inQuotes(id)));
     info.unsupportedOptions.push_back(std::move(id));
   }
 
@@ -235,7 +239,7 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
     std::string id = text(d.protocols[i]);
     if (id.empty()) return refuse("protocol needs name (it names decoder)");
     for (const std::string& other : info.protocols) {
-      if (other == id) return refuse("protocol " + inQuotes(id) + " is declared twice");
+      if (other == id) return refuse(std::format("protocol {} is declared twice", inQuotes(id)));
     }
     info.protocols.push_back(std::move(id));
   }
@@ -244,9 +248,9 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
   if (missing(d.classes, d.num_classes)) return refuse("annotation classes missing");
   for (size_t i = 0; i < d.num_classes; ++i) {
     const bitoscope_annotation_class& k = d.classes[i];
-    const std::string what = "annotation class " + std::to_string(k.id);
+    const std::string what = std::format("annotation class {}", k.id);
     for (const dec::AnnotationClass& other : info.annotationClasses) {
-      if (other.id == k.id) return refuse(what + " is declared twice");
+      if (other.id == k.id) return refuse(std::format("{} is declared twice", what));
     }
     dec::AnnotationClass cls{k.id, text(k.name), dec::NoValue{}};
     const std::string option = text(k.hex_digits_option);
@@ -254,6 +258,9 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
       case BITOSCOPE_VALUE_NONE:
         break;
       case BITOSCOPE_VALUE_HEX:
+        if (k.hex_digits > kMostHexDigits) {
+          return refuse(std::format("{} asks for {} hex digits; value has at most {}", what, k.hex_digits, kMostHexDigits));
+        }
         cls.format = dec::HexValue{k.hex_digits, option};
         break;
       case BITOSCOPE_VALUE_ADDRESS7:
@@ -272,30 +279,32 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
         cls.format = dec::BytesValue{};
         break;
       default:
-        return refuse(what + " has format " + std::to_string(k.format) +
-                      "; it is BITOSCOPE_VALUE_NONE, BITOSCOPE_VALUE_HEX, BITOSCOPE_VALUE_ADDRESS7, "
-                      "BITOSCOPE_VALUE_N_OF_M, BITOSCOPE_VALUE_DECIMAL, BITOSCOPE_VALUE_N_OF_M_BYTES or "
-                      "BITOSCOPE_VALUE_BYTES");
+        return refuse(std::format("{} has format {}; it is BITOSCOPE_VALUE_NONE, BITOSCOPE_VALUE_HEX, "
+                                  "BITOSCOPE_VALUE_ADDRESS7, BITOSCOPE_VALUE_N_OF_M, BITOSCOPE_VALUE_DECIMAL, "
+                                  "BITOSCOPE_VALUE_N_OF_M_BYTES or BITOSCOPE_VALUE_BYTES", what, k.format));
     }
     if (k.role < BITOSCOPE_ROLE_NONE || k.role > BITOSCOPE_ROLE_INFO) {
-      return refuse(what + " has role " + std::to_string(k.role) +
-                    "; it is one of BITOSCOPE_ROLE_NONE to BITOSCOPE_ROLE_INFO");
+      return refuse(std::format("{} has role {}; it is one of BITOSCOPE_ROLE_NONE to BITOSCOPE_ROLE_INFO", what,
+                                k.role));
     }
     cls.role = static_cast<dec::AnnotationRole>(k.role);
     if (!option.empty()) {
       if (k.format != BITOSCOPE_VALUE_HEX) {
-        return refuse(what + " names hex_digits_option " + inQuotes(option) + " but is not BITOSCOPE_VALUE_HEX");
+        return refuse(std::format("{} names hex_digits_option {} but is not BITOSCOPE_VALUE_HEX", what,
+                                  inQuotes(option)));
       }
       const dec::OptionSpec* spec = findOption(option);
       if (spec == nullptr) {
-        return refuse(what + " takes its hex digits from option " + inQuotes(option) +
-                      ", which decoder does not declare");
+        return refuse(std::format("{} takes its hex digits from option {}, which decoder does not declare", what,
+                                  inQuotes(option)));
       }
       if (spec->type != dec::OptionType::integer) {
-        return refuse(what + " takes its hex digits from option " + inQuotes(option) +
-                      ", which is not integer option");
+        return refuse(std::format("{} takes its hex digits from option {}, which is not integer option", what,
+                                  inQuotes(option)));
       }
     }
+    if (missing(k.rows, k.num_rows)) return refuse(std::format("{}: rows missing", what));
+    cls.rows.assign(k.rows, k.rows + k.num_rows);
     info.annotationClasses.push_back(std::move(cls));
   }
 
@@ -303,16 +312,41 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
   if (missing(d.rows, d.num_rows)) return refuse("rows missing");
   for (size_t i = 0; i < d.num_rows; ++i) {
     for (const dec::Row& other : info.rows) {
-      if (other.id == d.rows[i].id) return refuse("row " + std::to_string(d.rows[i].id) + " is declared twice");
+      if (other.id == d.rows[i].id) return refuse(std::format("row {} is declared twice", d.rows[i].id));
     }
-    info.rows.push_back(dec::Row{d.rows[i].id, text(d.rows[i].name)});
+    dec::Row row{d.rows[i].id, text(d.rows[i].name), false, text(d.rows[i].requires_channel)};
+    if (!row.requiresChannel.empty() &&
+        std::ranges::find(info.channels, row.requiresChannel, &dec::ChannelSpec::name) == info.channels.end()) {
+      return refuse(std::format("row {} needs channel \"{}\", which decoder does not declare", row.id,
+                                row.requiresChannel));
+    }
+    info.rows.push_back(std::move(row));
+  }
+
+  for (const dec::AnnotationClass& cls : info.annotationClasses) {
+    for (auto named = cls.rows.begin(); named != cls.rows.end(); ++named) {
+      const std::string what = std::format("annotation class {} names row {}", cls.id, *named);
+      if (std::ranges::find(info.rows, *named, &dec::Row::id) == info.rows.end()) {
+        return refuse(std::format("{}, which decoder does not declare", what));
+      }
+      if (std::find(cls.rows.begin(), named, *named) != named) return refuse(std::format("{} twice", what));
+    }
+  }
+
+  if (missing(d.told_late_rows, d.num_told_late_rows)) return refuse("rows told late missing");
+  for (const uint32_t late : std::span(d.told_late_rows, d.num_told_late_rows)) {
+    const auto row = std::ranges::find(info.rows, late, &dec::Row::id);
+    if (row == info.rows.end()) {
+      return refuse(std::format("row {} is told late, but decoder does not declare it", late));
+    }
+    row->toldLate = true;
   }
 
   if (missing(d.row_sources, d.num_row_sources)) return refuse("row sources missing");
   for (size_t i = 0; i < d.num_row_sources; ++i) {
     const bitoscope_row_source& s = d.row_sources[i];
-    const std::string what = "row source of row " + std::to_string(s.row);
-    if (missing(s.source_classes, s.num_source_classes)) return refuse(what + ": source classes missing");
+    const std::string what = std::format("row source of row {}", s.row);
+    if (missing(s.source_classes, s.num_source_classes)) return refuse(std::format("{}: source classes missing", what));
     dec::RowSource source{s.row, s.cls, dec::SourceRef{s.source_row, {}}, text(s.enable_option), dec::NoRowRule{}};
     source.source.classes.assign(s.source_classes, s.source_classes + s.num_source_classes);
     switch (s.rule) {
@@ -328,13 +362,12 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
                                           text(s.edges.count_option), s.edges.count};
         break;
       default:
-        return refuse(what + " has rule " + std::to_string(s.rule) +
-                      "; it is BITOSCOPE_ROW_RULE_WORD_LIST, BITOSCOPE_ROW_RULE_BIT_GRID or "
-                      "BITOSCOPE_ROW_RULE_CLOCK_EDGES");
+        return refuse(std::format("{} has rule {}; it is BITOSCOPE_ROW_RULE_WORD_LIST, BITOSCOPE_ROW_RULE_BIT_GRID or "
+                                  "BITOSCOPE_ROW_RULE_CLOCK_EDGES", what, s.rule));
     }
     info.rowSources.push_back(std::move(source));
   }
-  if (auto checked = decode::checkRowSources(DeclaredDecoder(info)); !checked) {
+  if (auto checked = decode::checkRowSources(decode::DeclaredDecoder(info)); !checked) {
     return std::unexpected(std::move(checked.error()));
   }
   return info;
@@ -366,7 +399,7 @@ int listAsDevice(bitoscope_list_decoders_fn list, void* user, bitoscope_devices&
   info.runsScripts = decoders.runsScripts;
   auto encoded = dec::encodeInfo(info);
   if (!encoded) {
-    logLine(ipc::LogLevel::error, "decoders' description could not be encoded: " + encoded.error());
+    logLine(ipc::LogLevel::error, std::format("decoders' description could not be encoded: {}", encoded.error()));
     return BITOSCOPE_ERROR;
   }
   auto device = std::make_unique<bitoscope_device>();
@@ -402,7 +435,6 @@ int bitoscope_run_decoder_plugin(int argc, char** argv, bitoscope_list_decoders_
   try {
     std::vector<std::string> args;
     for (int i = 1; argv != nullptr && i < argc; ++i) args.emplace_back(argv[i] != nullptr ? argv[i] : "");
-    // WHY: Take over stdin and stdout BEFORE any plugin code runs: they carry the protocol.
     auto stdio = sdk::takeStdio(2);
     if (!stdio) {
       std::fprintf(stderr, "bitoscope plugin: cannot take stdin and stdout for host: %s\n", stdio.error().c_str());
@@ -421,7 +453,7 @@ int bitoscope_add_decoder_sized(bitoscope_decoders* decoders, const bitoscope_de
   try {
     if (decoders == nullptr || decoder == nullptr) return BITOSCOPE_ERROR;
     const auto refuse = [decoders](std::string why) {
-      std::string line = "bitoscope_add_decoder: " + std::move(why);
+      std::string line = std::format("bitoscope_add_decoder: {}", std::move(why));
       sdk::logLine(bitoscope::ipc::LogLevel::error, line);
       decoders->refusals.push_back(std::move(line));
       return BITOSCOPE_ERROR;
@@ -429,7 +461,7 @@ int bitoscope_add_decoder_sized(bitoscope_decoders* decoders, const bitoscope_de
     auto info = sdk::declarationOf(decoder, decoder_size);
     if (!info) return refuse(std::move(info.error()));
     for (const sdk::DecoderRegistration& d : decoders->decoders) {
-      if (d.info.name == info->name) return refuse("decoder \"" + info->name + "\" is declared already");
+      if (d.info.name == info->name) return refuse(std::format("decoder \"{}\" is declared already", info->name));
     }
     bitoscope_decoder d{};
     std::memcpy(&d, decoder, (std::min)(decoder_size, sizeof d));

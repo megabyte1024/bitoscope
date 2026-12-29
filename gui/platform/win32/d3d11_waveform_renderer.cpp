@@ -27,7 +27,6 @@ struct LaneConstants {
 };
 static_assert(sizeof(LaneConstants) % 16 == 0);
 
-// WHY: Hand-transcribed from waveform.frag and classifyLanePixel() in waveform_pixel.h: keep all three in step.
 constexpr char kShaderSource[] = R"(
 cbuffer LaneConstants : register(b0) {
   float4 band;       // left, top, right, bottom (framebuffer pixels)
@@ -127,6 +126,22 @@ D3d11WaveformRenderer::D3d11WaveformRenderer(ID3D11Device* device, ID3D11DeviceC
 
 std::vector<std::string> D3d11WaveformRenderer::takeProblems() { return table_.takeProblems(); }
 
+void D3d11WaveformRenderer::setDevice(ID3D11Device* device, ID3D11DeviceContext* context) {
+  while (!views_.empty()) {
+    release(views_.begin()->first);
+  }
+  vertexShader_.Reset();
+  pixelShader_.Reset();
+  constants_.Reset();
+  rasterizer_.Reset();
+  blend_.Reset();
+  depth_.Reset();
+  pipelineTried_ = false;
+  pipelineReady_ = false;
+  device_ = device;
+  context_ = context;
+}
+
 bool D3d11WaveformRenderer::ensurePipeline() {
   if (pipelineTried_) {
     return pipelineReady_;
@@ -179,7 +194,6 @@ bool D3d11WaveformRenderer::ensurePipeline() {
     table_.problem(failure("CreateRasterizerState", hr));
     return false;
   }
-  // WHY: Standard alpha blending: the high-level fill has a real alpha, every other colour is written with alpha 1.0.
   D3D11_BLEND_DESC bs{};
   bs.RenderTarget[0].BlendEnable = TRUE;
   bs.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;

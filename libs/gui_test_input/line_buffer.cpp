@@ -21,7 +21,6 @@ std::vector<std::string> LineBuffer::push(std::string_view bytes) {
       continue;
     }
     partial_.push_back(c);
-    // WHY: A trailing CR may be half of a CRLF terminator, so it does not count toward the line limit.
     const std::size_t counted = partial_.size() - (partial_.back() == '\r' ? 1 : 0);
     if (counted > maxLineBytes_) {
       overflowed_ = true;

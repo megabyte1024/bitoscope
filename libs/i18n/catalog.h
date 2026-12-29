@@ -25,7 +25,7 @@ class Catalog {
   std::string_view translate(std::string_view context, std::string_view msgid) const;
 
   std::string_view translatePlural(std::string_view msgid, std::string_view msgid_plural,
-                                    unsigned long n) const;
+                                    std::uint64_t n) const;
 
   Catalog(Catalog&&) noexcept = default;
   Catalog& operator=(Catalog&&) noexcept = default;

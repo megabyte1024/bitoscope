@@ -4,13 +4,13 @@
 
 #pragma once
 
-
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <stop_token>
 #include <string>
 #include <string_view>
 
@@ -33,7 +33,7 @@ class MemberPool {
 
  public:
   using Member = std::shared_ptr<void>;
-  using Start = std::function<std::expected<Member, std::string>()>;
+  using Start = std::function<std::expected<Member, std::string>(std::stop_token end_program)>;
   using Ended = std::function<bool(const Member& member)>;
 
   class Lease {
@@ -58,12 +58,12 @@ class MemberPool {
 
   static std::expected<MemberPool, std::string> create(Start start, Ended ended,
                                                        size_t max_idle = kMaxIdleDecoderProcesses);
+  static MemberPool startingNone(Start start, Ended ended, size_t max_idle = kMaxIdleDecoderProcesses);
   ~MemberPool();
   MemberPool(MemberPool&&) noexcept;
   MemberPool& operator=(MemberPool&&) noexcept;
 
-  std::expected<Lease, std::string> take();
-  std::expected<Member, std::string> anyLive();
+  std::expected<Lease, std::string> take(std::stop_token end_program = {});
   PoolCounts counts() const;
 
  private:
@@ -82,7 +82,8 @@ struct PoolOptions {
 
 class DecoderPluginPool {
  public:
-  using ClientFactory = std::function<std::expected<std::shared_ptr<DecoderPluginClient>, std::string>()>;
+  using ClientFactory =
+      std::function<std::expected<std::shared_ptr<DecoderPluginClient>, std::string>(std::stop_token end_program)>;
 
   class Lease {
    public:
@@ -98,9 +99,12 @@ class DecoderPluginPool {
   };
 
   static std::expected<std::shared_ptr<DecoderPluginPool>, std::string> start(const std::filesystem::path& executable,
-                                                                              PoolOptions options = {});
+                                                                              PoolOptions options = {},
+                                                                              std::stop_token end_program = {});
   static std::expected<std::shared_ptr<DecoderPluginPool>, std::string> create(
-      ClientFactory factory, size_t max_idle = kMaxIdleDecoderProcesses);
+      ClientFactory factory, size_t max_idle = kMaxIdleDecoderProcesses, std::stop_token end_program = {});
+  static std::shared_ptr<DecoderPluginPool> startingNone(std::string name, ipc::decoder::DecoderFacetInfo info,
+                                                         ClientFactory factory);
 
   DecoderPluginPool(const DecoderPluginPool&) = delete;
   DecoderPluginPool& operator=(const DecoderPluginPool&) = delete;
@@ -109,8 +113,7 @@ class DecoderPluginPool {
   const ipc::decoder::DecoderFacetInfo& info() const { return info_; }
   const ipc::decoder::DecoderInfo* decoder(std::string_view name) const;
 
-  std::expected<Lease, std::string> take();
-  std::expected<ipc::decoder::CheckAnswer, std::string> checkJob(const ipc::decoder::JobSetup& setup);
+  std::expected<Lease, std::string> take(std::stop_token end_program = {});
   PoolCounts counts() const { return members_.counts(); }
 
  private:

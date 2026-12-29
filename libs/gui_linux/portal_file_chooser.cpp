@@ -8,11 +8,12 @@
 #include <format>
 #include <utility>
 
+#include "save_name.h"
+
 namespace bitoscope::gui_linux {
 
 namespace {
 
-constexpr std::string_view kSessionExtension = ".h5";
 constexpr std::string_view kAllFilesGlob = "*";
 constexpr std::string_view kRequestPathPrefix = "/org/freedesktop/portal/desktop/request/";
 
@@ -94,7 +95,6 @@ FileFilter typeFilter(std::string_view fileTypeName, std::string_view extension)
   for (char& c : capitals) {
     if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
   }
-  // WHY: Plain glob first, no "*.[hH]5": a backend appends the first glob's extension to a typed name.
   return FileFilter{std::format("{} ({})", dbusText(fileTypeName), glob),
                     {FilterPattern{0, glob}, FilterPattern{0, capitals}}};
 }
@@ -150,42 +150,11 @@ std::expected<std::string, std::string> pathFromFileUri(std::string_view uri) {
   return path;
 }
 
-bool hasFileExtension(std::string_view fileName) {
-  const std::size_t dot = fileName.rfind('.');
-  if (dot == std::string_view::npos || dot == 0 || dot + 1 == fileName.size()) {
-    return false;
-  }
-  bool letter = false;
-  for (const char c : fileName.substr(dot + 1)) {
-    if (isAsciiLetter(c)) {
-      letter = true;
-    } else if (!isAsciiDigit(c)) {
-      return false;
-    }
-  }
-  return letter;
-}
-
-std::string withSessionExtension(std::string_view path) {
-  const std::size_t slash = path.rfind('/');
-  const std::string_view name = slash == std::string_view::npos ? path : path.substr(slash + 1);
-  std::string out(path);
-  if (name.empty() || hasFileExtension(name)) {
-    return out;
-  }
-  out += name.ends_with('.') ? kSessionExtension.substr(1) : kSessionExtension;
-  return out;
-}
-
-SaveAnswer saveAnswer(std::string_view chosenPath) {
+SaveAnswer saveAnswer(std::string_view chosenPath, std::string_view extension) {
   SaveAnswer answer;
-  answer.path = withSessionExtension(chosenPath);
+  answer.path = save_name::withExtension(chosenPath, extension);
   answer.extensionAdded = answer.path != chosenPath;
   return answer;
-}
-
-bool saveNeedsReplaceQuestion(const SaveAnswer& answered, std::string_view path, bool pathExists) {
-  return answered.extensionAdded && path == answered.path && pathExists;
 }
 
 FileChooserRequest fileChooserRequest(FileChooserKind kind, const FileChooserTexts& texts,
@@ -207,7 +176,7 @@ FileChooserRequest fileChooserRequest(FileChooserKind kind, const FileChooserTex
   }
   if (texts.folder.starts_with('/') && texts.folder.find('\0') == std::string_view::npos) {
     std::vector<std::uint8_t> bytes(texts.folder.begin(), texts.folder.end());
-    bytes.push_back(0);  // WHY: The portal expects current_folder bytes to end with a NUL byte.
+    bytes.push_back('\0');
     request.currentFolder = std::move(bytes);
   }
   return request;
@@ -308,6 +277,11 @@ std::string noSessionBusError(std::string_view detail) {
                      detail);
 }
 
+std::string noFileChooserReplyError() {
+  return std::format("desktop portal (xdg-desktop-portal) did not answer within {} s",
+                     kFileChooserReplyTimeout.count() / 1000);
+}
+
 FileChooserExchange::FileChooserExchange(std::string expectedRequestPath)
     : requestPath_(std::move(expectedRequestPath)) {}
 
@@ -339,13 +313,6 @@ void FileChooserExchange::responseArrived(std::string_view path, std::uint32_t r
 void FileChooserExchange::busLost() {
   if (!done()) {
     outcome_ = std::unexpected(std::string("session D-Bus connection was lost while file dialog was open"));
-  }
-}
-
-void FileChooserExchange::waited(std::chrono::milliseconds sinceCall) {
-  if (!done() && !replied_ && sinceCall >= kFileChooserReplyTimeout) {
-    outcome_ = std::unexpected(std::format("desktop portal (xdg-desktop-portal) did not answer within {} s",
-                                           kFileChooserReplyTimeout.count() / 1000));
   }
 }
 

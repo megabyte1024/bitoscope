@@ -4,7 +4,6 @@
 
 #include "linux_platform.h"
 
-// WHY: Include vulkan.h (through vulkan_device.h) BEFORE glfw3.h, so glfw3.h declares its Vulkan functions.
 #include <GLFW/glfw3.h>
 
 #include <imgui_impl_vulkan.h>
@@ -22,8 +21,12 @@
 #include "x11_theme_variant.h"
 
 #include <pwd.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
+#include <array>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <expected>
@@ -159,6 +162,14 @@ bool LinuxPlatformServices::systemUsesDarkTheme() {
   return gui_linux::prefersDark(colorScheme_.current());
 }
 
+std::optional<PlatformServices::SystemCursor> LinuxPlatformServices::systemCursor() {
+  const CursorOfDesktop cursor = colorScheme_.cursor();
+  if (!cursor.theme) {
+    return std::nullopt;
+  }
+  return SystemCursor{*cursor.theme, cursor.size.value_or(0)};
+}
+
 std::vector<std::string> LinuxPlatformServices::preferredUiLanguages() {
   gui_linux::LocaleEnvironment environment;
   const auto raw = [](const char* name) -> std::optional<std::string> {
@@ -206,7 +217,7 @@ std::filesystem::path LinuxPlatformServices::executableDirectory() {
   return exe.parent_path();
 }
 
-std::filesystem::path LinuxPlatformServices::configDirectory() {
+std::filesystem::path LinuxPlatformServices::systemConfigDirectory() {
   return configDirectoryFromEnvironment();
 }
 
@@ -219,7 +230,6 @@ std::optional<gui_prefs::WindowPlacement> LinuxPlatformServices::windowPlacement
   placement.width = normal.width;
   placement.height = normal.height;
   placement.maximized = placement_->maximized;
-  // WHY: Wayland never reports a position: omit it instead of saving the compositor's start position or (0, 0).
   if (!onWayland()) {
     placement.position = gui_prefs::WindowPosition{normal.x, normal.y};
   }
@@ -240,8 +250,7 @@ void LinuxPlatformServices::setFullScreen(bool fullScreen) {
     if (mode == nullptr) {
       return;
     }
-    // WHY: Set fullScreen first, so the size and maximize callbacks the switch causes leave the saved placement alone.
-    placement_->fullScreen = true;
+    placement_->keepNormalFromNowOn();
     glfwSetWindowMonitor(window_, monitor, 0, 0, mode->width, mode->height, mode->refreshRate);
   } else {
     const TrackedRect& normal = placement_->normal;
@@ -268,7 +277,8 @@ std::expected<ImTextureID, std::string> LinuxPlatformServices::createTexture(
   Texture texture;
   VkBuffer staging = VK_NULL_HANDLE;
   VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
-  const auto destroyStaging = [&] {
+  VkDescriptorSet set = VK_NULL_HANDLE;
+  const auto destroyStaging = [device, &staging, &stagingMemory] {
     if (staging != VK_NULL_HANDLE) {
       vkDestroyBuffer(device, staging, nullptr);
     }
@@ -278,6 +288,9 @@ std::expected<ImTextureID, std::string> LinuxPlatformServices::createTexture(
   };
   const auto fail = [&](std::string why) -> std::expected<ImTextureID, std::string> {
     destroyStaging();
+    if (set != VK_NULL_HANDLE) {
+      ImGui_ImplVulkan_RemoveTexture(set);
+    }
     if (texture.view != VK_NULL_HANDLE) {
       vkDestroyImageView(device, texture.view, nullptr);
     }
@@ -354,6 +367,20 @@ std::expected<ImTextureID, std::string> LinuxPlatformServices::createTexture(
   std::memcpy(mapped, rgba.data(), rgba.size());
   vkUnmapMemory(device, stagingMemory);
 
+  VkImageViewCreateInfo viewInfo{};
+  viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+  viewInfo.image = texture.image;
+  viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  viewInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+  viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  if (const VkResult r = vkCreateImageView(device, &viewInfo, nullptr, &texture.view); r != VK_SUCCESS) {
+    return fail(failed("vkCreateImageView", r));
+  }
+  set = ImGui_ImplVulkan_AddTexture(texture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  if (set == VK_NULL_HANDLE) {
+    return fail("no descriptor set for texture (ImGui_ImplVulkan_AddTexture)");
+  }
+
   const auto uploaded = vulkan_.submitOnce([&](VkCommandBuffer commands) {
     VkImageMemoryBarrier barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -382,24 +409,10 @@ std::expected<ImTextureID, std::string> LinuxPlatformServices::createTexture(
   if (!uploaded) {
     return fail(uploaded.error());
   }
-  destroyStaging();
-  staging = VK_NULL_HANDLE;
-  stagingMemory = VK_NULL_HANDLE;
-
-  VkImageViewCreateInfo viewInfo{};
-  viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-  viewInfo.image = texture.image;
-  viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-  viewInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
-  viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-  if (const VkResult r = vkCreateImageView(device, &viewInfo, nullptr, &texture.view); r != VK_SUCCESS) {
-    return fail(failed("vkCreateImageView", r));
-  }
-  const VkDescriptorSet set =
-    ImGui_ImplVulkan_AddTexture(texture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-  if (set == VK_NULL_HANDLE) {
-    return fail("no descriptor set for texture (ImGui_ImplVulkan_AddTexture)");
-  }
+  vulkan_.deferRelease([device, staging, stagingMemory] {
+    vkDestroyBuffer(device, staging, nullptr);
+    vkFreeMemory(device, stagingMemory, nullptr);
+  });
   const auto id = static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(set));
   textures_.emplace(id, texture);
   return id;
@@ -465,19 +478,22 @@ std::optional<std::filesystem::path> LinuxPlatformServices::systemFontFile() {
 
 namespace {
 
-// WHY: Held keys and buttons are released BEFORE input is blocked: their release would be dropped and they stay down.
 class InputBlock {
  public:
   InputBlock() {
-    ImGuiIO& io = ImGui::GetIO();
-    io.ClearEventsQueue();
-    io.ClearInputKeys();
-    io.ClearInputMouse();
-    io.SetAppAcceptingEvents(false);
+    releaseHeldKeysAndButtons(ImGui::GetIO());
+    ImGui::GetIO().SetAppAcceptingEvents(false);
   }
   ~InputBlock() { ImGui::GetIO().SetAppAcceptingEvents(true); }
   InputBlock(const InputBlock&) = delete;
   InputBlock& operator=(const InputBlock&) = delete;
+
+ private:
+  static void releaseHeldKeysAndButtons(ImGuiIO& io) {
+    io.ClearEventsQueue();
+    io.ClearInputKeys();
+    io.ClearInputMouse();
+  }
 };
 
 }
@@ -489,25 +505,15 @@ std::expected<std::optional<std::filesystem::path>, std::string> LinuxPlatformSe
     const bitoscope::gui_test_input::DialogDecision decision = testDialogAnswers_->take(
       save ? bitoscope::gui_test_input::DialogKind::Save : bitoscope::gui_test_input::DialogKind::Open);
     if (testDialogLog_) {
-      testDialogLog_("test hook: " + decision.note);
-    }
-    if (save) {
-      lastSave_ = gui_linux::SaveAnswer();
+      testDialogLog_(std::format("test hook: {}, asked to start in \"{}\"", decision.note, dialog.folder.string()));
     }
     if (!decision.path) {
       return std::optional<std::filesystem::path>();
     }
-    if (save) {
-      lastSave_ = gui_linux::saveAnswer(*decision.path);
-      return std::optional<std::filesystem::path>(std::filesystem::path(lastSave_.path));
-    }
     return std::optional<std::filesystem::path>(std::filesystem::path(*decision.path));
   }
 #endif
-  std::error_code error;
-  const std::string folder =
-    !dialog.folder.empty() && std::filesystem::is_directory(dialog.folder, error) ? dialog.folder.string()
-                                                                                 : std::string();
+  const std::string folder = dialog.folder.string();
   const gui_linux::FileChooserTexts texts{.title = dialog.title,
                                           .fileTypeName = dialog.fileTypeName,
                                           .allFilesName = dialog.allFilesName,
@@ -526,24 +532,46 @@ std::expected<std::optional<std::filesystem::path>, std::string> LinuxPlatformSe
   for (std::string& line : notes) {
     note(std::move(line));
   }
-  if (save) {
-    lastSave_ = gui_linux::SaveAnswer();
-    if (chosen && *chosen) {
-      lastSave_ = gui_linux::saveAnswer((**chosen).string());
-      chosen = std::optional<std::filesystem::path>(std::filesystem::path(lastSave_.path));
-    }
-  }
   return chosen;
 }
 
-bool LinuxPlatformServices::saveNeedsReplaceQuestion(const std::filesystem::path& path) {
-  std::error_code error;
-  return gui_linux::saveNeedsReplaceQuestion(lastSave_, path.string(), std::filesystem::exists(path, error));
+namespace {
+
+std::expected<void, std::string> openWithDesktop(const std::filesystem::path& folder) {
+  std::string program = "xdg-open";
+  std::string path = folder.string();
+  const std::array<char*, 3> arguments{program.data(), path.data(), nullptr};
+  pid_t child = 0;
+  const int failed = posix_spawnp(&child, program.c_str(), nullptr, nullptr, arguments.data(), environ);
+  if (failed != 0) {
+    return std::unexpected(std::format("xdg-open: {}", std::system_category().message(failed)));
+  }
+  int status = 0;
+  while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+  }
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    return std::unexpected(std::string("xdg-open failed"));
+  }
+  return {};
 }
 
-std::expected<std::optional<std::filesystem::path>, std::string> LinuxPlatformServices::askSavePath(
+}
+
+std::expected<void, std::string> LinuxPlatformServices::openFolder(const std::filesystem::path& folder) {
+  return openWithDesktop(folder);
+}
+
+std::expected<std::optional<gui_file_work::ChosenFile>, std::string> LinuxPlatformServices::askSavePath(
   const FileDialog& dialog) {
-  return askFile(true, dialog);
+  const auto chosen = askFile(true, dialog);
+  if (!chosen) {
+    return std::unexpected(chosen.error());
+  }
+  if (!*chosen) {
+    return std::nullopt;
+  }
+  gui_linux::SaveAnswer answer = gui_linux::saveAnswer((**chosen).string(), dialog.extension);
+  return gui_file_work::ChosenFile{std::move(answer.path), !answer.extensionAdded};
 }
 
 std::expected<std::optional<std::filesystem::path>, std::string> LinuxPlatformServices::askOpenPath(
@@ -551,20 +579,7 @@ std::expected<std::optional<std::filesystem::path>, std::string> LinuxPlatformSe
   return askFile(false, dialog);
 }
 
-std::filesystem::path LinuxPlatformServices::preferencesFile() {
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-  if (preferencesFileOverride_) {
-    return *preferencesFileOverride_;
-  }
-#endif
-  return PlatformServices::preferencesFile();
-}
-
-#ifdef BITOSCOPE_GUI_TEST_HOOK
-void LinuxPlatformServices::setPreferencesFile(std::filesystem::path file) {
-  preferencesFileOverride_ = std::move(file);
-}
-
 void LinuxPlatformServices::setTestDialogAnswers(bitoscope::gui_test_input::DialogAnswers* answers,
                                                  std::function<void(std::string_view)> log) {
   testDialogAnswers_ = answers;
@@ -572,7 +587,7 @@ void LinuxPlatformServices::setTestDialogAnswers(bitoscope::gui_test_input::Dial
 }
 #endif
 
-void LinuxPlatformServices::setDialogPump(std::function<bool()> pump) {
+void LinuxPlatformServices::setDialogPump(DialogPump pump) {
   dialogPump_ = std::move(pump);
 }
 

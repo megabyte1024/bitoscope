@@ -17,7 +17,6 @@ bool isDigit(char c) {
   return c >= '0' && c <= '9';
 }
 
-// WHY: Numerically equal runs that differ in leading zeros fall back to text, so the order stays strict.
 bool naturalLess(std::string_view a, std::string_view b) {
   std::size_t i = 0;
   std::size_t j = 0;
@@ -118,7 +117,7 @@ void NewSessionWizard::setDevices(std::size_t driver, std::vector<std::string> d
   drivers_[driver].unavailable = std::move(unavailableIds);
   std::optional<std::string>& picked = picked_[driver];
   if (picked && std::ranges::find(drivers_[driver].devices, *picked) == drivers_[driver].devices.end()) {
-    picked.reset();  // WHY: unplugged: not picked again by itself if it comes back
+    picked.reset();
   }
   if (picked && std::ranges::find(drivers_[driver].unavailable, *picked) != drivers_[driver].unavailable.end()) {
     picked.reset();

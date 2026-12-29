@@ -15,7 +15,7 @@ OpenSessionFiles normalizedOpenSessionFiles(OpenSessionFiles list) {
   OpenSessionFiles out;
   for (std::size_t i = 0; i < list.files.size(); ++i) {
     std::string& entry = list.files[i];
-    if (entry.empty()) {
+    if (!canNameFile(entry)) {
       continue;
     }
     const auto same = std::find_if(out.files.begin(), out.files.end(),

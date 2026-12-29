@@ -129,7 +129,6 @@ std::expected<void, std::string> checkRowSources(const Decoder& decoder) {
     }
   }
 
-  // WHY: Loop check goes by row id, in the same order as the Lua gateway, so both name the same row.
   for (const auto& [row, first] : sourceRowOf) {
     uint32_t at = first;
     for (std::size_t step = 0; step < sourceRowOf.size(); ++step) {

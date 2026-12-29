@@ -55,6 +55,7 @@ class DecodeRingProducer {
   uint64_t nextSample() const { return next_sample_; }
   uint64_t maxChunkSamples() const { return max_chunk_samples_; }
   const bitoscope::bulk_ring::BulkRing& ring() const { return ring_; }
+  void removeNames() noexcept { ring_.removeNames(); }
 
   std::expected<void, DecodeRingError> writePlanes(std::span<const std::span<const uint8_t>> planes,
                                                    uint64_t first_bit, uint64_t num_samples,

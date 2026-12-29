@@ -18,6 +18,10 @@ ImVec4 splitterLineColor(const ImGuiStyle& style, SplitterState state);
 
 ImVec4 errorTextColor(bool dark);
 
+ImVec4 triggerPointColor(bool dark);
+
+ImVec4 matchesBoxColor(bool dark);
+
 void addEdgeCentredOutline(ImDrawList* draw, ImVec2 min, ImVec2 max, ImU32 color, float rounding,
                            float thickness);
 

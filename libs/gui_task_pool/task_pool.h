@@ -52,7 +52,6 @@ class TaskPool {
 
   void loop(std::uint32_t worker);
   void stopAndJoin();
-  // WHY: Catches every exception: one leaving a worker's thread function would end the whole process.
   void runOneLane(std::uint32_t lane);
 
   std::vector<std::thread> threads_;

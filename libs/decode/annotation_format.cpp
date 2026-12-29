@@ -4,6 +4,7 @@
 
 #include "annotation_format.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <format>
 
@@ -11,25 +12,25 @@ namespace bitoscope::decode {
 
 namespace {
 
+constexpr uint32_t kValueBits = 64;
+constexpr uint32_t kValueHexDigits = kValueBits / 4;
+
 std::string formatHex(uint64_t value, uint32_t digits) { return std::format("0x{:0{}X}", value, digits); }
 
-uint32_t hexDigits(const ValueFormat& format, const OptionMap& options) {
-  if (format.hex_digits_option.empty()) return format.hex_min_digits;
+uint32_t bitsFromOption(const ValueFormat& format, const OptionMap& options) {
   const auto it = options.find(format.hex_digits_option);
   const int64_t bits = it == options.end() ? 0 : std::strtoll(it->second.c_str(), nullptr, 10);
-  return bits <= 0 ? 0 : static_cast<uint32_t>((bits + 3) / 4);
+  return static_cast<uint32_t>(std::clamp<int64_t>(bits, 0, kValueBits));
+}
+
+uint32_t hexDigits(const ValueFormat& format, const OptionMap& options) {
+  if (format.hex_digits_option.empty()) return (std::min)(format.hex_min_digits, kValueHexDigits);
+  return (bitsFromOption(format, options) + 3) / 4;
 }
 
 uint32_t byteDigits(const ValueFormat& format, const OptionMap& options) {
-  int64_t bits = 0;
-  if (!format.hex_digits_option.empty()) {
-    const auto it = options.find(format.hex_digits_option);
-    if (it != options.end()) bits = std::strtoll(it->second.c_str(), nullptr, 10);
-  } else {
-    bits = int64_t{4} * format.hex_min_digits;
-  }
-  if (bits <= 0) return 2;
-  return static_cast<uint32_t>((bits + 7) / 8 * 2);
+  const uint32_t digits = hexDigits(format, options);
+  return digits == 0 ? 2 : (digits + 1) / 2 * 2;
 }
 
 std::string styledHex(uint64_t value, uint32_t digits, HexStyle style) {
@@ -37,9 +38,9 @@ std::string styledHex(uint64_t value, uint32_t digits, HexStyle style) {
   if (text.size() % 2 != 0) text.insert(text.begin(), '0');
   switch (style) {
   case HexStyle::Prefixed:
-    return "0x" + text;
+    return std::format("0x{}", text);
   case HexStyle::Suffixed:
-    return text + "h";
+    return std::format("{}h", text);
   case HexStyle::Bare:
     break;
   }
@@ -132,7 +133,6 @@ std::string formatAnnotation(const AnnotationClass& cls, uint64_t value, const O
     } else if (format.data == DataFormat::Ascii && value <= 0xFF) {
       formatted = asciiText(static_cast<uint8_t>(value));
     } else {
-      // WHY: Value above 255 in an ASCII class is shown as hex: no single character stands for a 9-bit or 16-bit word.
       formatted = styledHex(value, byteDigits(cls.format, options), format.style);
     }
     break;

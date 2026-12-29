@@ -51,16 +51,17 @@ local function set(list)
 end
 
 local DECLARATION_KEYS = set({ "name", "version", "channels", "inputs", "outputs", "options", "unsupported_options",
-                               "classes", "rows", "row_sources", "allows_shared_channels", "check",
-                               "look_ahead_samples", "decode", "display", "abbreviations", "protocols" })
+                               "classes", "rows", "row_sources", "told_late_rows", "allows_shared_channels", "check",
+                               "look_ahead_samples", "late_samples", "decode", "display", "abbreviations",
+                               "protocols" })
 local CHANNEL_KEYS = set({ "name", "description", "optional", "display" })
 local INPUT_KEYS = set({ "name", "description", "type", "width", "optional", "display" })
 local OUTPUT_KEYS = set({ "name", "description", "type", "width", "width_option", "requires_channel", "display",
                           "carries", "carries_input" })
 local OPTION_KEYS = set({ "name", "description", "type", "default_value", "allowed_values", "min", "max",
                           "unsupported_values", "display" })
-local CLASS_KEYS = set({ "id", "name", "format", "hex_digits", "hex_digits_option", "role" })
-local ROW_KEYS = set({ "id", "name" })
+local CLASS_KEYS = set({ "id", "name", "format", "hex_digits", "hex_digits_option", "role", "rows" })
+local ROW_KEYS = set({ "id", "name", "requires_channel" })
 local ROW_SOURCE_KEYS = set({ "row", "cls", "source_row", "source_classes", "enable_option", "grid", "edges",
                               "word_list" })
 local GRID_KEYS = set({ "rate_option", "offset_bits", "count_option", "order_option" })
@@ -375,6 +376,11 @@ local function normalize(decl)
     local digits_option = text(c, "hex_digits_option", where, false)
     if digits_option ~= nil and f ~= "hex" then fail(where, "'hex_digits_option' is for \"hex\" class") end
     r.hex_digits_option = digits_option
+    r.rows = {}
+    for j, row in ipairs(list(c, "rows", where, false)) do
+      if not whole(row, 0, U32) then fail(where, "'rows[" .. j .. "]' must be id of row") end
+      r.rows[j] = row
+    end
     local role = text(c, "role", where, false) or "none"
     r.role = ROLES[role]
     if r.role == nil then
@@ -389,15 +395,21 @@ local function normalize(decl)
     local where = "rows[" .. i .. "]"
     local c = entry(v, where)
     keys(c, ROW_KEYS, where)
-    d.rows[i] = { id = id(c, "id", where), name = text(c, "name", where, true) }
+    d.rows[i] = { id = id(c, "id", where), name = text(c, "name", where, true),
+                  requires_channel = text(c, "requires_channel", where, false) }
   end
   d.row_sources = row_sources_of(decl)
+  d.told_late_rows = {}
+  for i, v in ipairs(list(decl, "told_late_rows", "declaration", false)) do
+    if not whole(v, 0, U32) then fail("told_late_rows[" .. i .. "]", "must be id of row") end
+    d.told_late_rows[i] = v
+  end
 
   d.allows_shared_channels = flag(decl, "allows_shared_channels", "declaration")
 
   d.decode = rawget(decl, "decode")
   if type(d.decode) ~= "function" then fail("declaration", "'decode' must be function") end
-  for _, key in ipairs({ "check", "look_ahead_samples" }) do
+  for _, key in ipairs({ "check", "look_ahead_samples", "late_samples" }) do
     d[key] = rawget(decl, key)
     if d[key] ~= nil and type(d[key]) ~= "function" then fail("declaration", "'" .. key .. "' must be function") end
   end
@@ -413,7 +425,6 @@ function H.new_env(refuse_declaration)
   env.table = pick(table, TABLE)
   env.math = pick(math, MATH)
   env.bit = pick(bit, BIT)
-  -- WHY: Setting the string metatable's __index makes method calls on strings reach only the restricted string table.
   local string_meta = getmetatable("")
   if string_meta then string_meta.__index = env.string end
   string.dump = nil

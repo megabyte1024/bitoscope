@@ -13,6 +13,42 @@
 
 namespace bitoscope::hdf5 {
 
+namespace {
+
+constexpr uint32_t kStoreWithoutPacking = 0;
+constexpr size_t kLeastRatioOfRunsOnly = 128;
+constexpr int kMemoryLevelOfCompress2 = 8;
+
+}
+
+class ChunkDeflater::RunsOnlyPacker {
+ public:
+  explicit RunsOnlyPacker(uint32_t level)
+      : ready_(level != kStoreWithoutPacking &&
+               deflateInit2(&stream_, static_cast<int>(level), Z_DEFLATED, MAX_WBITS, kMemoryLevelOfCompress2,
+                            Z_RLE) == Z_OK) {}
+  ~RunsOnlyPacker() {
+    if (ready_) (void)deflateEnd(&stream_);
+  }
+  RunsOnlyPacker(const RunsOnlyPacker&) = delete;
+  RunsOnlyPacker& operator=(const RunsOnlyPacker&) = delete;
+
+  bool packsWell(Slot& slot, size_t chunk_bytes) {
+    if (!ready_ || deflateReset(&stream_) != Z_OK) return false;
+    stream_.next_in = slot.raw.data();
+    stream_.avail_in = static_cast<uInt>(chunk_bytes);
+    stream_.next_out = slot.deflated.data();
+    stream_.avail_out = static_cast<uInt>(chunk_bytes / kLeastRatioOfRunsOnly);
+    const bool fits = deflate(&stream_, Z_FINISH) == Z_STREAM_END;
+    slot.deflated_size = stream_.total_out;
+    return fits;
+  }
+
+ private:
+  z_stream stream_{};
+  bool ready_ = false;
+};
+
 std::expected<std::unique_ptr<ChunkDeflater>, std::string> ChunkDeflater::create(uint32_t workers, uint32_t level,
                                                                                  size_t chunk_bytes,
                                                                                  BeforeDeflate before_deflate) {
@@ -74,7 +110,7 @@ bool ChunkDeflater::deflateConstant(uint64_t chunk, Slot& slot) {
   return true;
 }
 
-void ChunkDeflater::deflateSlot(uint64_t chunk, Slot& slot) {
+void ChunkDeflater::deflateSlot(uint64_t chunk, Slot& slot, RunsOnlyPacker& runs_only) {
   try {
     if (before_deflate_) {
       if (auto r = before_deflate_(chunk); !r) {
@@ -82,7 +118,7 @@ void ChunkDeflater::deflateSlot(uint64_t chunk, Slot& slot) {
         return;
       }
     }
-    if (chunk_bytes_ != 0 && deflateConstant(chunk, slot)) return;
+    if (chunk_bytes_ != 0 && (deflateConstant(chunk, slot) || runs_only.packsWell(slot, chunk_bytes_))) return;
     uLongf size = static_cast<uLongf>(slot.deflated.size());
     const int status = compress2(slot.deflated.data(), &size, slot.raw.data(), static_cast<uLong>(chunk_bytes_),
                                  static_cast<int>(level_));
@@ -99,6 +135,7 @@ void ChunkDeflater::deflateSlot(uint64_t chunk, Slot& slot) {
 }
 
 void ChunkDeflater::workerLoop() {
+  RunsOnlyPacker runs_only(level_);
   std::unique_lock<std::mutex> lock(mutex_);
   for (;;) {
     work_.wait(lock, [this] { return stopping_ || taken_ < submitted_; });
@@ -106,7 +143,7 @@ void ChunkDeflater::workerLoop() {
     const uint64_t chunk = taken_++;
     Slot& slot = slots_[chunk % slots_.size()];
     lock.unlock();
-    deflateSlot(chunk, slot);
+    deflateSlot(chunk, slot, runs_only);
     lock.lock();
     slot.done = true;
     done_.notify_all();

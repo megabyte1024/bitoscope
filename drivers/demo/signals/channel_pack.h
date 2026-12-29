@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <span>
 #include <string>
 #include <vector>
@@ -66,11 +67,11 @@ constexpr uint64_t transpose8x8(uint64_t x) {
 inline std::expected<std::vector<uint8_t>, std::string> packChannelMajor(
     std::span<const Word> samples, uint32_t num_channels) {
   if (num_channels == 0 || num_channels > kMaxLines) {
-    return std::unexpected("channel count must be 1 to 32, got " + std::to_string(num_channels));
+    return std::unexpected(std::format("channel count must be 1 to 32, got {}", num_channels));
   }
   if (samples.size() % 8 != 0) {
-    return std::unexpected("channel-major packing needs sample count that is multiple of 8, got " +
-                            std::to_string(samples.size()));
+    return std::unexpected(std::format("channel-major packing needs sample count that is multiple of 8, got {}",
+                                       samples.size()));
   }
   const size_t groups = samples.size() / 8;
   const uint32_t lanes = (num_channels + 7) / 8;

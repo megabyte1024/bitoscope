@@ -107,7 +107,6 @@ void applyPalette(ImGuiStyle& style, const Palette& p, bool dark) {
   c[ImGuiCol_TabSelectedOverline] = p.accent;
   c[ImGuiCol_TabDimmed] = p.sunken;
   c[ImGuiCol_TabDimmedSelected] = p.window;
-  // WHY: Grey without keyboard focus on the tab bar: blue says where the keys go (owner decision).
   c[ImGuiCol_TabDimmedSelectedOverline] = p.border;
   c[ImGuiCol_DockingPreview] = withAlpha(p.accent, 0.5f);
   c[ImGuiCol_DockingEmptyBg] = p.sunken;
@@ -140,8 +139,15 @@ ImVec4 errorTextColor(bool dark) {
   return dark ? rgb(242, 109, 97) : rgb(196, 43, 28);
 }
 
+ImVec4 triggerPointColor(bool dark) {
+  return dark ? rgb(236, 170, 56) : rgb(149, 86, 0);
+}
+
+ImVec4 matchesBoxColor(bool dark) {
+  return dark ? rgb(36, 62, 50) : rgb(209, 228, 219);
+}
+
 ImVec4 splitterLineColor(const ImGuiStyle& style, SplitterState state) {
-  // WHY: Not ImGuiCol_Separator (1.4:1 on the window): a splitter grab line must hold 3:1 contrast.
   if (state == SplitterState::Rest) return style.Colors[ImGuiCol_TextDisabled];
   return style.Colors[ImGuiCol_SeparatorActive];
 }
@@ -175,7 +181,6 @@ ImGuiStyle makeStyle(bool dark, float dpiScale) {
 
   applyPalette(style, dark ? kDark : kLight, dark);
 
-  // WHY: ScaleAllSizes multiplies whatever the style holds, so apply it once, to this fresh style.
   style.ScaleAllSizes(dpiScale);
   style.FontSizeBase = kFontSizeBase;
   style.FontScaleDpi = dpiScale;
@@ -184,7 +189,6 @@ ImGuiStyle makeStyle(bool dark, float dpiScale) {
 
 void addEdgeCentredOutline(ImDrawList* draw, ImVec2 min, ImVec2 max, ImU32 color, float rounding,
                            float thickness) {
-  // WHY: Centred on the edge pixels, not inside: a 2-unit outline straddles the box edge, as chips show.
   draw->AddRect(ImVec2(min.x + 0.5f, min.y + 0.5f), ImVec2(max.x - 0.5f, max.y - 0.5f), color, rounding, thickness,
                 ImDrawFlags_StrokeCenter);
 }

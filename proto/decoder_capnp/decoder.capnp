@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: MIT
 
-# WHY: Every union's first member is `none :Void`: an all-zero message decodes as it and is refused.
-# Enum names avoid C++ macro names (ERROR, DEBUG): generated code is upper case; windows.h defines ERROR.
-
 @0xfefab2165040fa61;
 
 using Cxx = import "/capnp/c++.capnp";
@@ -35,8 +32,6 @@ struct SourceRef {
   classes @1 :List(UInt32);
 }
 
-# WHY: BitGrid: t(j) = floor(j * R / B), R sample rate, B rate option; bit i spans [s + t(off+i), s + t(off+i+1)).
-# Frame start s = b - t(offsetBits); bit order is top bit first when the order option reads "msb-first".
 struct BitGrid {
   rateOption @0 :Text;
   offsetBits @1 :UInt32;
@@ -140,7 +135,6 @@ struct HexFormat {
   digitsOption @1 :Text;
 }
 
-# WHY: Role names carry `Role` because generated code spells them upper case and windows.h defines ERROR.
 enum Role {
   noneRole @0;
   dataRole @1;
@@ -159,11 +153,14 @@ struct AnnotationClass {
   name @1 :Text;
   format @2 :ValueFormat;
   role @3 :Role;
+  rows @4 :List(UInt32);
 }
 
 struct Row {
   id @0 :UInt32;
   name @1 :Text;
+  toldLate @2 :Bool;
+  requiresChannel @3 :Text;
 }
 
 struct ChannelBinding {
@@ -197,6 +194,7 @@ struct JobSetup {
   outputs @4 :List(Text);
   inputs @5 :List(InputBinding);
   progressStep @6 :UInt64;
+  wantsTold @7 :Bool;
 }
 
 struct RingGeometry {
@@ -222,6 +220,7 @@ struct ItemFeed {
   input @0 :Text;
   items @1 :List(StreamItem);
   last @2 :Bool;
+  told @3 :UInt64;
 }
 
 struct DecoderCommand {
@@ -268,7 +267,6 @@ struct ItemsWanted {
   input @0 :Text;
 }
 
-# WHY: settled is a field beside the union, not a member: an unknown member fails the job, a field is skipped.
 struct DecoderEvent {
   jobId @0 :UInt64;
   union {
@@ -280,4 +278,5 @@ struct DecoderEvent {
     byteValues @7 :List(Data);
   }
   settled @6 :UInt64;
+  told @8 :UInt64;
 }

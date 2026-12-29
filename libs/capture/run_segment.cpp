@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstring>
 #include <format>
+#include <limits>
 #include <new>
 
 namespace bitoscope::capture {
@@ -17,60 +18,30 @@ namespace {
 constexpr uint8_t kCountMore = 0x80;
 constexpr uint8_t kCountBits = 0x7F;
 constexpr unsigned kCountShift = 7;
-constexpr unsigned kCountLimitShift = 63;
-constexpr size_t kRepeatWorthBytes = 4;
-
-class Writer {
- public:
-  explicit Writer(std::span<uint8_t> out) : out_(out) {}
-
-  bool put(uint8_t byte) {
-    if (used_ == out_.size()) return false;
-    out_[used_++] = byte;
-    return true;
-  }
-
-  bool putCount(uint64_t count) {
-    while (count >= kCountMore) {
-      if (!put(static_cast<uint8_t>(count | kCountMore))) return false;
-      count >>= kCountShift;
-    }
-    return put(static_cast<uint8_t>(count));
-  }
-
-  bool putBytes(std::span<const uint8_t> bytes) {
-    if (out_.size() - used_ < bytes.size()) return false;
-    std::memcpy(out_.data() + used_, bytes.data(), bytes.size());
-    used_ += bytes.size();
-    return true;
-  }
-
-  size_t used() const { return used_; }
-
- private:
-  std::span<uint8_t> out_;
-  size_t used_ = 0;
-};
+constexpr unsigned kLastCountShift = 63;
+constexpr uint8_t kMostInLastCountByte = 1;
 
 bool isRunByte(uint8_t byte) { return byte == kRunTagZero || byte == kRunTagOne; }
 
-bool repeatStarts(std::span<const uint8_t> bytes, size_t at) {
-  if (bytes.size() - at < kRepeatWorthBytes) return false;
-  for (size_t i = 1; i < kRepeatWorthBytes; ++i) {
-    if (bytes[at + i] != bytes[at]) return false;
+enum class CountRead : uint8_t { Whole, Cut, TooLong };
+
+inline CountRead takeCount(std::span<const uint8_t> stored, size_t& at, uint64_t& count) {
+  count = 0;
+  for (unsigned shift = 0;; shift += kCountShift) {
+    if (at == stored.size()) return CountRead::Cut;
+    const uint8_t byte = stored[at++];
+    if (shift == kLastCountShift && byte > kMostInLastCountByte) return CountRead::TooLong;
+    count |= static_cast<uint64_t>(byte & kCountBits) << shift;
+    if ((byte & kCountMore) == 0) return CountRead::Whole;
   }
-  return true;
 }
 
 std::expected<uint64_t, std::string> readCount(std::span<const uint8_t> stored, size_t& at) {
   uint64_t count = 0;
-  for (unsigned shift = 0;; shift += kCountShift) {
-    if (at == stored.size()) return std::unexpected(std::format("run segment ends inside count at byte {}", at));
-    if (shift > kCountLimitShift) return std::unexpected(std::format("run segment count too long at byte {}", at));
-    const uint8_t byte = stored[at++];
-    count |= static_cast<uint64_t>(byte & kCountBits) << shift;
-    if ((byte & kCountMore) == 0) return count;
-  }
+  const CountRead read = takeCount(stored, at, count);
+  if (read == CountRead::Cut) return std::unexpected(std::format("run segment ends inside count at byte {}", at));
+  if (read == CountRead::TooLong) return std::unexpected(std::format("run segment count too long at byte {}", at));
+  return count;
 }
 
 struct Token {
@@ -81,54 +52,48 @@ struct Token {
   size_t end = 0;
 };
 
-std::expected<Token, std::string> parseToken(std::span<const uint8_t> stored, size_t at) {
-  Token token;
+enum class TokenRead : uint8_t { Whole, UnknownTag, CutRepeat, CutCount, LongCount, CutLiteral };
+
+inline TokenRead scanToken(std::span<const uint8_t> stored, size_t at, Token& token) {
+  const size_t size = stored.size();
+  const auto ends = [&](TokenRead read) {
+    token.end = at;
+    return read;
+  };
   token.tag = stored[at++];
-  if (!isRunByte(token.tag) && token.tag != kRunTagLiteral && token.tag != kRunTagRepeat) {
-    return std::unexpected(std::format("run segment has unknown tag {:#04x} at byte {}", token.tag, at - 1));
-  }
   token.value = token.tag;
   if (token.tag == kRunTagRepeat) {
-    if (at == stored.size()) return std::unexpected(std::string("run segment ends inside repeated byte"));
+    if (at == size) return ends(TokenRead::CutRepeat);
     token.value = stored[at++];
+  } else if (!isRunByte(token.tag) && token.tag != kRunTagLiteral) {
+    return ends(TokenRead::UnknownTag);
   }
-  const auto count = readCount(stored, at);
-  if (!count) return std::unexpected(count.error());
-  token.count = *count;
+  const CountRead count = takeCount(stored, at, token.count);
+  if (count != CountRead::Whole) return ends(count == CountRead::Cut ? TokenRead::CutCount : TokenRead::LongCount);
   if (token.tag == kRunTagLiteral) {
-    if (token.count > stored.size() - at) return std::unexpected(std::string("run segment ends inside literal bytes"));
+    if (token.count > size - at) return ends(TokenRead::CutLiteral);
     token.literal = stored.subspan(at, static_cast<size_t>(token.count));
     at += static_cast<size_t>(token.count);
   }
-  token.end = at;
-  return token;
+  return ends(TokenRead::Whole);
 }
 
-inline bool scanToken(std::span<const uint8_t> stored, size_t at, Token& token) {
-  const size_t size = stored.size();
-  token.tag = stored[at++];
-  token.value = token.tag;
-  if (token.tag == kRunTagRepeat) {
-    if (at == size) return false;
-    token.value = stored[at++];
-  } else if (!isRunByte(token.tag) && token.tag != kRunTagLiteral) {
-    return false;
+std::unexpected<std::string> refused(TokenRead read, const Token& token) {
+  switch (read) {
+    case TokenRead::UnknownTag:
+      return std::unexpected(std::format("run segment has unknown tag {:#04x} at byte {}", token.tag, token.end - 1));
+    case TokenRead::CutRepeat:
+      return std::unexpected(std::string("run segment ends inside repeated byte"));
+    case TokenRead::CutCount:
+      return std::unexpected(std::format("run segment ends inside count at byte {}", token.end));
+    case TokenRead::LongCount:
+      return std::unexpected(std::format("run segment count too long at byte {}", token.end));
+    case TokenRead::CutLiteral:
+      return std::unexpected(std::string("run segment ends inside literal bytes"));
+    case TokenRead::Whole:
+      break;
   }
-  uint64_t count = 0;
-  for (unsigned shift = 0;; shift += kCountShift) {
-    if (at == size || shift > kCountLimitShift) return false;
-    const uint8_t byte = stored[at++];
-    count |= static_cast<uint64_t>(byte & kCountBits) << shift;
-    if ((byte & kCountMore) == 0) break;
-  }
-  token.count = count;
-  if (token.tag == kRunTagLiteral) {
-    if (count > size - at) return false;
-    token.literal = stored.subspan(at, static_cast<size_t>(count));
-    at += static_cast<size_t>(count);
-  }
-  token.end = at;
-  return true;
+  return std::unexpected(std::string("run segment token refused"));
 }
 
 void appendCount(std::vector<uint8_t>& out, uint64_t count) {
@@ -151,29 +116,6 @@ void appendToken(std::vector<uint8_t>& out, uint8_t tag, uint64_t count, std::sp
   out.insert(out.end(), literal.begin(), literal.end());
 }
 
-}
-
-std::optional<size_t> encodeRunSegment(std::span<const uint8_t> canonical, std::span<uint8_t> stored) {
-  Writer writer(stored);
-  size_t at = 0;
-  while (at < canonical.size()) {
-    size_t end = at + 1;
-    if (isRunByte(canonical[at])) {
-      while (end < canonical.size() && canonical[end] == canonical[at]) ++end;
-      if (!writer.put(canonical[at]) || !writer.putCount(end - at)) return std::nullopt;
-    } else if (repeatStarts(canonical, at)) {
-      while (end < canonical.size() && canonical[end] == canonical[at]) ++end;
-      if (!writer.put(kRunTagRepeat) || !writer.put(canonical[at]) || !writer.putCount(end - at)) return std::nullopt;
-    } else {
-      while (end < canonical.size() && !isRunByte(canonical[end]) && !repeatStarts(canonical, end)) ++end;
-      if (!writer.put(kRunTagLiteral) || !writer.putCount(end - at) ||
-          !writer.putBytes(canonical.subspan(at, end - at))) {
-        return std::nullopt;
-      }
-    }
-    at = end;
-  }
-  return writer.used();
 }
 
 std::expected<void, std::string> decodeRunSegment(std::span<const uint8_t> stored, std::span<uint8_t> canonical) {
@@ -209,56 +151,6 @@ std::expected<void, std::string> decodeRunSegment(std::span<const uint8_t> store
   return {};
 }
 
-std::expected<RunSegmentSplit, std::string> splitRunSegment(std::span<const uint8_t> stored, uint64_t head_bytes) {
-  try {
-    RunSegmentSplit split;
-    size_t in = 0;
-    uint64_t position = 0;
-    while (in < stored.size()) {
-      const uint8_t tag = stored[in++];
-      if (!isRunByte(tag) && tag != kRunTagLiteral && tag != kRunTagRepeat) {
-        return std::unexpected(std::format("run segment has unknown tag {:#04x} at byte {}", tag, in - 1));
-      }
-      uint8_t value = tag;
-      if (tag == kRunTagRepeat) {
-        if (in == stored.size()) return std::unexpected(std::string("run segment ends inside repeated byte"));
-        value = stored[in++];
-      }
-      const auto count = readCount(stored, in);
-      if (!count) return std::unexpected(count.error());
-      std::span<const uint8_t> literal;
-      if (tag == kRunTagLiteral) {
-        if (*count > stored.size() - in) return std::unexpected(std::string("run segment ends inside literal bytes"));
-        literal = stored.subspan(in, static_cast<size_t>(*count));
-        in += static_cast<size_t>(*count);
-      }
-      const auto put = [&](std::vector<uint8_t>& out, uint64_t n, std::span<const uint8_t> part) {
-        if (tag == kRunTagRepeat) {
-          appendRepeat(out, value, n);
-        } else {
-          appendToken(out, tag, n, part);
-        }
-      };
-      if (position + *count <= head_bytes) {
-        put(split.head, *count, literal);
-      } else if (position >= head_bytes) {
-        put(split.tail, *count, literal);
-      } else {
-        const uint64_t first = head_bytes - position;
-        put(split.head, first, literal.empty() ? literal : literal.first(static_cast<size_t>(first)));
-        put(split.tail, *count - first, literal.empty() ? literal : literal.subspan(static_cast<size_t>(first)));
-      }
-      position += *count;
-    }
-    if (position < head_bytes) {
-      return std::unexpected(std::format("run segment holds {} bytes, cannot split at {}", position, head_bytes));
-    }
-    return split;
-  } catch (const std::bad_alloc&) {
-    return std::unexpected(std::string("no memory to split run segment"));
-  }
-}
-
 std::expected<void, std::string> takeRunSegmentHead(std::span<const uint8_t> stored, RunSegmentCursor& cursor,
                                                    uint64_t head_bytes, std::vector<uint8_t>& head) {
   try {
@@ -267,7 +159,7 @@ std::expected<void, std::string> takeRunSegmentHead(std::span<const uint8_t> sto
       size_t at = cursor.token;
       if (cursor.taken == 0) {
         const size_t whole_from = at;
-        while (at < stored.size() && scanToken(stored, at, token) && token.count <= head_bytes) {
+        while (at < stored.size() && scanToken(stored, at, token) == TokenRead::Whole && token.count <= head_bytes) {
           head_bytes -= token.count;
           at = token.end;
         }
@@ -279,10 +171,7 @@ std::expected<void, std::string> takeRunSegmentHead(std::span<const uint8_t> sto
       if (at >= stored.size()) {
         return std::unexpected(std::format("run segment ends {} bytes short of head", head_bytes));
       }
-      if (!scanToken(stored, at, token)) {
-        const auto failed = parseToken(stored, at);
-        return std::unexpected(failed ? std::string("run segment token refused") : failed.error());
-      }
+      if (const TokenRead read = scanToken(stored, at, token); read != TokenRead::Whole) return refused(read, token);
       if (cursor.taken >= token.count) return std::unexpected(std::string("run segment cursor past its token"));
       const uint64_t take = (std::min)(token.count - cursor.taken, head_bytes);
       if (token.tag == kRunTagRepeat) {
@@ -308,13 +197,13 @@ std::expected<void, std::string> takeRunSegmentHead(std::span<const uint8_t> sto
 
 std::expected<size_t, std::string> readRunToken(std::span<const uint8_t> stored, size_t at, RunToken& token) {
   if (at >= stored.size()) return std::unexpected(std::format("run segment has no token at byte {}", at));
-  auto parsed = parseToken(stored, at);
-  if (!parsed) return std::unexpected(parsed.error());
-  token.literal = parsed->tag == kRunTagLiteral;
-  token.value = parsed->value;
-  token.count = parsed->count;
-  token.bytes = parsed->literal;
-  return parsed->end;
+  Token found;
+  if (const TokenRead read = scanToken(stored, at, found); read != TokenRead::Whole) return refused(read, found);
+  token.literal = found.tag == kRunTagLiteral;
+  token.value = found.value;
+  token.count = found.count;
+  token.bytes = found.literal;
+  return found.end;
 }
 
 std::expected<uint64_t, std::string> measureRunSegment(std::span<const uint8_t> stored) {
@@ -322,9 +211,9 @@ std::expected<uint64_t, std::string> measureRunSegment(std::span<const uint8_t> 
   size_t at = 0;
   Token token;
   while (at < stored.size()) {
-    if (!scanToken(stored, at, token)) {
-      const auto failed = parseToken(stored, at);
-      return std::unexpected(failed ? std::string("run segment token refused") : failed.error());
+    if (const TokenRead read = scanToken(stored, at, token); read != TokenRead::Whole) return refused(read, token);
+    if (token.count > (std::numeric_limits<uint64_t>::max)() - bytes) {
+      return std::unexpected(std::format("run segment holds more bytes than 64 bits count, at byte {}", at));
     }
     bytes += token.count;
     at = token.end;

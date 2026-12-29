@@ -32,8 +32,6 @@ int32_t laneNameWidthDragged(int32_t pressCentiEm, float fontSize, float pressPo
   if (!(fontSize > 0.0f)) return kLaneNameWidthDefaultCentiEm;
   const float travel = pointerX - pressPointerX;
   if (travel == 0.0f) return clampLaneNameWidth(pressCentiEm);
-  // WHY: Start from the exact width shown at the press, not floored to whole pixels, so the first movement
-  // does not jump.
   return laneNameWidthFromPixels(laneNameWidthPixels(pressCentiEm, fontSize, widestPixels) + travel, fontSize,
                                  widestPixels);
 }

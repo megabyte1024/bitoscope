@@ -4,13 +4,17 @@
 
 #include "plural_rule.h"
 
+#include <algorithm>
 #include <cctype>
+#include <format>
 #include <initializer_list>
 #include <utility>
 
 namespace bitoscope::i18n {
 
 namespace {
+
+constexpr unsigned kMostLevels = 100;
 
 enum class TokKind {
   Number, N, Not,
@@ -26,7 +30,7 @@ enum class TokKind {
 
 struct Token {
   TokKind kind;
-  unsigned long value = 0;
+  std::uint64_t value = 0;
 };
 
 std::expected<std::vector<Token>, std::string> tokenize(std::string_view expr) {
@@ -45,9 +49,9 @@ std::expected<std::vector<Token>, std::string> tokenize(std::string_view expr) {
       continue;
     }
     if (std::isdigit(static_cast<unsigned char>(c))) {
-      unsigned long value = 0;
+      std::uint64_t value = 0;
       while (i < n && std::isdigit(static_cast<unsigned char>(expr[i]))) {
-        value = value * 10 + static_cast<unsigned long>(expr[i] - '0');
+        value = value * 10 + static_cast<std::uint64_t>(expr[i] - '0');
         ++i;
       }
       tokens.push_back({TokKind::Number, value});
@@ -79,8 +83,7 @@ std::expected<std::vector<Token>, std::string> tokenize(std::string_view expr) {
       case ')': tokens.push_back({TokKind::RParen}); ++i; continue;
       default:
         return std::unexpected(
-          "plural expression: unexpected character '" + std::string(1, c) +
-          "' at offset " + std::to_string(i));
+          std::format("plural expression: unexpected character '{}' at offset {}", std::string(1, c), i));
     }
   }
   tokens.push_back({TokKind::End});
@@ -112,31 +115,47 @@ class ExprParser {
     return false;
   }
 
-  std::size_t addNode(PlNode node) {
+  using Result = std::expected<std::size_t, std::string>;
+
+  static std::unexpected<std::string> tooDeep() {
+    return std::unexpected(std::format("plural expression: more than {} levels deep", kMostLevels));
+  }
+
+  Result addNode(PlNode node, std::initializer_list<std::size_t> operands = {}) {
+    unsigned levels = 1;
+    for (const std::size_t operand : operands) levels = (std::max)(levels, levels_[operand] + 1);
+    if (levels > kMostLevels) return tooDeep();
     nodes_.push_back(node);
+    levels_.push_back(levels);
     return nodes_.size() - 1;
   }
 
-  using Result = std::expected<std::size_t, std::string>;
+  Result nested(Result (ExprParser::*parse)()) {
+    if (nesting_ == kMostLevels) return tooDeep();
+    ++nesting_;
+    Result result = (this->*parse)();
+    --nesting_;
+    return result;
+  }
 
   Result parseTernary() {
     auto cond = parseOr();
     if (!cond) return cond;
     if (accept(TokKind::Question)) {
-      auto then_branch = parseTernary();
+      auto then_branch = nested(&ExprParser::parseTernary);
       if (!then_branch) return then_branch;
       if (!accept(TokKind::Colon)) {
         return std::unexpected(std::string(
           "plural expression: expected ':' to complete ?: expression"));
       }
-      auto else_branch = parseTernary();
+      auto else_branch = nested(&ExprParser::parseTernary);
       if (!else_branch) return else_branch;
       PlNode node;
       node.kind = PlNodeKind::Ternary;
       node.a = *cond;
       node.b = *then_branch;
       node.c = *else_branch;
-      return addNode(node);
+      return addNode(node, {node.a, node.b, node.c});
     }
     return cond;
   }
@@ -156,7 +175,8 @@ class ExprParser {
           node.kind = kind;
           node.a = *left;
           node.b = *right;
-          left = addNode(node);
+          left = addNode(node, {node.a, node.b});
+          if (!left) return left;
           matched = true;
           break;
         }
@@ -192,12 +212,12 @@ class ExprParser {
 
   Result parseUnary() {
     if (accept(TokKind::Not)) {
-      auto operand = parseUnary();
+      auto operand = nested(&ExprParser::parseUnary);
       if (!operand) return operand;
       PlNode node;
       node.kind = PlNodeKind::Not;
       node.a = *operand;
-      return addNode(node);
+      return addNode(node, {node.a});
     }
     return parsePrimary();
   }
@@ -216,7 +236,7 @@ class ExprParser {
       return addNode(node);
     }
     if (accept(TokKind::LParen)) {
-      auto inner = parseTernary();
+      auto inner = nested(&ExprParser::parseTernary);
       if (!inner) return inner;
       if (!accept(TokKind::RParen)) {
         return std::unexpected(std::string("plural expression: expected ')'"));
@@ -229,7 +249,9 @@ class ExprParser {
 
   std::vector<Token> tokens_;
   std::size_t pos_ = 0;
+  unsigned nesting_ = 0;
   std::vector<PlNode> nodes_;
+  std::vector<unsigned> levels_;
 };
 
 }
@@ -251,9 +273,9 @@ std::expected<PluralRule, std::string> PluralRule::parse(std::string_view header
   if (digits_end == digits_start) {
     return std::unexpected(std::string("Plural-Forms header: 'nplurals=' has no digits"));
   }
-  unsigned long nplurals = 0;
+  std::uint64_t nplurals = 0;
   for (std::size_t i = digits_start; i < digits_end; ++i) {
-    nplurals = nplurals * 10 + static_cast<unsigned long>(header_value[i] - '0');
+    nplurals = nplurals * 10 + static_cast<std::uint64_t>(header_value[i] - '0');
   }
 
   auto plural_pos = header_value.find(kPluralKey, digits_end);
@@ -283,7 +305,6 @@ std::expected<PluralRule, std::string> PluralRule::parse(std::string_view header
 }
 
 PluralRule PluralRule::germanicDefault() {
-  // WHY: Built directly, not parsed from a string, so a parser bug cannot make the fallback rule unavailable.
   PluralRule rule;
   rule.nplurals_ = 2;
   PlNode n_node;
@@ -302,11 +323,11 @@ PluralRule PluralRule::germanicDefault() {
   return rule;
 }
 
-unsigned long PluralRule::evaluate(unsigned long n) const {
+std::uint64_t PluralRule::evaluate(std::uint64_t n) const {
   return evalNode(root_, n);
 }
 
-unsigned long PluralRule::evalNode(std::size_t index, unsigned long n) const {
+std::uint64_t PluralRule::evalNode(std::size_t index, std::uint64_t n) const {
   const PlNode& node = nodes_[index];
   switch (node.kind) {
     case PlNodeKind::Number: return node.value;
@@ -314,12 +335,12 @@ unsigned long PluralRule::evalNode(std::size_t index, unsigned long n) const {
     case PlNodeKind::Not: return evalNode(node.a, n) != 0 ? 0ul : 1ul;
     case PlNodeKind::Mul: return evalNode(node.a, n) * evalNode(node.b, n);
     case PlNodeKind::Div: {
-      unsigned long divisor = evalNode(node.b, n);
+      std::uint64_t divisor = evalNode(node.b, n);
       if (divisor == 0) return 0;
       return evalNode(node.a, n) / divisor;
     }
     case PlNodeKind::Mod: {
-      unsigned long divisor = evalNode(node.b, n);
+      std::uint64_t divisor = evalNode(node.b, n);
       if (divisor == 0) return 0;
       return evalNode(node.a, n) % divisor;
     }

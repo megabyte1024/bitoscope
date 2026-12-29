@@ -5,6 +5,7 @@
 #include "color_choice.h"
 
 #include <cmath>
+#include <format>
 
 namespace bitoscope::waveform_view {
 
@@ -52,7 +53,7 @@ std::expected<std::uint32_t, std::string> parseArgb(std::string_view text) {
     const int nibble = hexNibble(text[i]);
     if (nibble < 0) {
       return std::unexpected(
-        std::string("ARGB: not hex digit: '") + text[i] + "'");
+        std::format("ARGB: not hex digit: '{}'", text[i]));
     }
     value = (value << 4) | static_cast<std::uint32_t>(nibble);
   }
@@ -141,8 +142,7 @@ std::expected<ColorChoice, std::string> fromText(std::string_view text) {
   const auto index = paletteIndexForId(text);
   if (!index.has_value()) {
     return std::unexpected(
-      std::string("ColorChoice: not palette id (\"color-1\"..\"color-32\") or \"#AARRGGBB\": '") +
-      std::string(text) + "'");
+      std::format("ColorChoice: not palette id (\"color-1\"..\"color-32\") or \"#AARRGGBB\": '{}'", text));
   }
   return ColorChoice::palette(*index);
 }

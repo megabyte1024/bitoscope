@@ -7,10 +7,10 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
-#include <display_format.h>
 #include <find_lanes.h>
 #include <find_marks.h>
 #include <find_matches.h>
+#include <numbers_as_text.h>
 
 #include <algorithm>
 #include <chrono>
@@ -88,7 +88,7 @@ ResultText resultText(const FindBox& find) {
     return {tr("No results"), false};
   }
   const std::size_t shown = search.current() ? *search.current() + 1 : 0;
-  return {trf("{} of {}", gui_format::withThousands(shown), gui_format::withThousands(count)), false};
+  return {trf("{} of {}", display_text::withThousands(shown), display_text::withThousands(count)), false};
 }
 
 int findCharFilter(ImGuiInputTextCallbackData* data) {
@@ -287,16 +287,16 @@ std::optional<gd::FindMatch> GuiApp::updateFind(SessionUi& ui, const wv::LaneDis
     return std::nullopt;
   }
   if (!find.search) {
-    find.search = std::make_unique<gd::FindSearch>(
-      gd::findByteMatches, [this] { eventQueue_.post([](const gui_events::GuiEventHandlers&) {}); });
+    find.search = free_worker::sharedFreedElsewhere(std::make_unique<gd::FindSearch>(
+      gd::findByteMatches, [this] { eventQueue_.post([](const gui_events::GuiEventHandlers&) {}); }));
   }
   const std::vector<std::uint32_t> laneRanks = gd::findLaneRanks(lanes, decoderLanes.size());
-  std::vector<std::vector<std::uint32_t>> rowRanks(decoderLanes.size());
+  std::vector<std::vector<std::uint32_t>> shownRows(decoderLanes.size());
   std::vector<gd::FindSource> sources(decoderLanes.size());
   for (std::size_t d = 0; d < decoderLanes.size(); ++d) {
-    rowRanks[d] = gd::findRowRanks(decoderLanes[d].rows);
-    sources[d] = gd::FindSource{static_cast<std::uint32_t>(d), ui.decoderAnnotations.drawn(d), laneRanks[d],
-                                rowRanks[d]};
+    shownRows[d] = gd::shownRowIds(decoderLanes[d].rows);
+    sources[d] = gd::FindSource{static_cast<std::uint32_t>(d), ui.lanes.annotations.drawn(d), laneRanks[d],
+                                shownRows[d]};
   }
   gd::FindInput input;
   input.text = find.notPrintable ? std::string_view() : std::string_view(find.text.data());
@@ -343,8 +343,9 @@ void GuiApp::drawFindBox(SessionWaveform& waveform, float right, float top, bool
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   ImGui::PopStyleVar();
   const ImGuiID fieldId = ImGui::GetID("##find_text");
-  // WHY: Close BEFORE the field is drawn: an active Dear ImGui field reverts its text on Escape.
-  if (visible && ImGui::IsKeyPressed(ImGuiKey_Escape, false) && ImGui::IsWindowFocused()) {
+  const bool closesBeforeFieldRevertsItsText =
+    visible && ImGui::IsKeyPressed(ImGuiKey_Escape, false) && ImGui::IsWindowFocused();
+  if (closesBeforeFieldRevertsItsText) {
     closeFind(find);
   } else if (visible) {
     ImGui::SetNextItemWidth(fieldWidth);

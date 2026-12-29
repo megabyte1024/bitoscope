@@ -19,64 +19,19 @@
 #include <vector>
 
 #include "decoder.h"
+#include "setting_refusal.h"
+#include "spec_text.h"
 
 namespace bitoscope::decode {
-
-struct DecoderSpec {
-  std::string name;
-  std::vector<std::pair<std::string, std::string>> settings;
-};
-
-inline std::expected<DecoderSpec, std::string> parseDecoderSpec(std::string_view text) {
-  if (text.empty()) return std::unexpected("decoder spec is empty");
-  for (const char c : text) {
-    if (std::isspace(static_cast<unsigned char>(c)) != 0) {
-      return std::unexpected(std::format("decoder spec '{}' contains whitespace", text));
-    }
-    if (c == ',') {
-      return std::unexpected(std::format(
-          "'{}': comma does not stack decoders; give each decoder its own -P and bind upper one's "
-          "input with in=ID.OUTPUT, e.g. -P uart:id=link:rx=D1 -P cobs:in=link.rx",
-          text));
-    }
-  }
-
-  DecoderSpec spec;
-  size_t pos = text.find(':');
-  spec.name = std::string(text.substr(0, pos));
-  if (spec.name.empty()) return std::unexpected("decoder spec has no decoder name");
-
-  while (pos != std::string_view::npos) {
-    const size_t start = pos + 1;
-    pos = text.find(':', start);
-    const std::string_view item = text.substr(start, pos == std::string_view::npos ? pos : pos - start);
-    if (item.empty()) return std::unexpected("decoder spec has empty item (stray ':')");
-    const size_t eq = item.find('=');
-    if (eq == std::string_view::npos) {
-      return std::unexpected(std::format("'{}' needs value: write {}=VALUE", item, item));
-    }
-    std::string key(item.substr(0, eq));
-    std::string value(item.substr(eq + 1));
-    if (key.empty()) return std::unexpected(std::format("'{}' has no key before '='", item));
-    if (value.empty()) return std::unexpected(std::format("'{}' has no value after '='", item));
-    for (const auto& existing : spec.settings) {
-      if (existing.first == key) {
-        return std::unexpected(std::format("'{}' is given twice", key));
-      }
-    }
-    spec.settings.emplace_back(std::move(key), std::move(value));
-  }
-  return spec;
-}
 
 struct CapturedChannel {
   uint32_t device_index = 0;
   std::string name;
 };
 
-inline std::expected<void, std::string> configureFromSpec(Decoder& decoder, const DecoderSpec& spec,
-                                                          std::span<const CapturedChannel> captured,
-                                                          const InputMap& inputs = {}) {
+inline std::expected<void, SettingRefusal> configureFromSpec(Decoder& decoder, const DecoderSpec& spec,
+                                                             std::span<const CapturedChannel> captured,
+                                                             const InputMap& inputs = {}) {
   const std::vector<ChannelSpec> channel_specs = decoder.channels();
   const std::vector<InputSpec> input_specs = decoder.inputs();
   ChannelMap channels;
@@ -104,12 +59,13 @@ inline std::expected<void, std::string> configureFromSpec(Decoder& decoder, cons
       }
     }
     if (!position) {
-      return std::unexpected(std::format("channel '{}' is given as '{}', which is not captured channel",
-                                         key, value));
+      return std::unexpected(SettingRefusal{
+          std::format("channel '{}' is given as '{}', which is not captured channel", key, value),
+          {{SettingKind::Channel, key}}});
     }
     channels[key] = *position;
   }
-  return decoder.configure(channels, options, inputs);
+  return decoder.takeSettings(channels, options, inputs);
 }
 
 class DecoderRegistry {
@@ -137,7 +93,7 @@ class DecoderRegistry {
       return decoder;
     }
     std::string list;
-    for (const std::string& n : names()) list += (list.empty() ? "" : ", ") + n;
+    for (const std::string& n : names()) list += std::format("{}{}", list.empty() ? "" : ", ", n);
     return std::unexpected(std::format("unknown decoder '{}'; known decoders: {}", name,
                                        list.empty() ? "(none)" : list));
   }

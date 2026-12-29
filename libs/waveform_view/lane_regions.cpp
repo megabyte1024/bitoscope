@@ -67,18 +67,6 @@ LaneRegions3 laneRegions3(double viewHeight, double scrollingContentHeight, doub
   return r;
 }
 
-bool inTopStack(double y, const LaneRegions3& r) {
-  return r.topHeight > 0.0 && y >= r.topTop && y < r.topTop + r.topHeight;
-}
-
-bool inScrollArea(double y, const LaneRegions3& r) {
-  return r.scrollHeight > 0.0 && y >= r.scrollTop && y < r.scrollTop + r.scrollHeight;
-}
-
-bool inBottomStack(double y, const LaneRegions3& r) {
-  return r.bottomHeight > 0.0 && y >= r.bottomTop && y < r.bottomTop + r.bottomHeight;
-}
-
 DropTarget dropTarget(double y, const LaneRegions3& r, std::span<const double> topLaneHeights,
                       std::span<const double> scrollLaneHeights, std::span<const double> bottomLaneHeights,
                       double scrollOffset) {

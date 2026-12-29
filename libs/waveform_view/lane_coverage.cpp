@@ -6,6 +6,10 @@
 
 namespace bitoscope::waveform_view {
 
+using annotation_groups::AnnotationGroups;
+using annotation_groups::CoverageBounds;
+using annotation_groups::CoveragePyramid;
+
 LaneCoverage::LaneCoverage(const AnnotationGroups& groups, double firstVisibleSample, double samplesPerPixel,
                            std::uint32_t widthPixels)
     : groups_(&groups), first_(firstVisibleSample), spp_(samplesPerPixel), width_(widthPixels),

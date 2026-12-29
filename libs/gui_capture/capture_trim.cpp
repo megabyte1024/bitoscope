@@ -23,6 +23,7 @@ std::expected<CaptureOutcome, std::string> trimmedOutcome(const CaptureOutcome& 
                                        kept.extent.count));
   }
   CaptureOutcome out = kept;
+  out.saving = std::make_shared<CaptureSaving>();
   out.kind = OutcomeKind::Complete;
   out.shortfall.reset();
   out.message.clear();

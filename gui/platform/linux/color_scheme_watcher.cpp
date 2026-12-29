@@ -12,7 +12,6 @@
 #include <unistd.h>
 
 #include <cerrno>
-#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <format>
@@ -25,6 +24,9 @@ namespace {
 
 constexpr const char* kNamespace = "org.freedesktop.appearance";
 constexpr const char* kKey = "color-scheme";
+constexpr const char* kCursorNamespace = "org.gnome.desktop.interface";
+constexpr const char* kCursorThemeKey = "cursor-theme";
+constexpr const char* kCursorSizeKey = "cursor-size";
 
 const char* schemeName(gui_linux::ColorScheme scheme) {
   switch (scheme) {
@@ -68,19 +70,30 @@ ColorSchemeWatcher::~ColorSchemeWatcher() {
   }
 }
 
+void ColorSchemeWatcher::assume(gui_linux::ColorScheme lastTime) {
+  std::lock_guard lock(mutex_);
+  gui_linux::assumeColorScheme(state_, lastTime);
+}
+
 gui_linux::ColorScheme ColorSchemeWatcher::current() {
-  std::unique_lock lock(mutex_);
-  if (!state_.firstAnswered && !state_.firstTimedOut) {
-    if (!answered_.wait_for(lock, std::chrono::milliseconds(kFirstAnswerWaitMilliseconds),
-                            [this] { return state_.firstAnswered; })) {
-      state_.firstTimedOut = true;
-      notes_.push_back(std::format(
-        "Desktop theme: portal did not answer within {} ms; starting light, following it if it "
-        "answers later",
-        kFirstAnswerWaitMilliseconds));
-    }
-  }
+  std::lock_guard lock(mutex_);
   return state_.scheme;
+}
+
+CursorOfDesktop ColorSchemeWatcher::cursor() {
+  std::lock_guard lock(mutex_);
+  return cursor_;
+}
+
+void ColorSchemeWatcher::readCursor(DBusConnection* connection) {
+  const std::expected<PortalValue, std::string> theme =
+    readPortalSetting(connection, kCursorNamespace, kCursorThemeKey);
+  if (!theme) {
+    return;
+  }
+  const std::expected<PortalValue, std::string> size = readPortalSetting(connection, kCursorNamespace, kCursorSizeKey);
+  std::lock_guard lock(mutex_);
+  cursor_ = {.theme = theme->text, .size = size ? size->number : std::nullopt};
 }
 
 std::vector<std::string> ColorSchemeWatcher::takeNotes() {
@@ -93,14 +106,11 @@ void ColorSchemeWatcher::note(std::string line) {
   notes_.push_back(std::move(line));
 }
 
-void ColorSchemeWatcher::publish(gui_linux::ColorScheme scheme, bool first) {
+void ColorSchemeWatcher::publish(gui_linux::ColorScheme scheme) {
   bool changed = false;
   {
     std::lock_guard lock(mutex_);
-    changed = gui_linux::applyColorSchemeAnswer(state_, scheme, first);
-  }
-  if (first) {
-    answered_.notify_all();
+    changed = gui_linux::applyColorSchemeAnswer(state_, scheme);
   }
   if (changed && onChange_) {
     onChange_();
@@ -110,25 +120,22 @@ void ColorSchemeWatcher::publish(gui_linux::ColorScheme scheme, bool first) {
 void ColorSchemeWatcher::run() {
   DBusError error;
   dbus_error_init(&error);
-  // WHY: Private bus connection: a shared one must not be closed by this thread, and others in the process use libdbus.
   DBusConnection* connection = dbus_bus_get_private(DBUS_BUS_SESSION, &error);
   if (connection == nullptr) {
-    note("Desktop theme: no session D-Bus (" + busErrorText(error) + "); using light theme");
+    note(std::format("Desktop theme: no session D-Bus ({}); using light theme", busErrorText(error)));
     dbus_error_free(&error);
-    publish(gui_linux::ColorScheme::NoPreference, true);
+    publish(gui_linux::ColorScheme::NoPreference);
     return;
   }
-  // WHY: libdbus exits the process when the bus goes away unless told otherwise.
   dbus_connection_set_exit_on_disconnect(connection, FALSE);
 
-  // WHY: Subscribe BEFORE reading the value, so a change between the two is not missed.
   const std::string rule = std::format(
     "type='signal',sender='{}',path='{}',interface='{}',member='SettingChanged',arg0='{}',arg1='{}'",
     kPortalService, kPortalPath, kPortalSettingsInterface, kNamespace, kKey);
   dbus_bus_add_match(connection, rule.c_str(), &error);
   const bool subscribed = dbus_error_is_set(&error) == 0;
   if (!subscribed) {
-    note("Desktop theme: changes cannot be followed (" + busErrorText(error) + ")");
+    note(std::format("Desktop theme: changes cannot be followed ({})", busErrorText(error)));
   }
   dbus_error_free(&error);
 
@@ -137,26 +144,26 @@ void ColorSchemeWatcher::run() {
     const gui_linux::ColorScheme scheme = gui_linux::colorSchemeFromPortal(*value->number);
     note(std::format("Desktop theme: portal's {} {} is {} ({}){}", kNamespace, kKey,
                      *value->number, schemeName(scheme), subscribed ? ", followed" : ""));
-    publish(scheme, true);
+    publish(scheme);
   } else {
     note(std::format("Desktop theme: portal's {} {} could not be read ({}); using light "
                      "theme{}",
                      kNamespace, kKey, value ? "not uint32" : value.error(),
                      subscribed ? " until it says otherwise" : ""));
-    publish(gui_linux::ColorScheme::NoPreference, true);
+    publish(gui_linux::ColorScheme::NoPreference);
   }
+  readCursor(connection);
 
   int busFd = -1;
   if (subscribed && stopEvent_ >= 0 && !dbus_connection_get_unix_fd(connection, &busFd)) {
     note("Desktop theme: bus connection has no socket to wait on; changes are not followed");
   }
   while (busFd >= 0) {
-    // WHY: Dispatch what libdbus already read into its buffers: poll() would not see it again.
     dbus_connection_read_write(connection, 0);
     while (DBusMessage* message = dbus_connection_pop_message(connection)) {
       if (const std::optional<PortalValue> changed = changedPortalSetting(message, kNamespace, kKey);
           changed && changed->number) {
-        publish(gui_linux::colorSchemeFromPortal(*changed->number), false);
+        publish(gui_linux::colorSchemeFromPortal(*changed->number));
       }
       dbus_message_unref(message);
     }

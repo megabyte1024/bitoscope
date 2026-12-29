@@ -40,7 +40,6 @@ std::expected<PortalValue, std::string> readPortalSetting(const char* ns, const 
 
 std::optional<PortalValue> changedPortalSetting(DBusMessage* message, const char* ns, const char* key);
 
-// WHY: A portal being started by D-Bus activation answers slowly, and one that hangs must not hold the caller.
 inline constexpr int kPortalCallTimeoutMilliseconds = 1000;
 
 }

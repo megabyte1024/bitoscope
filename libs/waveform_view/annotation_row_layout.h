@@ -26,11 +26,13 @@ struct RowLayout {
   bool operator==(const RowLayout&) const = default;
 };
 
-std::vector<RowLayout> layoutAnnotationRows(const AnnotationGroups& groups, const AnnotationRange& range,
+std::vector<RowLayout> layoutAnnotationRows(const annotation_groups::AnnotationGroups& groups,
+                                            const annotation_groups::AnnotationRange& range,
                                             std::span<const decode::AnnotationRow> rows,
                                             const DecoderVisibility& visibility, double firstVisibleSample,
                                             double samplesPerPixel, std::uint32_t widthPixels);
-std::vector<RowLayout> layoutAnnotationRows(AnnotationReader& reader, const AnnotationRange& range,
+std::vector<RowLayout> layoutAnnotationRows(annotation_groups::AnnotationReader& reader,
+                                            const annotation_groups::AnnotationRange& range,
                                             std::span<const decode::AnnotationRow> rows,
                                             const DecoderVisibility& visibility, double firstVisibleSample,
                                             double samplesPerPixel, std::uint32_t widthPixels);

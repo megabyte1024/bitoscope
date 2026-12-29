@@ -11,25 +11,21 @@ namespace bitoscope::gui_decode {
 LiveRunCapture::LiveRunCapture(std::shared_ptr<const decoder_host::GrowingCapture> growing, std::uint64_t boundSamples)
     : growing_(std::move(growing)), boundSamples_(boundSamples) {}
 
-void LiveRunCapture::keep(RunCapture finished, SignalViewSource views) {
-  bitoscope::capture::CaptureExtent stored;
+std::shared_ptr<const bitoscope::decode::CaptureSamples> LiveRunCapture::samples() const {
+  return std::make_shared<const decoder_host::GrowingSamples>(growing_, end_, boundSamples_);
+}
+
+void LiveRunCapture::keep(bitoscope::capture::CaptureExtent stored, SignalViewSource views) {
   {
     const std::lock_guard lock(mutex_);
-    if (finished_) return;
-    stored = finished.extent;
-    finished_ = std::move(finished);
+    if (views_) return;
     views_ = std::move(views);
   }
   end_->keep(stored);
 }
 
-std::optional<RunCapture> LiveRunCapture::finished() const {
-  const std::lock_guard lock(mutex_);
-  return finished_;
-}
-
 std::expected<std::shared_ptr<const bitoscope::decode::SignalView>, std::string> LiveRunCapture::finishedView(
-  const std::atomic<bool>& stop) const {
+  std::stop_token stop) const {
   for (;;) {
     SignalViewSource views;
     {
@@ -37,7 +33,7 @@ std::expected<std::shared_ptr<const bitoscope::decode::SignalView>, std::string>
       views = views_;
     }
     if (views) return views();
-    if (stop.load()) return std::unexpected(std::string("cancelled"));
+    if (stop.stop_requested()) return std::unexpected(std::string("cancelled"));
     (void)end_->waitForStored(decoder_host::kGrowingFeedWait);
   }
 }

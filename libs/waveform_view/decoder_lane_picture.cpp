@@ -14,6 +14,10 @@
 
 namespace bitoscope::waveform_view {
 
+using annotation_groups::AnnotationGroups;
+using annotation_groups::AnnotationRange;
+using annotation_groups::AnnotationReader;
+
 std::string_view LanePicture::textOf(const LanePrimitive& primitive) const {
   return std::string_view(text).substr(primitive.textBegin, primitive.textEnd - primitive.textBegin);
 }
@@ -21,6 +25,7 @@ std::string_view LanePicture::textOf(const LanePrimitive& primitive) const {
 namespace {
 
 constexpr float kBitMarkHeightFraction = 0.5f;
+constexpr float kErrorLineWidths = 2.0f;
 
 struct MarkBand {
   float top = 0.0f;
@@ -40,7 +45,6 @@ class PictureBuilder {
   float snapped(float v) const { return static_cast<float>(filledEdge(v, style_.framebufferScale)); }
 
   void rect(LanePoint min, LanePoint max, std::uint32_t color) {
-    // WHY: Snap fill edges to the pixels they cover: Dear ImGui anti-aliases a fractional edge, which blurs it.
     LanePrimitive p;
     p.kind = LanePrimitiveKind::Rect;
     p.pointCount = 2;
@@ -208,14 +212,21 @@ class PictureBuilder {
 
     out_.summarized = groups.usable() && groups.coverageUsable() &&
                       laneNeedsSummary(laneRangeCount(groups, inView, derived, rangeBegin, rangeEnd), columnCount);
+    ErrorLines& errors = out_.errorLines;
+    errors.classes = errorClassesOf(in_.classes);
+    errors.lineColumns = (std::max)(
+      1u, static_cast<std::uint32_t>(std::lround(kErrorLineWidths * style_.lineWidth * style_.framebufferScale)));
+    if (!out_.summarized) errors.hexagonAboveColumns = kMinHexagonWidth * static_cast<double>(style_.framebufferScale);
+    AnnotationReader reader(groups);
     if (out_.summarized) {
       const LaneCoverage coverage(groups, first, spp, columnCount);
-      AnnotationReader reader(groups);
       const AnnotationLaneSummary summary = summarizeLane(reader, coverage, first, spp, columnCount);
       for (std::size_t slot = 0; slot < rows.size(); ++slot) {
         const RowSummary rowSummary =
           summarizeLaneRow(reader, coverage, derived, rows[slot].id, visibility, first, spp, columnCount);
-        runs(solidRuns(withoutColumns(rowSummary.runs, rowTextMarks(groups, summary.textMarks, rows[slot].id))),
+        const std::vector<LaneTextMark> textMarks = rowTextMarks(groups, summary.textMarks, rows[slot].id);
+        runs(solidRuns(withoutColumns(rowSummary.runs, textMarks), errors.classes), rows[slot].id, rowTops[slot]);
+        runs(withoutColumns(errorLineRuns(reader, rows[slot].id, visibility, errors, in_.columns, columnCount), textMarks),
              rows[slot].id, rowTops[slot]);
       }
       for (const LaneTextMark& mark : summary.textMarks) {
@@ -239,7 +250,8 @@ class PictureBuilder {
             shape(a, bandTop, &condensed);
           }
         }
-        runs(solidBlocks(condensed), rows[slot].id, bandTop);
+        runs(solidBlocks(condensed, errors.classes), rows[slot].id, bandTop);
+        runs(errorLineRuns(reader, rows[slot].id, visibility, errors, in_.columns, columnCount), rows[slot].id, bandTop);
       }
     }
   }

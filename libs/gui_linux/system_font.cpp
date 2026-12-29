@@ -99,7 +99,7 @@ std::optional<std::string> pangoFontFamily(std::string_view description) {
     tokens.pop_back();
   }
   if (!tokens.empty() && isPangoSize(tokens.back())) {
-    tokens.pop_back();  // WHY: Drop one size only: a family may end in a number itself.
+    tokens.pop_back();
   }
   while (!tokens.empty() && isPangoStyleWord(tokens.back())) {
     tokens.pop_back();

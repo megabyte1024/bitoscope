@@ -13,7 +13,6 @@ std::vector<CapturedChannel> bindableChannels(std::span<const std::uint32_t> kep
                                               const std::vector<std::string>& presetNames) {
   std::vector<CapturedChannel> out;
   const auto add = [&](std::uint32_t device) {
-    // WHY: Use the channel's OWN name, not the user's: a decoder setup from a file may bind a channel by it.
     out.push_back({device, gui_capture::channelDisplayName(presetNames, device)});
   };
   if (!keptDeviceChannels.empty()) {

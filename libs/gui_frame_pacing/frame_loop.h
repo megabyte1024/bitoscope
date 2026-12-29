@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 
 namespace bitoscope::gui_frame_pacing {
 
@@ -41,11 +42,25 @@ struct FrameLoopHooks {
   std::function<WindowObservation()> observeWindow;
   std::function<AppObservation()> pumpBackground;
   std::function<void()> drawFrame;
-  std::function<bool()> failed;
   std::function<void(std::uint32_t timeoutMs)> wait;
   std::function<std::uint64_t()> nowMs;
 };
 
-int runFrameLoop(const FrameLoopHooks& hooks, FramePacer& pacer);
+class FrameLoop {
+ public:
+  explicit FrameLoop(FrameLoopHooks hooks);
+
+  void run();
+  void passWhileSystemHoldsWindow();
+
+ private:
+  std::optional<std::uint32_t> pass();
+
+  FrameLoopHooks hooks_;
+  FramePacer pacer_;
+  int lastDrawnWidth_ = 0;
+  int lastDrawnHeight_ = 0;
+  bool inPass_ = false;
+};
 
 }

@@ -25,6 +25,7 @@ struct CaptureSnapshot {
   CaptureExtent extent;
   std::optional<uint64_t> trigger_origin;
   std::optional<uint64_t> trigger_sample_index;
+  uint64_t tail_samples = 0;
 
   bool operator==(const CaptureSnapshot&) const = default;
 };

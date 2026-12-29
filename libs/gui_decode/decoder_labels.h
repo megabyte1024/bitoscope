@@ -19,8 +19,6 @@ namespace bitoscope::gui_decode {
 
 std::string decoderDisplay(const bitoscope::decode::DecoderRegistry& registry, std::string_view decoderName);
 
-std::vector<std::string> decoderChoiceLabels(const bitoscope::decode::DecoderRegistry& registry);
-
 std::string decoderListName(std::span<const DecoderConfig> configs, std::size_t index,
                             const bitoscope::decode::DecoderRegistry& registry);
 
@@ -34,7 +32,6 @@ std::string decoderBarName(std::span<const DecoderConfig> configs, std::size_t i
 
 std::string humanLabel(std::string_view id, std::string_view display);
 
-std::string channelLabel(const bitoscope::decode::ChannelSpec& spec);
 std::string inputLabel(const bitoscope::decode::InputSpec& spec);
 std::string optionLabel(const bitoscope::decode::OptionSpec& spec);
 

@@ -6,20 +6,24 @@
 
 #include <algorithm>
 #include <cstring>
+#include <format>
+
+#include "numbers_as_text.h"
 
 namespace bitoscope::host {
+
+using display_text::withThousands;
 
 std::expected<WindowAssembler, std::string> WindowAssembler::create(AssemblerConfig config,
     uint32_t num_channels) {
   if (config.samples_per_window == 0 || config.samples_per_window % 8 != 0) {
-    return std::unexpected("samples_per_window must be positive multiple of 8, got " +
-                            std::to_string(config.samples_per_window));
+    return std::unexpected(std::format("samples_per_window must be positive multiple of 8, got {}",
+                                       withThousands(config.samples_per_window)));
   }
   if (config.num_buffers < 2) {
     return std::unexpected(
-        "num_buffers must be at least 2 so one window can be filled while "
-        "consumer still holds previous one, got " +
-        std::to_string(config.num_buffers));
+        std::format("num_buffers must be at least 2 so one window can be filled while consumer still holds previous "
+                    "one, got {}", config.num_buffers));
   }
   if (num_channels == 0) {
     return std::unexpected("num_channels must be non-zero");
@@ -35,44 +39,40 @@ std::expected<void, std::string> WindowAssembler::submit(const ChunkView& chunk,
         "it holds is not whole stream and it takes no more chunks");
   }
   if (chunk.num_channels != num_channels_) {
-    return std::unexpected("chunk has " + std::to_string(chunk.num_channels) +
-                            " channels, this assembler is configured for " +
-                            std::to_string(num_channels_));
+    return std::unexpected(std::format("chunk has {} channels, this assembler is configured for {}", chunk.num_channels,
+                                       num_channels_));
   }
   if (chunk.encoding != SampleEncoding::ChannelMajorPacked &&
       chunk.encoding != SampleEncoding::SampleMajorPacked) {
-    return std::unexpected("unsupported SampleEncoding " +
-                            std::to_string(static_cast<uint32_t>(chunk.encoding)));
+    return std::unexpected(std::format("unsupported SampleEncoding {}", static_cast<uint32_t>(chunk.encoding)));
   }
   const std::span<const uint8_t> bytes = chunk.payload;
   const size_t expected_bytes =
       expectedPayloadBytes(chunk.encoding, num_channels_, chunk.num_samples);
   if (bytes.size() != expected_bytes) {
-    return std::unexpected("chunk payload is " + std::to_string(bytes.size()) +
-                            " bytes, expected " + std::to_string(expected_bytes));
+    return std::unexpected(std::format("chunk payload is {} bytes, expected {}", withThousands(bytes.size()),
+                                       withThousands(expected_bytes)));
   }
 
   if (started_) {
     if (chunk.sample_rate_milli_hz != sample_rate_milli_hz_) {
-      return std::unexpected("chunk sample rate " + std::to_string(chunk.sample_rate_milli_hz) +
-                              " mHz differs from this capture's " +
-                              std::to_string(sample_rate_milli_hz_) +
-                              " mHz - capture has one rate, so this is malformed stream, or "
-                              "new capture that needs its own assembler");
+      return std::unexpected(std::format("chunk sample rate {} differs from this capture's {} - capture has one rate, "
+                                         "so this is malformed stream, or new capture that needs its own assembler",
+                                         display_text::formatFrequency(chunk.sample_rate_milli_hz),
+                                         display_text::formatFrequency(sample_rate_milli_hz_)));
     }
     if (chunk.first_sample_index < expected_next_index_) {
-      return std::unexpected("chunk starts at sample " + std::to_string(chunk.first_sample_index) +
-                              " but next expected is " + std::to_string(expected_next_index_) +
-                              " - overlapping, duplicated or out of order (or capture that "
-                              "restarted its numbering, which needs new assembler)");
+      return std::unexpected(std::format("chunk starts at sample {} but next expected is {} - overlapping, duplicated "
+                                         "or out of order (or capture that restarted its numbering, which needs new "
+                                         "assembler)", withThousands(chunk.first_sample_index),
+                                         withThousands(expected_next_index_)));
     }
     if (chunk.first_sample_index > expected_next_index_) {
-      return std::unexpected("chunk starts at sample " + std::to_string(chunk.first_sample_index) +
-                              " but next expected is " + std::to_string(expected_next_index_) + " - samples " +
-                              std::to_string(expected_next_index_) + " to " +
-                              std::to_string(chunk.first_sample_index - 1) + " (" +
-                              std::to_string(chunk.first_sample_index - expected_next_index_) +
-                              " samples) never arrived");
+      return std::unexpected(std::format("chunk starts at sample {} but next expected is {} - samples {} to {} ({} "
+                                         "samples) never arrived", withThousands(chunk.first_sample_index),
+                                         withThousands(expected_next_index_), withThousands(expected_next_index_),
+                                         withThousands(chunk.first_sample_index - 1),
+                                         withThousands(chunk.first_sample_index - expected_next_index_)));
     }
   }
 
@@ -90,10 +90,8 @@ std::expected<void, std::string> WindowAssembler::submit(const ChunkView& chunk,
       if (!lease) {
         wait_ended_ = lease.error();
         if (lease.error() == WaitEnd::TimedOut) {
-          return std::unexpected("no window buffer was freed within " +
-                                  std::to_string(wait_limit_.timeout_ms) +
-                                  " ms: every one is still held by whatever windows were "
-                                  "handed to");
+          return std::unexpected(std::format("no window buffer was freed within {} ms: every one is still held by "
+                                             "whatever windows were handed to", wait_limit_.timeout_ms));
         }
         return std::unexpected("wait for free window buffer was abandoned");
       }
@@ -119,7 +117,6 @@ void WindowAssembler::flush(const WindowFn& on_window) {
   }
 }
 
-// WHY: acquire() does not clear a slot: a partial window would leak an earlier window's bits past num_samples.
 void WindowAssembler::zeroTail() {
   if (filled_ >= config_.samples_per_window) return;
   for (uint32_t ch = 0; ch < num_channels_; ++ch) {
@@ -152,7 +149,6 @@ void WindowAssembler::emit(const WindowFn& on_window) {
   beginWindow();
 }
 
-// WHY: Split off a head of up to 7 samples: filled_ never returns to a byte boundary by itself, so slow path stays.
 void WindowAssembler::copySampleMajor(std::span<const uint8_t> bytes, uint32_t chunk_offset,
     uint32_t count) {
   uint32_t done = 0;

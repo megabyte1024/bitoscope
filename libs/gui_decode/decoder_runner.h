@@ -4,27 +4,21 @@
 
 #pragma once
 
-#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
 #include <memory>
-#include <optional>
+#include <stop_token>
 #include <vector>
 
 #include "annotation_memory.h"
-#include "capture_extent.h"
 #include "decode_progress.h"
 #include "decoder.h"
 #include "decoder_chain.h"
 #include "gui_event_queue.h"
 #include "signal_view_source.h"
-
-namespace bitoscope::capture {
-class RawCaptureBuffer;
-}
 
 namespace bitoscope::gui_decode {
 
@@ -35,18 +29,12 @@ struct ConfiguredDecoderRun {
 struct DecodeMemory {
   std::uint64_t budgetBytes = std::numeric_limits<std::uint64_t>::max();
   std::uint64_t heldBytes = 0;
-  std::shared_ptr<bitoscope::waveform_view::AnnotationMemory> memory;
+  std::shared_ptr<bitoscope::annotation_groups::AnnotationMemory> memory;
 };
 
 using DecodeThreadSetup = std::function<void()>;
 
 inline constexpr std::chrono::milliseconds kCancelLimit{250};
-
-struct RunCapture {
-  std::shared_ptr<const bitoscope::capture::RawCaptureBuffer> buffer;
-  bitoscope::capture::CaptureExtent extent;
-  bitoscope::capture::ExtentTail tail = bitoscope::capture::ExtentTail::Exact;
-};
 
 class LiveRunCapture;
 
@@ -56,10 +44,10 @@ class DecoderRunner {
                 bitoscope::gui_events::GuiEventQueue& queue, DecodeMemory memory = {},
                 DecodeThreadSetup threadSetup = {}, ProgressClock clock = {},
                 std::function<void(std::size_t instance)> beforeThreadStart = {},
-                std::optional<RunCapture> capture = {});
+                std::function<void()> threadReturned = {});
   DecoderRunner(std::uint64_t run, std::shared_ptr<const LiveRunCapture> live, bitoscope::decode::ChainPlan plan,
                 bitoscope::gui_events::GuiEventQueue& queue, DecodeMemory memory = {},
-                DecodeThreadSetup threadSetup = {}, ProgressClock clock = {});
+                DecodeThreadSetup threadSetup = {}, ProgressClock clock = {}, std::function<void()> threadReturned = {});
   DecoderRunner(std::uint64_t run, const bitoscope::decode::SignalView& view, bitoscope::decode::ChainPlan plan,
                 bitoscope::gui_events::GuiEventQueue& queue, DecodeMemory memory = {});
   DecoderRunner(std::uint64_t run, const bitoscope::decode::SignalView& view,
@@ -70,15 +58,19 @@ class DecoderRunner {
   DecoderRunner& operator=(const DecoderRunner&) = delete;
 
   void cancel();
+  void endPrograms();
   bool done() const;
   void join();
   bool readsGrowingCapture(std::size_t position) const;
-  bool ranOutOfBudget(std::size_t position) const;
+  const std::vector<bool>& readsSamplesOnly() const;
+  std::uint64_t buildingBytes() const;
+  void mayStillTake(std::uint64_t bytes);
 
  private:
   struct Work;
 
-  std::atomic<bool> cancel_{false};
+  std::stop_source cancel_;
+  std::stop_source endPrograms_;
   std::unique_ptr<Work> work_;
 };
 

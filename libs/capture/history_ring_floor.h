@@ -4,8 +4,6 @@
 
 #pragma once
 
-// WHY: Do not size the ring by guaranteedSamples(): the linear floor is not safe once segments wrap past the head.
-
 #include <cstdint>
 
 namespace bitoscope::capture {

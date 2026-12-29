@@ -12,7 +12,7 @@
 namespace bitoscope::waveform_view {
 
 struct DecoderVisibility {
-  std::set<RowClass> hiddenClasses;
+  std::set<annotation_groups::RowClass> hiddenClasses;
   bool operator==(const DecoderVisibility&) const = default;
 };
 

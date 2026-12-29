@@ -20,16 +20,16 @@ using Candidate = DenseProbe;
 
 std::optional<bool> blocksHold(const WaveformSource& source, uint32_t channel, uint64_t begin,
                                uint64_t end, bool wanted) {
-  const std::optional<ColumnSummary> summary = source.blockRange(channel, begin, end);
-  if (!summary.has_value()) return std::nullopt;
-  return wanted ? summary->has_one : summary->has_zero;
+  const SeenLevels levels = source.blockRange(channel, begin, end);
+  if (levels == SeenLevels::Unknown) return std::nullopt;
+  return isSeen(wanted, levels);
 }
 
 std::optional<bool> flatBlockLevel(const WaveformSource& source, uint32_t channel, uint64_t begin,
                                    uint64_t end) {
-  const std::optional<ColumnSummary> summary = source.blockRange(channel, begin, end);
-  if (!summary.has_value() || (summary->has_zero && summary->has_one)) return std::nullopt;
-  return summary->has_one;
+  const SeenLevels levels = source.blockRange(channel, begin, end);
+  if (levels == SeenLevels::Unknown || levels == SeenLevels::Both) return std::nullopt;
+  return levels == SeenLevels::One;
 }
 
 std::optional<uint64_t> blockWith(const WaveformSource& source, uint32_t channel, const BlockGrid& grid,
@@ -87,8 +87,6 @@ std::optional<Candidate> blockCandidate(const WaveformSource& source, uint32_t c
     if (!after.has_value()) return std::nullopt;
   }
 
-  // WHY: Search starts at the block HOLDING the column's first sample: an end can lie in the block straddling the
-  // column start.
   const std::optional<uint64_t> firstFrom = grid.blockHolding(firstBegin);
   const std::optional<uint64_t> firstTo = grid.blockHolding(firstEnd - 1);
   const std::optional<uint64_t> lastFrom = grid.blockHolding(lastBegin);
@@ -183,7 +181,6 @@ void probeRuns(const WaveformSource& source, uint32_t channel, const Viewport& v
   };
   for (uint32_t j = 0; j < width;) {
     if (columns[j] != transition) {
-      // WHY: Flat neighbours of two levels hide an edge on their boundary; skipped, regions split with scroll.
       if (j > 0 && j + 1 >= firstChangedColumn && isFlat(columns[j]) && isFlat(columns[j - 1]) &&
           columns[j] != columns[j - 1]) {
         const int64_t edge = sampleAt(j);
@@ -200,14 +197,12 @@ void probeRuns(const WaveformSource& source, uint32_t channel, const Viewport& v
     uint32_t last = j;
     while (last + 1 < width && columns[last + 1] == transition) ++last;
     j = last + 1;
-    // WHY: A run whose NEXT column precedes the first changed one probes as before, so its kept probe stands.
-    if (last + 1 < firstChangedColumn) continue;
+    const bool probesAsBefore = last + 1 < firstChangedColumn;
+    if (probesAsBefore) continue;
     const int64_t rawBegin = (std::max)(sampleAt(first), int64_t{0});
     const int64_t rawEnd = sampleAt(last + 1);
     if (rawEnd <= rawBegin) continue;
 
-    // WHY: Every run is probed, even one column: skipping lone runs drew one column at some scroll offsets and three
-    // at others.
     const auto runBegin = static_cast<uint64_t>(rawBegin);
     const uint64_t runEnd = (std::min)(static_cast<uint64_t>(rawEnd), total);
     if (runEnd <= runBegin + 1) continue;
@@ -229,12 +224,10 @@ void probeRuns(const WaveformSource& source, uint32_t channel, const Viewport& v
       }
     }
 
-    // WHY: Last probe asks at runEnd, not runEnd - 1: an edge at i makes column i - 1 a transition, else the region
-    // moves with the grid.
-    const std::optional<uint64_t> firstEdge = source.nextEdge(channel, runBegin == 0 ? 0 : runBegin - 1);
-    if (!firstEdge.has_value() || *firstEdge >= runEnd) continue;
-    const std::optional<uint64_t> lastEdge = source.previousEdge(channel, runEnd);
-    if (!lastEdge.has_value() || *lastEdge < *firstEdge) continue;
+    const std::optional<uint64_t> firstEdge = source.nextEdgeBefore(channel, runBegin == 0 ? 0 : runBegin - 1, runEnd);
+    if (!firstEdge.has_value()) continue;
+    const std::optional<uint64_t> lastEdge = source.previousEdgeAfter(channel, runEnd, *firstEdge - 1);
+    if (!lastEdge.has_value()) continue;
     candidates.push_back(Candidate{*firstEdge, *lastEdge, first, last, false, false, false, open.before, open.after});
   }
 }
@@ -320,7 +313,6 @@ void extendDenseSpans(const WaveformSource& source, uint32_t channel, const View
   size_t keptSpans = 0;
   while (keptSpans < probes.spanFirstProbe.size() && probes.spanFirstProbe[keptSpans] < kept) ++keptSpans;
   size_t rebuildFrom = 0;
-  // WHY: Last span begun by kept probes is rebuilt: new probes merge into it or a spanless region after it.
   if (keptSpans > 0) rebuildFrom = probes.spanFirstProbe[--keptSpans];
   std::vector<DenseSpan> out(spans.begin(), spans.begin() + static_cast<std::ptrdiff_t>(keptSpans));
   grown.spanFirstProbe.assign(probes.spanFirstProbe.begin(),
@@ -337,7 +329,6 @@ void flattenDenseColumns(std::span<uint8_t> columns, std::span<const DenseSpan> 
     if (paint.count == 0) continue;
     const uint32_t barFirst = paint.parts[0].firstColumn;
     const uint32_t barLast = paint.parts[paint.count - 1].lastColumn;
-    // WHY: The level change goes UNDER the bar: a vertical drawn beside it would move with the column grid.
     const double middle = (span.beginPixel + span.endPixel) * 0.5;
     const auto raw = static_cast<int64_t>(std::ceil(middle - 0.5));
     const auto change = static_cast<uint32_t>((std::max)(
@@ -376,7 +367,6 @@ DenseSpanPaint denseSpanPaint(const DenseSpan& span, uint32_t widthColumns) {
   const double centre = (span.beginPixel + span.endPixel) * 0.5;
   auto first = static_cast<int64_t>(std::floor(centre - static_cast<double>(columns) * 0.5 + 0.5));
 
-  // WHY: Bar width is never shrunk to fit its region: that would put the column grid back into the width.
   const auto runFirst = static_cast<int64_t>(span.firstColumn);
   const auto runLast = static_cast<int64_t>(span.lastColumn);
   if (columns <= runLast - runFirst + 1) {

@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <format>
 
-#include <display_format.h>
+#include <numbers_as_text.h>
 
 #include "fixed_time.h"
 
@@ -100,18 +100,6 @@ const Marker* MarkerList::find(MarkerId id) const {
   return it == markers_.end() ? nullptr : &*it;
 }
 
-int64_t markerDeltaTimePicoseconds(const Marker& a, const Marker& b, std::uint64_t sampleRateMilliHz) {
-  const std::uint64_t delta = a.sample > b.sample ? a.sample - b.sample : b.sample - a.sample;
-  return sampleTimePicoseconds(static_cast<int64_t>(delta), sampleRateMilliHz);
-}
-
-std::optional<std::uint64_t> markerDeltaFrequencyMilliHz(const Marker& a, const Marker& b,
-                                                          std::uint64_t sampleRateMilliHz) {
-  const int64_t delta = markerDeltaTimePicoseconds(a, b, sampleRateMilliHz);
-  if (delta <= 0) return std::nullopt;
-  return frequencyMilliHzFromPeriod(delta);
-}
-
 std::optional<MarkerId> referenceMarker(std::optional<MarkerId> selectedId, std::optional<MarkerId> hoveredId) {
   if (hoveredId.has_value()) return hoveredId;
   return selectedId;
@@ -119,8 +107,8 @@ std::optional<MarkerId> referenceMarker(std::optional<MarkerId> selectedId, std:
 
 std::string formatMarkerRelativeTime(std::int64_t picoseconds) {
   if (picoseconds == 0) return "0";
-  const std::string body = gui_format::formatTimePs(picoseconds);
-  return picoseconds > 0 ? "+" + body : body;
+  const std::string body = display_text::formatTimePs(picoseconds);
+  return picoseconds > 0 ? std::format("+{}", body) : body;
 }
 
 std::vector<std::string> markerLabels(const MarkerList& markers, std::optional<MarkerId> selectedId,

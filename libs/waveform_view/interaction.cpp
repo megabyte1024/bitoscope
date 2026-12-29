@@ -38,7 +38,7 @@ ViewCommand commandForKey(ViewKey key, KeyModifiers modifiers) {
       return ViewCommand::PanRight;
     case ViewKey::C:
       return ViewCommand::ToggleCursors;
-    case ViewKey::Keypad0:  // WHY: Keypad 0 maps to nothing: left to the GUI's Reset Zoom (Ctrl+NumPad0), even without Ctrl.
+    case ViewKey::Keypad0:
     case ViewKey::Other:
       break;
   }
@@ -156,14 +156,6 @@ CursorPair defaultCursors(const Viewport& viewport, uint64_t totalSamples) {
   return CursorPair(at(1.0 / 3.0), at(2.0 / 3.0));
 }
 
-std::optional<int> cursorUnderPixel(const CursorPair& cursors, const Viewport& viewport, double pixelX,
-                                    double grabPixels) {
-  const double d0 = std::abs(viewport.samplePixelX(static_cast<int64_t>(cursors.first())) - pixelX);
-  const double d1 = std::abs(viewport.samplePixelX(static_cast<int64_t>(cursors.second())) - pixelX);
-  if (d0 > grabPixels && d1 > grabPixels) return std::nullopt;
-  return d1 < d0 ? 1 : 0;
-}
-
 std::optional<uint32_t> laneAtY(double y, double firstLaneTop, double pitch, uint32_t lanes) {
   if (pitch <= 0.0 || y < firstLaneTop) return std::nullopt;
   const double lane = std::floor((y - firstLaneTop) / pitch);
@@ -255,7 +247,8 @@ CursorPair movePairBySampleDelta(const CursorPair& original, int64_t deltaSample
   const int64_t total = static_cast<int64_t>(totalSamples);
   const int64_t minPos = (std::min)(first, second);
   const int64_t maxPos = (std::max)(first, second);
-  const int64_t clampedDelta = (std::clamp)(deltaSamples, -minPos, total - maxPos);
+  const int64_t roomBehind = (std::max)(total - maxPos, int64_t{0});
+  const int64_t clampedDelta = (std::clamp)(deltaSamples, -minPos, roomBehind);
   return CursorPair(static_cast<uint64_t>(first + clampedDelta), static_cast<uint64_t>(second + clampedDelta));
 }
 

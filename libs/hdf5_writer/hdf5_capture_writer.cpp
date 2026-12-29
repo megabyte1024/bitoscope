@@ -3,7 +3,9 @@
  */
 
 #include "hdf5_capture_writer.h"
-#include "hdf5_lock.h"
+#include "hdf5_attribute.h"
+#include "hdf5_file.h"
+#include "hdf5_handle.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -18,13 +20,18 @@
 #include <hdf5.h>
 
 #include "chunk_deflater.h"
+#include "device_edits.h"
+#include "path_text.h"
 #include "read_samples.h"
 
 namespace bitoscope::hdf5 {
 
+using display_text::pathText;
+
 namespace {
 
 using bitoscope::capture::CaptureMetadata;
+using bitoscope::capture::EditsInFile;
 using bitoscope::capture::RawCaptureBuffer;
 using bitoscope::capture::readSamples;
 
@@ -44,7 +51,7 @@ std::optional<bitoscope::capture::ShortReason> sessionShortReason(
     std::span<const bitoscope::hdf5::SessionDeviceCapture> devices) {
   std::optional<bitoscope::capture::ShortReason> reason;
   for (const auto& device : devices) {
-    const auto& shortfall = device.metadata.memory_shortfall;
+    const auto& shortfall = device.metadata.shortfall;
     if (!shortfall) continue;
     if (shortfall->reason == bitoscope::capture::ShortReason::Memory) return shortfall->reason;
     if (!reason || shortfall->reason == bitoscope::capture::ShortReason::StoppedByUser) reason = shortfall->reason;
@@ -62,48 +69,8 @@ uint32_t deflateWorkerCount(const Hdf5WriterOptions& options) {
   return (std::clamp)(std::thread::hardware_concurrency(), 1u, kMaxAutoDeflateWorkers);
 }
 
-class Handle {
- public:
-  using Closer = herr_t (*)(hid_t);
-  Handle() = default;
-  Handle(hid_t id, Closer closer) : id_(id), closer_(closer) {}
-  Handle(const Handle&) = delete;
-  Handle& operator=(const Handle&) = delete;
-  Handle(Handle&& other) noexcept : id_(other.id_), closer_(other.closer_) { other.id_ = -1; }
-  ~Handle() {
-    if (id_ >= 0 && closer_ != nullptr) closer_(id_);
-  }
-  hid_t id() const { return id_; }
-  bool ok() const { return id_ >= 0; }
-  bool close() {
-    const bool good = id_ < 0 || closer_(id_) >= 0;
-    id_ = -1;
-    return good;
-  }
-
- private:
-  hid_t id_ = -1;
-  Closer closer_ = nullptr;
-};
-
 std::unexpected<std::string> fail(std::string_view what) {
   return std::unexpected(std::format("HDF5: {}", what));
-}
-
-template <typename T>
-std::optional<T> readU32LikeAttr(hid_t obj, const char* name, hid_t mem_type) {
-  if (H5Aexists(obj, name) <= 0) return std::nullopt;
-  Handle attr(H5Aopen(obj, name, H5P_DEFAULT), H5Aclose);
-  if (!attr.ok()) return std::nullopt;
-  T value{};
-  if (H5Aread(attr.id(), mem_type, &value) < 0) return std::nullopt;
-  return value;
-}
-
-// WHY: Pass UTF-8, not path::string(): vendored HDF5 widens a Windows name from UTF-8, not the ANSI code page.
-std::string utf8Path(const std::filesystem::path& path) {
-  const std::u8string text = path.u8string();
-  return std::string(reinterpret_cast<const char*>(text.data()), text.size());
 }
 
 template <typename T>
@@ -140,21 +107,14 @@ std::expected<void, std::string> writeStringAttr(hid_t obj, const char* name,
   return {};
 }
 
-std::expected<void, std::string> writeChannel(hid_t channels_group, const RawCaptureBuffer& buffer,
-                                              uint32_t buffer_channel,
-                                              const bitoscope::capture::SavedChannel& saved,
-                                              uint64_t extent_first_sample,
-                                              uint64_t total_samples, uint64_t total_bytes,
-                                              const Hdf5WriterOptions& options) {
-  const hsize_t dims = static_cast<hsize_t>(total_bytes);
-  const hsize_t chunk = static_cast<hsize_t>((std::min)(options.chunk_bytes, total_bytes));
-
+std::expected<Handle, std::string> createDataset(hid_t channels_group, const bitoscope::capture::SavedChannel& saved,
+                                                 hsize_t dims, hsize_t chunk, uint32_t gzip_level) {
   Handle space(H5Screate_simple(1, &dims, nullptr), H5Sclose);
   if (!space.ok()) return fail("cannot create channel dataspace");
   Handle plist(H5Pcreate(H5P_DATASET_CREATE), H5Pclose);
   if (!plist.ok()) return fail("cannot create dataset property list");
   if (H5Pset_chunk(plist.id(), 1, &chunk) < 0) return fail("cannot set chunk size");
-  if (options.gzip_level > 0 && H5Pset_deflate(plist.id(), options.gzip_level) < 0) {
+  if (gzip_level > 0 && H5Pset_deflate(plist.id(), gzip_level) < 0) {
     return fail("cannot enable gzip filter");
   }
 
@@ -167,9 +127,39 @@ std::expected<void, std::string> writeChannel(hid_t channels_group, const RawCap
   if (auto r = writeScalarAttr(dataset.id(), "index", H5T_STD_U32LE, H5T_NATIVE_UINT32,
                                saved.index);
       !r) {
-    return r;
+    return std::unexpected(r.error());
   }
-  if (auto r = writeStringAttr(dataset.id(), "name", saved.name); !r) return r;
+  if (auto r = writeStringAttr(dataset.id(), "name", saved.name); !r) return std::unexpected(r.error());
+  return dataset;
+}
+
+std::expected<void, std::string> writePiece(hid_t dataset, const std::string& channel, hsize_t start,
+                                            std::span<const uint8_t> bytes) {
+  const hsize_t count = bytes.size();
+  const Handle file_space(H5Dget_space(dataset), H5Sclose);
+  if (!file_space.ok() ||
+      H5Sselect_hyperslab(file_space.id(), H5S_SELECT_SET, &start, nullptr, &count, nullptr) < 0) {
+    return fail("cannot select region to write");
+  }
+  const Handle mem_space(H5Screate_simple(1, &count, nullptr), H5Sclose);
+  if (!mem_space.ok()) return fail("cannot create memory dataspace");
+  if (H5Dwrite(dataset, H5T_NATIVE_UINT8, mem_space.id(), file_space.id(), H5P_DEFAULT, bytes.data()) < 0) {
+    return fail(std::format("cannot write channel {} at byte {}", channel, start));
+  }
+  return {};
+}
+
+std::expected<void, std::string> writeChannel(hid_t channels_group, const RawCaptureBuffer& buffer,
+                                              uint32_t buffer_channel,
+                                              const bitoscope::capture::SavedChannel& saved,
+                                              uint64_t extent_first_sample,
+                                              uint64_t total_samples, uint64_t total_bytes,
+                                              const Hdf5WriterOptions& options, const NewFile& file) {
+  const hsize_t chunk = static_cast<hsize_t>((std::min)(options.chunk_bytes, total_bytes));
+  const std::string name = std::to_string(saved.index);
+  const auto dataset = file.withHdf5(
+      [&](FileId) { return createDataset(channels_group, saved, total_bytes, chunk, options.gzip_level); });
+  if (!dataset) return std::unexpected(dataset.error());
 
   std::unique_ptr<ChunkDeflater> deflater;
   std::vector<uint8_t> piece;
@@ -183,10 +173,12 @@ std::expected<void, std::string> writeChannel(hid_t channels_group, const RawCap
   }
   const ChunkDeflater::Sink writeDeflated = [&](uint64_t index, std::span<const uint8_t> deflated) -> std::expected<void, std::string> {
     const hsize_t offset = static_cast<hsize_t>(index * chunk);
-    if (H5Dwrite_chunk(dataset.id(), H5P_DEFAULT, 0, &offset, deflated.size(), deflated.data()) < 0) {
-      return fail(std::format("cannot write channel {} at byte {}", name, offset));
-    }
-    return {};
+    return file.withHdf5([&](FileId) -> std::expected<void, std::string> {
+      if (H5Dwrite_chunk(dataset->id(), H5P_DEFAULT, 0, &offset, deflated.size(), deflated.data()) < 0) {
+        return fail(std::format("cannot write channel {} at byte {}", name, offset));
+      }
+      return {};
+    });
   };
 
   for (uint64_t first = 0; first < total_bytes; first += chunk) {
@@ -209,19 +201,7 @@ std::expected<void, std::string> writeChannel(hid_t channels_group, const RawCap
       deflater->submit(static_cast<size_t>(n));
       continue;
     }
-    const hsize_t start = static_cast<hsize_t>(first);
-    const hsize_t count = static_cast<hsize_t>(n);
-    Handle file_space(H5Dget_space(dataset.id()), H5Sclose);
-    if (!file_space.ok() ||
-        H5Sselect_hyperslab(file_space.id(), H5S_SELECT_SET, &start, nullptr, &count, nullptr) < 0) {
-      return fail("cannot select region to write");
-    }
-    Handle mem_space(H5Screate_simple(1, &count, nullptr), H5Sclose);
-    if (!mem_space.ok()) return fail("cannot create memory dataspace");
-    if (H5Dwrite(dataset.id(), H5T_NATIVE_UINT8, mem_space.id(), file_space.id(), H5P_DEFAULT,
-                 out.data()) < 0) {
-      return fail(std::format("cannot write channel {} at byte {}", name, first));
-    }
+    if (auto r = file.withHdf5([&](FileId) { return writePiece(dataset->id(), name, first, out); }); !r) return r;
   }
   if (deflater) {
     if (auto r = deflater->finish(writeDeflated); !r) return r;
@@ -278,7 +258,6 @@ std::expected<void, std::string> writeView(hid_t group, const bitoscope::capture
   Handle view_group(H5Gcreate2(group, "view", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT), H5Gclose);
   if (!view_group.ok()) return fail("cannot create device's view group");
 
-  // WHY: Absent, not a sentinel: 0 is a legitimate cursor sample.
   if (view.cursors) {
     const uint8_t shown = view.cursors->shown ? 1 : 0;
     if (auto r = writeScalarAttr(view_group.id(), "cursors_shown", H5T_STD_U8LE, H5T_NATIVE_UINT8,
@@ -357,13 +336,9 @@ std::expected<void, std::string> writeView(hid_t group, const bitoscope::capture
   return {};
 }
 
-std::expected<void, std::string> writeDevice(hid_t group, const RawCaptureBuffer& buffer,
-                                             const CaptureMetadata& metadata, int64_t alignment_offset_ps,
-                                             const Hdf5WriterOptions& options) {
-  const bitoscope::capture::CapturePlan& plan = buffer.plan();
-  const uint64_t extent_first_sample = metadata.extent.first_sample;
+std::expected<void, std::string> writeDeviceHead(hid_t group, const bitoscope::capture::CapturePlan& plan,
+                                                 const CaptureMetadata& metadata, int64_t alignment_offset_ps) {
   const uint64_t stored_samples = metadata.extent.count;
-  const uint64_t stored_bytes = (stored_samples + 7) / 8;
 
   if (auto r = writeStringAttr(group, "device", metadata.device); !r) return r;
   if (auto r = writeScalarAttr(group, "alignment_offset_ps", H5T_STD_I64LE, H5T_NATIVE_INT64, alignment_offset_ps);
@@ -390,7 +365,6 @@ std::expected<void, std::string> writeDevice(hid_t group, const RawCaptureBuffer
       !r) {
     return r;
   }
-  // WHY: Omitted, not sentinel-valued: sample index 0 is a legitimate origin or trigger position.
   if (metadata.origin_sample_index) {
     if (auto r = writeScalarAttr(group, "origin_sample_index", H5T_STD_U64LE,
                                  H5T_NATIVE_UINT64, *metadata.origin_sample_index);
@@ -429,29 +403,22 @@ std::expected<void, std::string> writeDevice(hid_t group, const RawCaptureBuffer
       return r;
     }
   }
-  if (metadata.memory_shortfall) {
-    if (auto r = writeStringAttr(group, "short_reason", shortReasonText(metadata.memory_shortfall->reason)); !r) {
+  if (metadata.shortfall) {
+    if (auto r = writeStringAttr(group, "short_reason", shortReasonText(metadata.shortfall->reason)); !r) {
       return r;
     }
-    if (const auto full = metadata.memory_shortfall->memory_full_device) {
+    if (const auto full = metadata.shortfall->memory_full_device) {
       if (auto r = writeScalarAttr(group, "memory_full_device", H5T_STD_U32LE, H5T_NATIVE_UINT32, *full); !r) return r;
     }
   }
 
-  Handle channels(H5Gcreate2(group, "channels", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT),
-                  H5Gclose);
-  if (!channels.ok()) return fail("cannot create device's channels group");
-  for (uint32_t c = 0; c < plan.channels(); ++c) {
-    if (auto r = writeChannel(channels.id(), buffer, c, metadata.channels[c], extent_first_sample,
-                              stored_samples, stored_bytes, options);
-        !r) {
-      return r;
-    }
-    if (options.after_channel) {
-      if (auto r = options.after_channel(c); !r) return r;
-    }
+  if (metadata.trigger_text) {
+    if (auto r = writeStringAttr(group, "trigger_json", *metadata.trigger_text); !r) return r;
   }
+  return {};
+}
 
+std::expected<void, std::string> writeDeviceTail(hid_t group, const CaptureMetadata& metadata) {
   if (auto r = writeDecoderSetup(group, metadata.decoder_setup, metadata.decoder_presentation,
                                  metadata.decoder_versions);
       !r) {
@@ -519,42 +486,87 @@ std::expected<void, std::string> writeDevice(hid_t group, const RawCaptureBuffer
     if (auto r = writeView(group, *metadata.view, metadata.channels.size()); !r) return r;
   }
 
-  if (!channels.close() || !props.close()) return fail("cannot close group");
+  if (!props.close()) return fail("cannot close group");
   return {};
 }
 
-std::expected<void, std::string> writeSessionFile(const std::filesystem::path& temp,
-                                                  std::span<const SessionDeviceCapture> devices,
-                                                  const SessionInfo& session, const Hdf5WriterOptions& options) {
-  const std::string native = utf8Path(temp);
-  Handle file(H5Fcreate(native.c_str(), H5F_ACC_EXCL, H5P_DEFAULT, H5P_DEFAULT), H5Fclose);
-  if (!file.ok()) return fail(std::format("cannot create {}", native));
-  if (auto r = writeScalarAttr(file.id(), "format_version", H5T_STD_U32LE, H5T_NATIVE_UINT32, kFormatVersion); !r) {
-    return r;
-  }
-  if (auto r = writeStringAttr(file.id(), "bit_order", kBitOrder); !r) return r;
-  const auto count = static_cast<uint32_t>(devices.size());
-  if (auto r = writeScalarAttr(file.id(), "device_count", H5T_STD_U32LE, H5T_NATIVE_UINT32, count); !r) return r;
-  const uint8_t locked = session.alignment_locked ? 1 : 0;
-  if (auto r = writeScalarAttr(file.id(), "alignment_locked", H5T_STD_U8LE, H5T_NATIVE_UINT8, locked); !r) return r;
-  if (const auto reason = sessionShortReason(devices)) {
-    if (auto r = writeStringAttr(file.id(), "short_reason", shortReasonText(*reason)); !r) return r;
-  }
-  Handle all(H5Gcreate2(file.id(), "/devices", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT), H5Gclose);
-  if (!all.ok()) return fail("cannot create /devices group");
-  for (uint32_t n = 0; n < count; ++n) {
-    const std::string name = std::to_string(n);
-    Handle group(H5Gcreate2(all.id(), name.c_str(), H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT), H5Gclose);
+struct DeviceGroups {
+  Handle device;
+  Handle channels;
+};
+
+std::expected<EditsInFile, std::string> writeDevice(hid_t devices_group, const std::string& name,
+                                                    const SessionDeviceCapture& device,
+                                                    const Hdf5WriterOptions& options, const NewFile& file) {
+  const CaptureMetadata& metadata = device.metadata;
+  const bitoscope::capture::CapturePlan& plan = device.buffer.plan();
+  auto groups = file.withHdf5([&](FileId) -> std::expected<DeviceGroups, std::string> {
+    Handle group(H5Gcreate2(devices_group, name.c_str(), H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT), H5Gclose);
     if (!group.ok()) return fail(std::format("cannot create /devices/{}", name));
-    const SessionDeviceCapture& device = devices[n];
-    if (auto r = writeDevice(group.id(), device.buffer, device.metadata, device.alignment_offset_ps, options); !r) {
-      return r;
+    if (auto r = writeDeviceHead(group.id(), plan, metadata, device.alignment_offset_ps); !r) {
+      return std::unexpected(r.error());
     }
-    if (!group.close()) return fail("cannot close group");
+    Handle channels(H5Gcreate2(group.id(), "channels", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT), H5Gclose);
+    if (!channels.ok()) return fail("cannot create device's channels group");
+    return DeviceGroups{std::move(group), std::move(channels)};
+  });
+  if (!groups) return std::unexpected(groups.error());
+
+  const uint64_t stored_samples = metadata.extent.count;
+  const uint64_t stored_bytes = (stored_samples + 7) / 8;
+  for (uint32_t c = 0; c < plan.channels(); ++c) {
+    if (auto r = writeChannel(groups->channels.id(), device.buffer, c, metadata.channels[c], metadata.extent.first_sample,
+                              stored_samples, stored_bytes, options, file);
+        !r) {
+      return std::unexpected(r.error());
+    }
+    if (options.after_channel) {
+      if (auto r = options.after_channel(c); !r) return std::unexpected(r.error());
+    }
   }
-  if (!all.close()) return fail("cannot close group");
-  if (!file.close()) return fail("cannot close file (is disk full?)");
-  return {};
+
+  return file.withHdf5([&](FileId) -> std::expected<EditsInFile, std::string> {
+    if (auto r = writeDeviceTail(groups->device.id(), metadata); !r) return std::unexpected(r.error());
+    const EditsInFile edits = editsOf(groups->device.id());
+    if (!groups->channels.close() || !groups->device.close()) return fail("cannot close group");
+    return edits;
+  });
+}
+
+std::expected<Handle, std::string> writeSessionHead(hid_t file, std::span<const SessionDeviceCapture> devices,
+                                                    const SessionInfo& session) {
+  if (auto r = writeScalarAttr(file, "format_version", H5T_STD_U32LE, H5T_NATIVE_UINT32, kFormatVersion); !r) {
+    return std::unexpected(r.error());
+  }
+  if (auto r = writeStringAttr(file, "bit_order", kBitOrder); !r) return std::unexpected(r.error());
+  const auto count = static_cast<uint32_t>(devices.size());
+  if (auto r = writeScalarAttr(file, "device_count", H5T_STD_U32LE, H5T_NATIVE_UINT32, count); !r) {
+    return std::unexpected(r.error());
+  }
+  const uint8_t locked = session.alignment_locked ? 1 : 0;
+  if (auto r = writeScalarAttr(file, "alignment_locked", H5T_STD_U8LE, H5T_NATIVE_UINT8, locked); !r) {
+    return std::unexpected(r.error());
+  }
+  if (const auto reason = sessionShortReason(devices)) {
+    if (auto r = writeStringAttr(file, "short_reason", shortReasonText(*reason)); !r) return std::unexpected(r.error());
+  }
+  Handle all(H5Gcreate2(file, "/devices", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT), H5Gclose);
+  if (!all.ok()) return fail("cannot create /devices group");
+  return all;
+}
+
+std::expected<void, std::string> writeSessionFile(NewFile& file, std::span<const SessionDeviceCapture> devices,
+                                                  const SessionInfo& session, const Hdf5WriterOptions& options,
+                                                  std::vector<EditsInFile>& edits) {
+  auto all = file.withHdf5([&](FileId id) { return writeSessionHead(id, devices, session); });
+  if (!all) return std::unexpected(all.error());
+  for (size_t n = 0; n < devices.size(); ++n) {
+    const auto written = writeDevice(all->id(), std::to_string(n), devices[n], options, file);
+    if (!written) return std::unexpected(written.error());
+    edits.push_back(*written);
+  }
+  if (!all->close()) return fail("cannot close group");
+  return file.close();
 }
 
 }
@@ -562,18 +574,29 @@ std::expected<void, std::string> writeSessionFile(const std::filesystem::path& t
 std::expected<void, std::string> Hdf5CaptureWriter::write(const RawCaptureBuffer& buffer,
                                                           const CaptureMetadata& metadata) {
   const SessionDeviceCapture one{buffer, metadata, 0};
-  return writeSession(std::span<const SessionDeviceCapture>(&one, 1), SessionInfo{});
+  if (auto written = writeSession({&one, 1}, SessionInfo{}); !written) {
+    return std::unexpected(std::move(written.error().why));
+  }
+  return {};
 }
 
-std::expected<void, std::string> Hdf5CaptureWriter::writeSession(std::span<const SessionDeviceCapture> devices,
-                                                                 const SessionInfo& session) {
-  const std::lock_guard<std::recursive_mutex> lock(libraryMutex());
-  if (devices.empty()) return std::unexpected("session file needs at least one device");
+std::expected<Hdf5CaptureWriter::EditsOfDevices, whole_file::NotWritten> Hdf5CaptureWriter::writeSession(
+    std::span<const SessionDeviceCapture> devices, const SessionInfo& session) {
+  EditsOfDevices edits;
+  auto file = writeBeside(devices, session, edits);
+  if (!file) return std::unexpected(std::move(file.error()));
+  if (auto finished = file->finish(options_.existing); !finished) return std::unexpected(std::move(finished.error()));
+  return edits;
+}
+
+std::expected<NewFile, whole_file::NotWritten> Hdf5CaptureWriter::writeBeside(
+    std::span<const SessionDeviceCapture> devices, const SessionInfo& session, EditsOfDevices& edits) const {
+  if (devices.empty()) return std::unexpected(std::string("session file needs at least one device"));
   if (options_.gzip_level > kMaxGzipLevel) {
     return std::unexpected(
         std::format("gzip level {} is not in 0-{}", options_.gzip_level, kMaxGzipLevel));
   }
-  if (options_.chunk_bytes == 0) return std::unexpected("HDF5 chunk size must be at least 1 byte");
+  if (options_.chunk_bytes == 0) return std::unexpected(std::string("HDF5 chunk size must be at least 1 byte"));
 
   for (size_t n = 0; n < devices.size(); ++n) {
     if (auto ok = bitoscope::capture::checkSavable(devices[n].buffer, devices[n].metadata); !ok) {
@@ -586,47 +609,35 @@ std::expected<void, std::string> Hdf5CaptureWriter::writeSession(std::span<const
       path_.has_parent_path() ? path_.parent_path() : std::filesystem::path(".");
   if (!std::filesystem::is_directory(directory, ec)) {
     return std::unexpected(
-        std::format("directory {} does not exist", utf8Path(directory)));
+        std::format("directory {} does not exist", pathText(directory)));
   }
-  if (std::filesystem::exists(path_, ec)) {
-    return std::unexpected(std::format(
-        "{} already exists; remove it or choose another name (nothing was saved)", utf8Path(path_)));
-  }
-  std::filesystem::path temp = path_;
-  temp += ".tmp";
-  if (std::filesystem::exists(temp, ec)) {
-    return std::unexpected(std::format(
-        "{} already exists (leftover of earlier save?); remove it first", utf8Path(temp)));
+  if (options_.existing == whole_file::Existing::Keep && std::filesystem::exists(path_, ec)) {
+    constexpr bool existsAlready = true;
+    return std::unexpected(whole_file::NotWritten(
+        std::format("{} already exists; remove it or choose another name (nothing was saved)", pathText(path_)),
+        existsAlready));
   }
 
-  H5Eset_auto2(H5E_DEFAULT, nullptr, nullptr);
-
-  std::expected<void, std::string> written;
+  auto file = NewFile::beside(path_);
+  if (!file) return file;
   try {
-    written = writeSessionFile(temp, devices, session, options_);
+    if (auto written = writeSessionFile(*file, devices, session, options_, edits); !written) {
+      return std::unexpected(std::move(written.error()));
+    }
   } catch (const std::bad_alloc&) {
-    written = std::unexpected("out of memory while writing capture");
+    return std::unexpected(std::string("out of memory while writing capture"));
   }
-  if (!written) {
-    std::filesystem::remove(temp, ec);
-    return written;
-  }
-
-  std::filesystem::rename(temp, path_, ec);
-  if (ec) {
-    const std::string message = ec.message();
-    std::filesystem::remove(temp, ec);
-    return std::unexpected(
-        std::format("cannot move finished file to {}: {}", utf8Path(path_), message));
-  }
-  return {};
+  return file;
 }
 
 namespace {
 
 std::expected<Handle, std::string> openDeviceGroup(hid_t file, const std::string& native,
                                                    uint32_t device_index) {
-  const auto version = readU32LikeAttr<uint32_t>(file, "format_version", H5T_NATIVE_UINT32);
+  AttributesOf attributes(file);
+  const auto version = attributes.number<uint32_t>("format_version");
+  const auto count = attributes.number<uint32_t>("device_count");
+  if (attributes.problem()) return std::unexpected(*attributes.problem());
   if (!version) {
     return fail(std::format("'{}' is not bitoscope session file: no format_version attribute", native));
   }
@@ -641,7 +652,6 @@ std::expected<Handle, std::string> openDeviceGroup(hid_t file, const std::string
   if (!devices.ok()) return fail(std::format("cannot open /devices group of '{}'", native));
   const std::string name = std::to_string(device_index);
   if (H5Lexists(devices.id(), name.c_str(), H5P_DEFAULT) <= 0) {
-    const auto count = readU32LikeAttr<uint32_t>(file, "device_count", H5T_NATIVE_UINT32);
     return fail(std::format("device {} is out of range: '{}' has {} device{}", device_index, native,
                             count.value_or(0), count.value_or(0) == 1 ? "" : "s"));
   }
@@ -650,133 +660,117 @@ std::expected<Handle, std::string> openDeviceGroup(hid_t file, const std::string
   return group;
 }
 
+std::expected<CaptureInFile, std::string> captureOf(hid_t device, const std::string& native, uint32_t device_index) {
+  AttributesOf attributes(device);
+  const uint64_t stored = attributes.requiredNumber<uint64_t>("sample_count");
+  if (attributes.problem()) return std::unexpected(std::format("device {} of '{}': {}", device_index, native, *attributes.problem()));
+  const uint64_t id_as_reader_takes_it = AttributesOf(device).number<uint64_t>("capture_id").value_or(0);
+  return CaptureInFile{id_as_reader_takes_it, stored};
+}
+
 herr_t visitObject(hid_t, const char*, const H5O_info2_t*, void*) { return 0; }
 
-// WHY: Any header failure below an existing /view is damage: the later unlink loads the same headers.
-bool viewGroupReadable(hid_t device) {
-  Handle view(H5Gopen2(device, "view", H5P_DEFAULT), H5Gclose);
-  return view.ok() &&
-         H5Ovisit3(view.id(), H5_INDEX_NAME, H5_ITER_NATIVE, visitObject, nullptr, H5O_INFO_BASIC) >= 0;
+bool groupReadable(hid_t device, const char* name) {
+  Handle group(H5Gopen2(device, name, H5P_DEFAULT), H5Gclose);
+  return group.ok() &&
+         H5Ovisit3(group.id(), H5_INDEX_NAME, H5_ITER_NATIVE, visitObject, nullptr, H5O_INFO_BASIC) >= 0;
 }
 
-}
-
-std::expected<void, std::string> updateSessionView(const std::filesystem::path& path, uint32_t device_index,
-                                                    const bitoscope::capture::ViewState& view) {
-  const std::lock_guard<std::recursive_mutex> lock(libraryMutex());
-  H5Eset_auto2(H5E_DEFAULT, nullptr, nullptr);
-  const std::string native = utf8Path(path);
-
-  // WHY: Validate read-only first, so a refused update leaves the file byte-identical.
-  uint32_t channel_count = 0;
-  {
-    Handle file(H5Fopen(native.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT), H5Fclose);
-    if (!file.ok()) {
-      return fail(std::format("cannot open '{}': not readable HDF5 file", native));
-    }
-    auto device = openDeviceGroup(file.id(), native, device_index);
-    if (!device) return std::unexpected(device.error());
-    const auto count = readU32LikeAttr<uint32_t>(device->id(), "channel_count", H5T_NATIVE_UINT32);
-    if (!count) {
-      return fail(std::format("device {} of '{}' has no channel_count attribute", device_index, native));
-    }
-    channel_count = *count;
-    if (H5Lexists(device->id(), "view", H5P_DEFAULT) > 0 && !viewGroupReadable(device->id())) {
-      return fail(std::format("view of device {} in '{}' is damaged: use Save as to write new file",
-                              device_index, native));
-    }
+std::expected<void, std::string> removeOldGroup(hid_t device, const char* name, std::string_view shown) {
+  if (H5Lexists(device, name, H5P_DEFAULT) <= 0) return {};
+  if (!groupReadable(device, name)) {
+    return fail(std::format("{} damaged: use Save as to write new file", shown));
   }
-  if (!view.channel_colors.empty() && view.channel_colors.size() != channel_count) {
+  if (H5Ldelete(device, name, H5P_DEFAULT) < 0) return fail(std::format("cannot remove old {} group", name));
+  return {};
+}
+
+std::expected<void, std::string> replaceView(hid_t device, const std::string& native, uint32_t device_index,
+                                             const bitoscope::capture::ViewState& view) {
+  AttributesOf attributes(device);
+  const uint32_t channel_count = attributes.requiredNumber<uint32_t>("channel_count");
+  if (attributes.problem()) return std::unexpected(std::format("device {} of '{}': {}", device_index, native, *attributes.problem()));
+  if (auto r = removeOldGroup(device, "view", std::format("view of device {} in '{}' is", device_index, native)); !r) {
+    return r;
+  }
+  return writeView(device, view, channel_count);
+}
+
+std::expected<void, std::string> checkOneForEachDecoder(const SessionUpdate::Decoders& decoders) {
+  if (!decoders.presentation.empty() && decoders.presentation.size() != decoders.setup.size()) {
     return std::unexpected(std::format(
-        "view state names {} channel color{}, but capture has {} channel{}",
-        view.channel_colors.size(), view.channel_colors.size() == 1 ? "" : "s", channel_count,
-        channel_count == 1 ? "" : "s"));
+        "capture names {} decoder_setup entries but {} decoder presentations: one per entry, or none at all",
+        decoders.setup.size(), decoders.presentation.size()));
   }
-  if (auto r = checkChannelNameCount(view, channel_count); !r) return r;
-
-  // WHY: Unlink the old /view, never rewrite the file: the file never shrinks, accepted to avoid a full rewrite.
-  Handle file(H5Fopen(native.c_str(), H5F_ACC_RDWR, H5P_DEFAULT), H5Fclose);
-  if (!file.ok()) {
-    return fail(std::format("cannot reopen '{}' for writing", native));
+  if (!decoders.versions.empty() && decoders.versions.size() != decoders.setup.size()) {
+    return std::unexpected(std::format(
+        "capture names {} decoder_setup entries but {} decoder versions: one per entry, or none at all",
+        decoders.setup.size(), decoders.versions.size()));
   }
-  auto device = openDeviceGroup(file.id(), native, device_index);
-  if (!device) return std::unexpected(device.error());
-  if (H5Lexists(device->id(), "view", H5P_DEFAULT) > 0) {
-    if (H5Ldelete(device->id(), "view", H5P_DEFAULT) < 0) {
-      return fail(std::format("cannot remove old view group of device {} of '{}'", device_index, native));
-    }
-  }
-  if (auto r = writeView(device->id(), view, channel_count); !r) return r;
-  if (!device->close()) return fail("cannot close group");
-  if (!file.close()) return fail(std::format("cannot close '{}' (is disk full?)", native));
   return {};
 }
 
-std::expected<void, std::string> updateSessionDecoders(
-    const std::filesystem::path& path, uint32_t device_index,
-    std::span<const std::pair<std::string, std::string>> decoder_setup, const Hdf5WriterOptions& options) {
-  return updateSessionDecoders(path, device_index, decoder_setup, {}, options);
+std::expected<void, std::string> replaceDecoders(hid_t device, const std::string& native, uint32_t device_index,
+                                                 const SessionUpdate::Decoders& decoders) {
+  if (auto r = checkOneForEachDecoder(decoders); !r) return r;
+  if (auto r = removeOldGroup(device, "decoder_setup",
+                              std::format("decoders of device {} in '{}' are", device_index, native));
+      !r) {
+    return r;
+  }
+  return writeDecoderSetup(device, decoders.setup, decoders.presentation, decoders.versions);
 }
 
-std::expected<void, std::string> updateSessionDecoders(
-    const std::filesystem::path& path, uint32_t device_index,
-    std::span<const std::pair<std::string, std::string>> decoder_setup,
-    std::span<const std::string> decoder_presentation, const Hdf5WriterOptions& options) {
-  return updateSessionDecoders(path, device_index, decoder_setup, decoder_presentation, {}, options);
+bool replacesUnknown(uint32_t known, uint32_t before, uint32_t after) { return before != known && before != after; }
+
 }
 
-std::expected<void, std::string> updateSessionDecoders(
-    const std::filesystem::path& path, uint32_t device_index,
-    std::span<const std::pair<std::string, std::string>> decoder_setup,
-    std::span<const std::string> decoder_presentation,
-    std::span<const bitoscope::capture::DecoderVersions> decoder_versions,
-    const Hdf5WriterOptions& options) {
-  const std::lock_guard<std::recursive_mutex> lock(libraryMutex());
-  H5Eset_auto2(H5E_DEFAULT, nullptr, nullptr);
-  const std::string native = utf8Path(path);
-  if (options.gzip_level > kMaxGzipLevel) {
-    return std::unexpected(std::format("gzip level {} is not in 0-{}", options.gzip_level, kMaxGzipLevel));
-  }
-  if (options.chunk_bytes == 0) return std::unexpected("HDF5 chunk size must be at least 1 byte");
+std::expected<EditsInFile, NotUpdated> updateSession(const std::filesystem::path& path, uint32_t device_index,
+                                                     const SessionUpdate& update,
+                                                     const std::optional<KnownDevice>& known) {
+  using Reason = NotUpdated::Reason;
+  const std::string native = pathText(path);
+  Reason reason = Reason::Failed;
+  EditsInFile after;
+  const auto changed = changeFile(path, [&](hid_t file) -> std::expected<void, std::string> {
+    const auto refused = [&reason](Reason because, std::string why) {
+      reason = because;
+      return std::unexpected(std::move(why));
+    };
+    reason = Reason::Failed;
+    const auto device = openDeviceGroup(file, native, device_index);
+    if (!device) return refused(known ? Reason::HoldsOther : Reason::Failed, device.error());
+    if (known) {
+      const auto held = captureOf(device->id(), native, device_index);
+      if (!held) return std::unexpected(held.error());
+      if (*held != known->capture) return refused(Reason::HoldsOther, std::format("'{}' holds other capture now", native));
+    }
 
-  {
-    Handle file(H5Fopen(native.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT), H5Fclose);
-    if (!file.ok()) {
-      return fail(std::format("cannot open '{}': not readable HDF5 file", native));
+    const EditsInFile before = editsOf(device->id());
+    if (update.view != nullptr) {
+      if (auto r = replaceView(device->id(), native, device_index, *update.view); !r) return r;
     }
-    auto device = openDeviceGroup(file.id(), native, device_index);
-    if (!device) return std::unexpected(device.error());
-    if (!decoder_presentation.empty() && decoder_presentation.size() != decoder_setup.size()) {
-      return std::unexpected(std::format(
-          "capture names {} decoder_setup entries but {} decoder presentations: one per entry, or none at all",
-          decoder_setup.size(), decoder_presentation.size()));
+    if (update.decoders) {
+      if (auto r = replaceDecoders(device->id(), native, device_index, *update.decoders); !r) return r;
     }
-    if (!decoder_versions.empty() && decoder_versions.size() != decoder_setup.size()) {
-      return std::unexpected(std::format(
-          "capture names {} decoder_setup entries but {} decoder versions: one per entry, or none at all",
-          decoder_setup.size(), decoder_versions.size()));
+    after = editsOf(device->id());
+    if (known && known->edits &&
+        (replacesUnknown(known->edits->view, before.view, after.view) ||
+         replacesUnknown(known->edits->decoders, before.decoders, after.decoders))) {
+      return refused(Reason::ChangedMeanwhile, std::format("'{}' was changed meanwhile", native));
     }
+    return {};
+  });
+  if (changed) return after;
+  switch (changed.error().by) {
+    case NotChanged::By::Disk:
+      return std::unexpected(NotUpdated{changed.error().why, Reason::Failed});
+    case NotChanged::By::ReplacedMeanwhile:
+      return std::unexpected(NotUpdated{changed.error().why, Reason::ChangedMeanwhile});
+    case NotChanged::By::Change:
+      break;
   }
-
-  Handle file(H5Fopen(native.c_str(), H5F_ACC_RDWR, H5P_DEFAULT), H5Fclose);
-  if (!file.ok()) {
-    return fail(std::format("cannot reopen '{}' for writing", native));
-  }
-  auto device = openDeviceGroup(file.id(), native, device_index);
-  if (!device) return std::unexpected(device.error());
-  if (H5Lexists(device->id(), "decoder_setup", H5P_DEFAULT) > 0) {
-    if (H5Ldelete(device->id(), "decoder_setup", H5P_DEFAULT) < 0) {
-      return fail(std::format("cannot remove old decoder_setup group of device {} of '{}'", device_index, native));
-    }
-  }
-  try {
-    if (auto r = writeDecoderSetup(device->id(), decoder_setup, decoder_presentation, decoder_versions); !r) return r;
-  } catch (const std::bad_alloc&) {
-    return std::unexpected("out of memory while writing decoder setup");
-  }
-  if (!device->close()) return fail("cannot close group");
-  if (!file.close()) return fail(std::format("cannot close '{}' (is disk full?)", native));
-  return {};
+  return std::unexpected(NotUpdated{changed.error().why, reason});
 }
 
 }

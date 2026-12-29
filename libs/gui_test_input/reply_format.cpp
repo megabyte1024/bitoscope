@@ -83,8 +83,38 @@ std::string captureReply(const std::vector<SessionCapture>& captures) {
   return out;
 }
 
+std::string triggerReply(const std::vector<SessionTrigger>& triggers) {
+  const auto listed = [](const auto& items, const auto& one) {
+    std::string out = "[";
+    for (const auto& item : items) out += std::format("{}{}", out.size() > 1 ? "," : "", one(item));
+    return std::format("{}]", out);
+  };
+  const auto diagramText = [&](const SessionTrigger::Diagram& diagram) {
+    return std::format("{{\"rows\":{},\"help\":{},\"tip\":{},\"problem\":{},\"ghost\":{},\"graph\":{}}}",
+                       listed(diagram.rows, jsonString), jsonString(diagram.help), jsonString(diagram.tip),
+                       jsonString(diagram.problem), diagram.ghost,
+                       listed(diagram.graph, jsonString));
+  };
+  const auto takeText = [&](const SessionTrigger::Take& take) {
+    return std::format("{{\"lines\":{},\"text\":{},\"ready\":{}}}", listed(take.lines, jsonString),
+                       jsonString(take.text), take.ready);
+  };
+  return okReply(listed(triggers, [&](const SessionTrigger& trigger) {
+    return std::format("{{\"session\":{},\"trigger\":{},\"sentence\":{},\"unsaved\":{},\"list\":{},\"matches\":{},"
+                       "\"counts\":{},\"waits\":{},\"note\":{},\"status\":{},\"diagram\":{},\"take\":{},\"place\":{},"
+                       "\"problems\":{},\"items\":{}}}",
+                       jsonString(trigger.name), jsonString(trigger.text), listed(trigger.sentence, jsonString),
+                       trigger.unsaved, listed(trigger.listed, jsonString),
+                       listed(trigger.matches, jsonString), listed(trigger.counts, jsonString),
+                       trigger.waitsAt ? std::to_string(*trigger.waitsAt) : std::string("null"),
+                       listed(trigger.note, jsonString), jsonString(trigger.status),
+                       trigger.diagram ? diagramText(*trigger.diagram) : std::string("null"),
+                       trigger.take ? takeText(*trigger.take) : std::string("null"), jsonString(trigger.place),
+                       listed(trigger.problems, jsonString), listed(trigger.items, jsonString));
+  }));
+}
+
 std::string mouseCursorName(std::int32_t cursor) {
-  // WHY: Order is Dear ImGui's ImGuiMouseCursor numbering, None (-1) first; a version bump may renumber it.
   static constexpr std::array<std::string_view, 12> kNames{
     "none", "arrow", "text-input", "resize-all", "resize-ns", "resize-ew", "resize-nesw", "resize-nwse",
     "hand", "wait", "progress", "not-allowed"};
@@ -139,8 +169,9 @@ std::string frameTimesReply(const FrameTimesSummary& summary, std::string_view p
   } else {
     out += "null";
   }
-  out += std::format(",\"presentMode\":{},\"spanUs\":{},\"periodUs\":{},\"workUs\":{},\"phasesUs\":{{",
-                     jsonString(presentMode), us(summary.spanNs), stats(summary.period), stats(summary.work));
+  out += std::format(",\"presentMode\":{},\"spanUs\":{},\"roundUs\":{},\"periodUs\":{},\"workUs\":{},\"phasesUs\":{{",
+                     jsonString(presentMode), us(summary.spanNs), us(summary.longestRoundNs), stats(summary.period),
+                     stats(summary.work));
   for (std::size_t phase = 0; phase < kFramePhaseCount; ++phase) {
     out += std::format("{}\"{}\":{}", phase == 0 ? "" : ",", framePhaseName(static_cast<FramePhase>(phase)),
                        stats(summary.phases[phase]));

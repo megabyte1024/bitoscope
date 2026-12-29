@@ -31,11 +31,13 @@ enum class Icon {
   Open,
   Pin,
   Properties,
+  Repeat,
   Save,
   Signal,
   Start,
   Stop,
   Theme,
+  Trigger,
   TriggerRising,
   TriggerHigh,
   TriggerFalling,
@@ -46,7 +48,7 @@ enum class Icon {
   ZoomIn,
   ZoomOut,
 };
-inline constexpr std::size_t kIconCount = 26;
+inline constexpr std::size_t kIconCount = 28;
 static_assert(static_cast<std::size_t>(Icon::ZoomOut) + 1 == kIconCount);
 
 std::string_view iconFileName(Icon icon);

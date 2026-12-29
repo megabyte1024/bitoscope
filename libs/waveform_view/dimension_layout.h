@@ -35,7 +35,6 @@ struct Vertex {
   double y = 0.0;
 };
 
-// WHY: Return corners clockwise on screen: Dear ImGui draws the anti-aliased fringe only for clockwise points.
 std::array<Vertex, 3> arrowVertices(const ArrowTriangle& arrow);
 
 ArrowTriangle arrowTriangle(double tipX, double y, int direction, int lengthPx, int widthPx);

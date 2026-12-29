@@ -1,0 +1,2923 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:bitoscope:trigger:1",
+  "title": "bitoscope trigger file",
+  "description": "Trigger is row of steps that happen in order, each one at least one sample after step before it. Keys 'while' and 'without' of step hold on every sample since step before it completed, and 'within' and 'not_before' limit time since then. First step counts from Run, and begins anew whenever its 'while' or 'without' is broken. Step that asks for level, quiet or interval 'longer_than' or 'for' some time fires as soon as that time has passed, without waiting for its end; time counts from step before when nothing began since. Trigger fires when last step completes; steps name lines that 'lines' maps to device channels. Step 'decoded' waits for items that decoder of 'decoders' shows in its lane; names of its rows, channels and options are its own, and wrong one is answered with list of right ones.",
+  "type": "object",
+  "properties": {
+    "bitoscope_trigger": {
+      "description": "Format version of this file, write 1.",
+      "const": 1
+    },
+    "name": {
+      "description": "Short name of trigger, such as \"Flash clock stops\".",
+      "type": "string"
+    },
+    "note": {
+      "description": "Remarks for reader of file, such as \"watch reset after power on\".",
+      "type": "string"
+    },
+    "lines": {
+      "description": "Names of lines and device channel of each, 0 to 31, such as {\"CLK\": 0, \"CS\": 1}. Every line name used in steps has to be listed here (schema cannot check that); unused names are allowed.",
+      "type": "object",
+      "maxProperties": 32,
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 31
+      }
+    },
+    "decoders": {
+      "description": "Decoders by name you choose (not empty; schema cannot check that), such as {\"flash\": {\"decoder\": \"spi\", \"clk\": \"CLK\", \"mosi\": \"MOSI\"}}. Beside 'decoder', 'inputs' and 'options' each key is channel of decoder and its value line name, or input of decoder and its value output of other decoder, such as {\"decoder\": \"spi_nor_flash\", \"in\": \"bus.transfers\"}; channels, inputs and options are named as for -P of bitoscope_cli. Decoders may not read each other in circle (schema cannot check that).",
+      "type": "object",
+      "maxProperties": 32,
+      "additionalProperties": {
+        "$ref": "#/$defs/decoder"
+      }
+    },
+    "steps": {
+      "description": "Steps in order, 1 to 8, such as [{\"wait\": \"1 ms\"}]. Key may not be given twice in one object (schema cannot check that).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/step"
+      },
+      "minItems": 1,
+      "maxItems": 8
+    }
+  },
+  "required": [
+    "bitoscope_trigger",
+    "lines",
+    "steps"
+  ],
+  "additionalProperties": false,
+  "examples": [
+    {
+      "bitoscope_trigger": 1,
+      "name": "Flash clock stops",
+      "note": "JSON has no comments, so remarks go here",
+      "lines": {
+        "RESET": 4,
+        "CS": 1,
+        "CLK": 0
+      },
+      "steps": [
+        {
+          "pulse": "RESET",
+          "level": "low",
+          "shorter_than": "10 us"
+        },
+        {
+          "edge": "CS",
+          "direction": "falling",
+          "within": "5 ms"
+        },
+        {
+          "quiet": "CLK",
+          "for": "200 us",
+          "while": {
+            "CS": "low"
+          }
+        }
+      ]
+    },
+    {
+      "bitoscope_trigger": 1,
+      "name": "SPI transfer is not 8 clocks",
+      "lines": {
+        "CS": 0,
+        "CLK": 1
+      },
+      "steps": [
+        {
+          "edge_count": "CLK",
+          "direction": "rising",
+          "outside": [
+            8,
+            8
+          ],
+          "while_level": {
+            "CS": "low"
+          }
+        }
+      ]
+    },
+    {
+      "bitoscope_trigger": 1,
+      "name": "Bus write of 0x3F breaks setup time",
+      "lines": {
+        "WR": 0,
+        "D0": 1,
+        "D1": 2,
+        "D2": 3,
+        "D3": 4,
+        "D4": 5,
+        "D5": 6
+      },
+      "steps": [
+        {
+          "edge": "WR",
+          "direction": "falling",
+          "value": {
+            "bus": [
+              "D0",
+              "D1",
+              "D2",
+              "D3",
+              "D4",
+              "D5"
+            ],
+            "is": "0x3F"
+          }
+        },
+        {
+          "setup_hold": "WR",
+          "direction": "rising",
+          "data": [
+            "D0",
+            "D1",
+            "D2",
+            "D3",
+            "D4",
+            "D5"
+          ],
+          "setup": "20 ns",
+          "hold": "10 ns",
+          "within": "1 us"
+        }
+      ]
+    },
+    {
+      "bitoscope_trigger": 1,
+      "name": "Flash is asked for its ID and clock stops",
+      "lines": {
+        "CS": 1,
+        "CLK": 0,
+        "MOSI": 2
+      },
+      "decoders": {
+        "flash": {
+          "decoder": "spi",
+          "cs": "CS",
+          "clk": "CLK",
+          "mosi": "MOSI"
+        }
+      },
+      "steps": [
+        {
+          "edge": "CS",
+          "direction": "falling"
+        },
+        {
+          "decoded": "flash",
+          "row": "MOSI",
+          "items": [
+            "9F",
+            "??",
+            "??",
+            "??"
+          ],
+          "start": "first",
+          "while": {
+            "CS": "low"
+          }
+        },
+        {
+          "quiet": "CLK",
+          "for": "200 us",
+          "while": {
+            "CS": "low"
+          }
+        }
+      ]
+    },
+    {
+      "bitoscope_trigger": 1,
+      "name": "Value of 24 bit converter is out of range",
+      "lines": {
+        "CS": 3,
+        "SCLK": 4,
+        "DOUT": 5
+      },
+      "decoders": {
+        "adc": {
+          "decoder": "spi",
+          "cs": "CS",
+          "clk": "SCLK",
+          "miso": "DOUT",
+          "options": {
+            "wordsize": 8
+          }
+        }
+      },
+      "steps": [
+        {
+          "edge": "CS",
+          "direction": "falling"
+        },
+        {
+          "decoded": "adc",
+          "row": "MISO",
+          "number_of": 3,
+          "signed": true,
+          "above": 100000,
+          "start": "first",
+          "while": {
+            "CS": "low"
+          }
+        }
+      ]
+    },
+    {
+      "bitoscope_trigger": 1,
+      "name": "Flash is asked for its ID",
+      "lines": {
+        "CS": 1,
+        "CLK": 0,
+        "MOSI": 2,
+        "MISO": 3
+      },
+      "decoders": {
+        "bus": {
+          "decoder": "spi",
+          "cs": "CS",
+          "clk": "CLK",
+          "mosi": "MOSI",
+          "miso": "MISO"
+        },
+        "flash": {
+          "decoder": "spi_nor_flash",
+          "in": "bus.transfers"
+        }
+      },
+      "steps": [
+        {
+          "decoded": "flash",
+          "row": "Fields",
+          "items": [
+            "Opcode 9F"
+          ]
+        }
+      ]
+    },
+    {
+      "bitoscope_trigger": 1,
+      "name": "Packet begins with 01",
+      "lines": {
+        "RX": 4
+      },
+      "decoders": {
+        "link": {
+          "decoder": "uart",
+          "rx": "RX",
+          "options": {
+            "baudrate": 115200
+          }
+        },
+        "packets": {
+          "decoder": "cobs",
+          "in": "link.rx"
+        }
+      },
+      "steps": [
+        {
+          "decoded": "packets",
+          "row": "Data",
+          "items": [
+            "Delimiter",
+            "01"
+          ]
+        }
+      ]
+    }
+  ],
+  "$defs": {
+    "line_name": {
+      "description": "Name listed under 'lines', such as \"CS\".",
+      "type": "string"
+    },
+    "line_or_output": {
+      "description": "Name listed under 'lines', such as \"CS\", or output of other decoder, such as \"bus.transfers\".",
+      "type": "string"
+    },
+    "direction": {
+      "enum": [
+        "rising",
+        "falling",
+        "either"
+      ]
+    },
+    "level": {
+      "enum": [
+        "low",
+        "high"
+      ]
+    },
+    "time": {
+      "description": "Time is text: number, optional space, unit ps, ns, us, ms, s, min or h; decimal point is '.', thousands are grouped only with apostrophe, and time finer than 1 ps is refused.",
+      "type": "string",
+      "pattern": "^[ \\t\\r\\n]*(?=[.']*[0-9])(?:[0-9']*(?:\\.[0']*)?[ \\t\\r\\n]*ps|[0-9']*(?:\\.'*(?:[0-9]'*){0,3}(?:0'*)*)?[ \\t\\r\\n]*ns|[0-9']*(?:\\.'*(?:[0-9]'*){0,6}(?:0'*)*)?[ \\t\\r\\n]*us|[0-9']*(?:\\.'*(?:[0-9]'*){0,9}(?:0'*)*)?[ \\t\\r\\n]*ms|[0-9']*(?:\\.'*(?:[0-9]'*){0,12}(?:0'*)*)?[ \\t\\r\\n]*s|[0-9']*(?:\\.[0-9']*)?[ \\t\\r\\n]*min|[0-9']*(?:\\.[0-9']*)?[ \\t\\r\\n]*h)[ \\t\\r\\n]*$"
+    },
+    "nonzero_time": {
+      "description": "Time is text: number, optional space, unit ps, ns, us, ms, s, min or h; decimal point is '.', thousands are grouped only with apostrophe, and time finer than 1 ps is refused.",
+      "type": "string",
+      "pattern": "^[ \\t\\r\\n]*(?=[.']*[0-9])(?=[0.']*[1-9])(?:[0-9']*(?:\\.[0']*)?[ \\t\\r\\n]*ps|[0-9']*(?:\\.'*(?:[0-9]'*){0,3}(?:0'*)*)?[ \\t\\r\\n]*ns|[0-9']*(?:\\.'*(?:[0-9]'*){0,6}(?:0'*)*)?[ \\t\\r\\n]*us|[0-9']*(?:\\.'*(?:[0-9]'*){0,9}(?:0'*)*)?[ \\t\\r\\n]*ms|[0-9']*(?:\\.'*(?:[0-9]'*){0,12}(?:0'*)*)?[ \\t\\r\\n]*s|[0-9']*(?:\\.[0-9']*)?[ \\t\\r\\n]*min|[0-9']*(?:\\.[0-9']*)?[ \\t\\r\\n]*h)[ \\t\\r\\n]*$"
+    },
+    "number": {
+      "description": "Whole number from 0 to 4'294'967'295 written without decimal point, or hex number as text, such as 63 or \"0x3F\".",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        {
+          "type": "string",
+          "pattern": "^0[xX]'*(?:0'*)*(?:[0-9a-fA-F]'*){1,8}$"
+        }
+      ]
+    },
+    "nonzero_number": {
+      "description": "Whole number from 0 to 4'294'967'295 written without decimal point, or hex number as text, such as 63 or \"0x3F\".",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        {
+          "type": "string",
+          "pattern": "^0[xX](?=[0']*[1-9a-fA-F])'*(?:0'*)*(?:[0-9a-fA-F]'*){1,8}$"
+        }
+      ]
+    },
+    "limit": {
+      "description": "Whole number written without decimal point, or hex number as text, such as -63 or \"0x3F\".",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": -9223372036854775808,
+          "maximum": 9223372036854775807
+        },
+        {
+          "type": "string",
+          "pattern": "^0[xX]'*(?:0'*)*(?:[0-7]'*(?:[0-9a-fA-F]'*){15}|(?:[0-9a-fA-F]'*){1,15})$"
+        }
+      ]
+    },
+    "item_text": {
+      "type": "string",
+      "pattern": "^(?=[ ,]*[^ ,])[^\\x00-\\x1F\\x7F]+$",
+      "maxLength": 1000
+    },
+    "decoder_name": {
+      "description": "Name listed under 'decoders', such as \"flash\".",
+      "type": "string"
+    },
+    "decoder": {
+      "type": "object",
+      "properties": {
+        "decoder": {
+          "description": "Kind of decoder, such as \"spi\", \"i2c\" or \"uart\".",
+          "type": "string",
+          "pattern": "^[^\\x00-\\x1F\\x7F]+$"
+        },
+        "inputs": {
+          "description": "Inputs of decoder and outputs that they read, such as {\"in\": \"bus.transfers\"}; same as writing them beside channels, and needed only when line has name of output.",
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "\\.[^.]+$"
+          }
+        },
+        "options": {
+          "description": "Options of decoder that differ from its defaults, such as {\"cpol\": 1, \"wordsize\": 16}; decoder checks names and values.",
+          "type": "object",
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "decoder"
+      ],
+      "additionalProperties": {
+        "$ref": "#/$defs/line_or_output"
+      }
+    },
+    "edge_step": {
+      "type": "object",
+      "properties": {
+        "edge": {
+          "description": "Fires at edge. Line name together with 'direction', such as \"CS\", or object of line names and edges of which any one counts, such as {\"WR\": \"falling\", \"OE\": \"falling\"}.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/line_name"
+            },
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/direction"
+              },
+              "minProperties": 1
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/direction"
+                }
+              },
+              "minItems": 1,
+              "maxItems": 32
+            }
+          ]
+        },
+        "direction": {
+          "description": "Edge that counts: rising, falling or either; only when 'edge' is one line name.",
+          "$ref": "#/$defs/direction"
+        },
+        "all_within": {
+          "description": "All listed edges have to happen within this time of each other, such as \"5 ns\"; \"0 ns\" is same sample.",
+          "$ref": "#/$defs/time"
+        },
+        "levels": {
+          "description": "Levels that hold at edge, such as {\"CS\": \"low\"}.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/level"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/level"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        },
+        "value": {
+          "description": "Number on several lines, such as {\"bus\": [\"A0\", \"A1\", \"A2\"], \"is\": 5}; takes exactly one comparison. Comparison that no value of bus, or every one, can meet is refused (schema cannot check that).",
+          "type": "object",
+          "properties": {
+            "bus": {
+              "description": "Lines of number, lowest bit first, 1 to 32, such as [\"A0\", \"A1\"].",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/line_name"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/line_name"
+                  },
+                  "minItems": 1,
+                  "maxItems": 32
+                }
+              ]
+            },
+            "is": {
+              "description": "Bus equals this number, such as 5 or \"0x3F\".",
+              "$ref": "#/$defs/number"
+            },
+            "is_not": {
+              "description": "Bus differs from this number, such as 5 or \"0x3F\".",
+              "$ref": "#/$defs/number"
+            },
+            "from": {
+              "description": "Bus is from this number to 'to', such as 2; needs 'to', and may not be above it (schema cannot check that).",
+              "$ref": "#/$defs/number"
+            },
+            "not_from": {
+              "description": "Bus is outside this number to 'not_to', such as 2; needs 'not_to', and may not be above it.",
+              "$ref": "#/$defs/number"
+            },
+            "below": {
+              "description": "Bus is below this number, such as 16 or \"0x10\"; above 0.",
+              "$ref": "#/$defs/nonzero_number"
+            },
+            "above": {
+              "description": "Bus is above this number, such as 16 or \"0x10\".",
+              "$ref": "#/$defs/number"
+            },
+            "to": {
+              "description": "Highest number of range that 'from' begins, such as 9.",
+              "$ref": "#/$defs/number"
+            },
+            "not_to": {
+              "description": "Highest number of range that 'not_from' begins, such as 9.",
+              "$ref": "#/$defs/number"
+            }
+          },
+          "required": [
+            "bus"
+          ],
+          "dependentRequired": {
+            "from": [
+              "to"
+            ],
+            "not_from": [
+              "not_to"
+            ],
+            "to": [
+              "from"
+            ],
+            "not_to": [
+              "not_from"
+            ]
+          },
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "not": {
+                "required": [
+                  "is",
+                  "is_not"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "is",
+                  "from"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "is",
+                  "not_from"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "is",
+                  "below"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "is",
+                  "above"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "is_not",
+                  "from"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "is_not",
+                  "not_from"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "is_not",
+                  "below"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "is_not",
+                  "above"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "from",
+                  "not_from"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "from",
+                  "below"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "from",
+                  "above"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "not_from",
+                  "below"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "not_from",
+                  "above"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "below",
+                  "above"
+                ]
+              }
+            },
+            {
+              "anyOf": [
+                {
+                  "required": [
+                    "is"
+                  ]
+                },
+                {
+                  "required": [
+                    "is_not"
+                  ]
+                },
+                {
+                  "required": [
+                    "from"
+                  ]
+                },
+                {
+                  "required": [
+                    "not_from"
+                  ]
+                },
+                {
+                  "required": [
+                    "below"
+                  ]
+                },
+                {
+                  "required": [
+                    "above"
+                  ]
+                }
+              ]
+            },
+            {
+              "not": {
+                "required": [
+                  "to",
+                  "not_to"
+                ]
+              }
+            }
+          ]
+        },
+        "read_after": {
+          "description": "Levels and value are read this time after edge, such as \"20 ns\"; at most 9'223'372'036'854'775'807 ps (schema cannot check that).",
+          "$ref": "#/$defs/time"
+        },
+        "read_before": {
+          "description": "Levels and value are read this time before edge, such as \"20 ns\"; at most 9'223'372'036'854'775'807 ps (schema cannot check that).",
+          "$ref": "#/$defs/time"
+        },
+        "within": {
+          "description": "Step completes at most this long after step before (for first step: after Run), such as \"5 ms\". It may not be shorter than time step itself takes, nor than 'not_before' (schema cannot check that).",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "not_before": {
+          "description": "Step completes at least this long after step before, such as \"1 us\"; state that lasts, such as 'quiet', completes it at that time when it began earlier. May not be above 'within' (schema cannot check that).",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "while": {
+          "description": "Levels that hold all time since step before, such as {\"CS\": \"low\"}.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/level"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/level"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        },
+        "without": {
+          "description": "Edges that may not happen since step before, such as {\"SDA\": \"either\"}.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/direction"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/direction"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        }
+      },
+      "required": [
+        "edge"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "edge": {
+                "type": "string"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "direction"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "direction"
+              ]
+            }
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "read_after",
+              "read_before"
+            ]
+          }
+        }
+      ]
+    },
+    "pulse_step": {
+      "type": "object",
+      "properties": {
+        "pulse": {
+          "description": "Line whose pulse is measured, such as \"RESET\"; needs 'level' and width.",
+          "$ref": "#/$defs/line_name"
+        },
+        "level": {
+          "description": "Level of pulse: low or high.",
+          "$ref": "#/$defs/level"
+        },
+        "shorter_than": {
+          "description": "Lasted less than this time, such as \"10 us\".",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "longer_than": {
+          "description": "Lasts more than this time, such as \"200 us\"; fires when time has passed, not at end.",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "between": {
+          "description": "Lasted from first time to second one, such as [\"1 us\", \"2 us\"]; first may not be above second (schema cannot check that).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonzero_time"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "outside": {
+          "description": "Lasted less than first time or more than second one, such as [\"1 us\", \"2 us\"]; first may not be above second (schema cannot check that).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonzero_time"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "within": {
+          "description": "Step completes at most this long after step before (for first step: after Run), such as \"5 ms\". It may not be shorter than time step itself takes, nor than 'not_before' (schema cannot check that).",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "not_before": {
+          "description": "Step completes at least this long after step before, such as \"1 us\"; state that lasts, such as 'quiet', completes it at that time when it began earlier. May not be above 'within' (schema cannot check that).",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "while": {
+          "description": "Levels that hold all time since step before, such as {\"CS\": \"low\"}.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/level"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/level"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        },
+        "without": {
+          "description": "Edges that may not happen since step before, such as {\"SDA\": \"either\"}.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/direction"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/direction"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        }
+      },
+      "required": [
+        "pulse",
+        "level"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "shorter_than",
+              "longer_than"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "shorter_than",
+              "between"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "shorter_than",
+              "outside"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "longer_than",
+              "between"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "longer_than",
+              "outside"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "between",
+              "outside"
+            ]
+          }
+        },
+        {
+          "anyOf": [
+            {
+              "required": [
+                "shorter_than"
+              ]
+            },
+            {
+              "required": [
+                "longer_than"
+              ]
+            },
+            {
+              "required": [
+                "between"
+              ]
+            },
+            {
+              "required": [
+                "outside"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "interval_step": {
+      "type": "object",
+      "properties": {
+        "interval": {
+          "description": "Line whose time from one edge to next one of same direction is measured, such as \"CLK\"; needs 'direction' and width. 'longer_than' needs no first edge, so line that stands still is found.",
+          "$ref": "#/$defs/line_name"
+        },
+        "direction": {
+          "description": "Edge that counts: rising, falling or either.",
+          "$ref": "#/$defs/direction"
+        },
+        "shorter_than": {
+          "description": "Lasted less than this time, such as \"10 us\".",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "longer_than": {
+          "description": "Lasts more than this time, such as \"200 us\"; fires when time has passed, not at end.",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "between": {
+          "description": "Lasted from first time to second one, such as [\"1 us\", \"2 us\"]; first may not be above second (schema cannot check that).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonzero_time"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "outside": {
+          "description": "Lasted less than first time or more than second one, such as [\"1 us\", \"2 us\"]; first may not be above second (schema cannot check that).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonzero_time"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "within": {
+          "description": "Step completes at most this long after step before (for first step: after Run), such as \"5 ms\". It may not be shorter than time step itself takes, nor than 'not_before' (schema cannot check that).",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "not_before": {
+          "description": "Step completes at least this long after step before, such as \"1 us\"; state that lasts, such as 'quiet', completes it at that time when it began earlier. May not be above 'within' (schema cannot check that).",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "while": {
+          "description": "Levels that hold all time since step before, such as {\"CS\": \"low\"}.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/level"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/level"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        },
+        "without": {
+          "description": "Edges that may not happen since step before, such as {\"SDA\": \"either\"}.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/direction"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/direction"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        }
+      },
+      "required": [
+        "interval",
+        "direction"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "shorter_than",
+              "longer_than"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "shorter_than",
+              "between"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "shorter_than",
+              "outside"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "longer_than",
+              "between"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "longer_than",
+              "outside"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "between",
+              "outside"
+            ]
+          }
+        },
+        {
+          "anyOf": [
+            {
+              "required": [
+                "shorter_than"
+              ]
+            },
+            {
+              "required": [
+                "longer_than"
+              ]
+            },
+            {
+              "required": [
+                "between"
+              ]
+            },
+            {
+              "required": [
+                "outside"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "quiet_step": {
+      "type": "object",
+      "properties": {
+        "quiet": {
+          "description": "Line or list of lines without any edge for time given by 'for', such as \"CLK\" or [\"SCL\", \"SDA\"].",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/line_name"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/line_name"
+              },
+              "minItems": 1,
+              "maxItems": 32
+            }
+          ]
+        },
+        "for": {
+          "description": "Time without edge, such as \"200 us\".",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "within": {
+          "description": "Step completes at most this long after step before (for first step: after Run), such as \"5 ms\". It may not be shorter than time step itself takes, nor than 'not_before' (schema cannot check that).",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "not_before": {
+          "description": "Step completes at least this long after step before, such as \"1 us\"; state that lasts, such as 'quiet', completes it at that time when it began earlier. May not be above 'within' (schema cannot check that).",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "while": {
+          "description": "Levels that hold all time since step before, such as {\"CS\": \"low\"}.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/level"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/level"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        },
+        "without": {
+          "description": "Edges that may not happen since step before, such as {\"SDA\": \"either\"}.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/direction"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/direction"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        }
+      },
+      "required": [
+        "quiet",
+        "for"
+      ],
+      "additionalProperties": false
+    },
+    "pattern_step": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "description": "Levels of lines that hold at same sample, such as {\"CS\": \"low\"}; may be {} when 'value' is given. Needs one of 'when', 'for' or width.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/level"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/level"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        },
+        "value": {
+          "description": "Number on several lines, such as {\"bus\": [\"A0\", \"A1\", \"A2\"], \"is\": 5}; takes exactly one comparison. Comparison that no value of bus, or every one, can meet is refused (schema cannot check that).",
+          "type": "object",
+          "properties": {
+            "bus": {
+              "description": "Lines of number, lowest bit first, 1 to 32, such as [\"A0\", \"A1\"].",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/line_name"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/line_name"
+                  },
+                  "minItems": 1,
+                  "maxItems": 32
+                }
+              ]
+            },
+            "is": {
+              "description": "Bus equals this number, such as 5 or \"0x3F\".",
+              "$ref": "#/$defs/number"
+            },
+            "is_not": {
+              "description": "Bus differs from this number, such as 5 or \"0x3F\".",
+              "$ref": "#/$defs/number"
+            },
+            "from": {
+              "description": "Bus is from this number to 'to', such as 2; needs 'to', and may not be above it (schema cannot check that).",
+              "$ref": "#/$defs/number"
+            },
+            "not_from": {
+              "description": "Bus is outside this number to 'not_to', such as 2; needs 'not_to', and may not be above it.",
+              "$ref": "#/$defs/number"
+            },
+            "below": {
+              "description": "Bus is below this number, such as 16 or \"0x10\"; above 0.",
+              "$ref": "#/$defs/nonzero_number"
+            },
+            "above": {
+              "description": "Bus is above this number, such as 16 or \"0x10\".",
+              "$ref": "#/$defs/number"
+            },
+            "to": {
+              "description": "Highest number of range that 'from' begins, such as 9.",
+              "$ref": "#/$defs/number"
+            },
+            "not_to": {
+              "description": "Highest number of range that 'not_from' begins, such as 9.",
+              "$ref": "#/$defs/number"
+            }
+          },
+          "required": [
+            "bus"
+          ],
+          "dependentRequired": {
+            "from": [
+              "to"
+            ],
+            "not_from": [
+              "not_to"
+            ],
+            "to": [
+              "from"
+            ],
+            "not_to": [
+              "not_from"
+            ]
+          },
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "not": {
+                "required": [
+                  "is",
+                  "is_not"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "is",
+                  "from"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "is",
+                  "not_from"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "is",
+                  "below"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "is",
+                  "above"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "is_not",
+                  "from"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "is_not",
+                  "not_from"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "is_not",
+                  "below"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "is_not",
+                  "above"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "from",
+                  "not_from"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "from",
+                  "below"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "from",
+                  "above"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "not_from",
+                  "below"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "not_from",
+                  "above"
+                ]
+              }
+            },
+            {
+              "not": {
+                "required": [
+                  "below",
+                  "above"
+                ]
+              }
+            },
+            {
+              "anyOf": [
+                {
+                  "required": [
+                    "is"
+                  ]
+                },
+                {
+                  "required": [
+                    "is_not"
+                  ]
+                },
+                {
+                  "required": [
+                    "from"
+                  ]
+                },
+                {
+                  "required": [
+                    "not_from"
+                  ]
+                },
+                {
+                  "required": [
+                    "below"
+                  ]
+                },
+                {
+                  "required": [
+                    "above"
+                  ]
+                }
+              ]
+            },
+            {
+              "not": {
+                "required": [
+                  "to",
+                  "not_to"
+                ]
+              }
+            }
+          ]
+        },
+        "when": {
+          "description": "Moment of pattern: is (it holds), entered (it begins to hold) or left (it stops to hold).",
+          "enum": [
+            "is",
+            "entered",
+            "left"
+          ]
+        },
+        "for": {
+          "description": "Pattern holds for this time, such as \"3 us\"; fires when time has passed.",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "shorter_than": {
+          "description": "Lasted less than this time, such as \"10 us\".",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "longer_than": {
+          "description": "Lasts more than this time, such as \"200 us\"; fires when time has passed, not at end.",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "between": {
+          "description": "Lasted from first time to second one, such as [\"1 us\", \"2 us\"]; first may not be above second (schema cannot check that).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonzero_time"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "outside": {
+          "description": "Lasted less than first time or more than second one, such as [\"1 us\", \"2 us\"]; first may not be above second (schema cannot check that).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonzero_time"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "within": {
+          "description": "Step completes at most this long after step before (for first step: after Run), such as \"5 ms\". It may not be shorter than time step itself takes, nor than 'not_before' (schema cannot check that).",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "not_before": {
+          "description": "Step completes at least this long after step before, such as \"1 us\"; state that lasts, such as 'quiet', completes it at that time when it began earlier. May not be above 'within' (schema cannot check that).",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "while": {
+          "description": "Levels that hold all time since step before, such as {\"CS\": \"low\"}.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/level"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/level"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        },
+        "without": {
+          "description": "Edges that may not happen since step before, such as {\"SDA\": \"either\"}.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/direction"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/direction"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "when",
+              "for"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "when",
+              "shorter_than"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "when",
+              "longer_than"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "when",
+              "between"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "when",
+              "outside"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "for",
+              "shorter_than"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "for",
+              "longer_than"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "for",
+              "between"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "for",
+              "outside"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "shorter_than",
+              "longer_than"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "shorter_than",
+              "between"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "shorter_than",
+              "outside"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "longer_than",
+              "between"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "longer_than",
+              "outside"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "between",
+              "outside"
+            ]
+          }
+        },
+        {
+          "anyOf": [
+            {
+              "required": [
+                "when"
+              ]
+            },
+            {
+              "required": [
+                "for"
+              ]
+            },
+            {
+              "required": [
+                "shorter_than"
+              ]
+            },
+            {
+              "required": [
+                "longer_than"
+              ]
+            },
+            {
+              "required": [
+                "between"
+              ]
+            },
+            {
+              "required": [
+                "outside"
+              ]
+            }
+          ]
+        },
+        {
+          "if": {
+            "properties": {
+              "pattern": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "maxProperties": 0
+                  },
+                  {
+                    "type": "array",
+                    "maxItems": 0
+                  }
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "value"
+            ]
+          }
+        }
+      ]
+    },
+    "edge_count_step": {
+      "type": "object",
+      "properties": {
+        "edge_count": {
+          "description": "Line whose edges are counted, such as \"CLK\"; needs 'direction', one count rule and one start of counting.",
+          "$ref": "#/$defs/line_name"
+        },
+        "direction": {
+          "description": "Edge that counts: rising, falling or either.",
+          "$ref": "#/$defs/direction"
+        },
+        "number": {
+          "description": "Fires at this edge of counting, such as 8; whole number without decimal point (schema cannot check that).",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "fewer_than": {
+          "description": "Fires when counting ends with fewer edges than this, such as 8; whole number without decimal point (schema cannot check that).",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "more_than": {
+          "description": "Fires at first edge above this number, such as 8; whole number without decimal point (schema cannot check that).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "between": {
+          "description": "Fires when counting ends with number of edges from first to second, such as [8, 9]; whole numbers without decimal point, first may not be above second (schema cannot check that).",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "outside": {
+          "description": "Fires when number of edges is below first or above second number, such as [8, 8]; first may not be above second (schema cannot check that).",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "after_pause": {
+          "description": "Counting begins with first edge after this time without edge, such as \"1 us\"; this edge counts too.",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "after_step_before": {
+          "description": "Counting begins when step before has completed; only 'number' and 'more_than' go with it. Write true.",
+          "const": true
+        },
+        "between_edges_of": {
+          "description": "Edges are counted between two edges of another line, such as {\"CS\": \"falling\"}.",
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/$defs/direction"
+          }
+        },
+        "while_level": {
+          "description": "Edges are counted while another line has this level, such as {\"CS\": \"low\"}.",
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/$defs/level"
+          }
+        },
+        "within": {
+          "description": "Step completes at most this long after step before (for first step: after Run), such as \"5 ms\". It may not be shorter than time step itself takes, nor than 'not_before' (schema cannot check that).",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "not_before": {
+          "description": "Step completes at least this long after step before, such as \"1 us\"; state that lasts, such as 'quiet', completes it at that time when it began earlier. May not be above 'within' (schema cannot check that).",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "while": {
+          "description": "Levels that hold all time since step before, such as {\"CS\": \"low\"}.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/level"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/level"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        },
+        "without": {
+          "description": "Edges that may not happen since step before, such as {\"SDA\": \"either\"}.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/direction"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/direction"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        }
+      },
+      "required": [
+        "edge_count",
+        "direction"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "number",
+              "fewer_than"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "number",
+              "more_than"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "number",
+              "between"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "number",
+              "outside"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "fewer_than",
+              "more_than"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "fewer_than",
+              "between"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "fewer_than",
+              "outside"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "more_than",
+              "between"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "more_than",
+              "outside"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "between",
+              "outside"
+            ]
+          }
+        },
+        {
+          "anyOf": [
+            {
+              "required": [
+                "number"
+              ]
+            },
+            {
+              "required": [
+                "fewer_than"
+              ]
+            },
+            {
+              "required": [
+                "more_than"
+              ]
+            },
+            {
+              "required": [
+                "between"
+              ]
+            },
+            {
+              "required": [
+                "outside"
+              ]
+            }
+          ]
+        },
+        {
+          "not": {
+            "required": [
+              "after_pause",
+              "after_step_before"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "after_pause",
+              "between_edges_of"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "after_pause",
+              "while_level"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "after_step_before",
+              "between_edges_of"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "after_step_before",
+              "while_level"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "between_edges_of",
+              "while_level"
+            ]
+          }
+        },
+        {
+          "anyOf": [
+            {
+              "required": [
+                "after_pause"
+              ]
+            },
+            {
+              "required": [
+                "after_step_before"
+              ]
+            },
+            {
+              "required": [
+                "between_edges_of"
+              ]
+            },
+            {
+              "required": [
+                "while_level"
+              ]
+            }
+          ]
+        },
+        {
+          "if": {
+            "required": [
+              "after_step_before"
+            ]
+          },
+          "then": {
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "fewer_than"
+                  ]
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "between"
+                  ]
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "outside"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "after_pause"
+            ]
+          },
+          "then": {
+            "properties": {
+              "fewer_than": {
+                "minimum": 2
+              }
+            }
+          }
+        }
+      ]
+    },
+    "setup_hold_step": {
+      "type": "object",
+      "properties": {
+        "setup_hold": {
+          "description": "Clock line whose data lines change too close to its edge, such as \"CLK\"; needs 'direction', 'data' and 'setup' or 'hold'.",
+          "$ref": "#/$defs/line_name"
+        },
+        "direction": {
+          "description": "Edge that counts: rising, falling or either.",
+          "$ref": "#/$defs/direction"
+        },
+        "data": {
+          "description": "Data line or list of data lines, such as [\"D0\", \"D1\"].",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/line_name"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/line_name"
+              },
+              "minItems": 1,
+              "maxItems": 32
+            }
+          ]
+        },
+        "setup": {
+          "description": "Data may not change later than this time before clock edge, such as \"5 ns\"; \"0 ns\" is not checked, and 'setup' and 'hold' may not both be 0.",
+          "$ref": "#/$defs/time"
+        },
+        "hold": {
+          "description": "Data may not change earlier than this time after clock edge, such as \"2 ns\"; \"0 ns\" is not checked.",
+          "$ref": "#/$defs/time"
+        },
+        "within": {
+          "description": "Step completes at most this long after step before (for first step: after Run), such as \"5 ms\". It may not be shorter than time step itself takes, nor than 'not_before' (schema cannot check that).",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "not_before": {
+          "description": "Step completes at least this long after step before, such as \"1 us\"; state that lasts, such as 'quiet', completes it at that time when it began earlier. May not be above 'within' (schema cannot check that).",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "while": {
+          "description": "Levels that hold all time since step before, such as {\"CS\": \"low\"}.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/level"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/level"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        },
+        "without": {
+          "description": "Edges that may not happen since step before, such as {\"SDA\": \"either\"}.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/direction"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/direction"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        }
+      },
+      "required": [
+        "setup_hold",
+        "direction",
+        "data"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "required": [
+                "setup"
+              ],
+              "properties": {
+                "setup": {
+                  "$ref": "#/$defs/nonzero_time"
+                }
+              }
+            },
+            {
+              "required": [
+                "hold"
+              ],
+              "properties": {
+                "hold": {
+                  "$ref": "#/$defs/nonzero_time"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "wait_step": {
+      "type": "object",
+      "properties": {
+        "wait": {
+          "description": "Time that passes after step before, such as \"10 ms\".",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "within": {
+          "description": "Step completes at most this long after step before (for first step: after Run), such as \"5 ms\". It may not be shorter than time step itself takes, nor than 'not_before' (schema cannot check that).",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "not_before": {
+          "description": "Step completes at least this long after step before, such as \"1 us\"; state that lasts, such as 'quiet', completes it at that time when it began earlier. May not be above 'within' (schema cannot check that).",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "while": {
+          "description": "Levels that hold all time since step before, such as {\"CS\": \"low\"}.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/level"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/level"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        },
+        "without": {
+          "description": "Edges that may not happen since step before, such as {\"SDA\": \"either\"}.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/direction"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/direction"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        }
+      },
+      "required": [
+        "wait"
+      ],
+      "additionalProperties": false
+    },
+    "any_of_step": {
+      "type": "object",
+      "properties": {
+        "any_of": {
+          "description": "List of steps of which any one completes this step, such as [{\"wait\": \"1 ms\"}, {\"edge\": \"CS\", \"direction\": \"rising\"}]; keys 'within', 'not_before', 'while' and 'without' stand beside 'any_of', not inside it.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step",
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "within"
+                  ]
+                },
+                {
+                  "required": [
+                    "not_before"
+                  ]
+                },
+                {
+                  "required": [
+                    "while"
+                  ]
+                },
+                {
+                  "required": [
+                    "without"
+                  ]
+                },
+                {
+                  "required": [
+                    "any_of"
+                  ]
+                }
+              ]
+            }
+          },
+          "minItems": 1,
+          "maxItems": 32
+        },
+        "within": {
+          "description": "Step completes at most this long after step before (for first step: after Run), such as \"5 ms\". It may not be shorter than time step itself takes, nor than 'not_before' (schema cannot check that).",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "not_before": {
+          "description": "Step completes at least this long after step before, such as \"1 us\"; state that lasts, such as 'quiet', completes it at that time when it began earlier. May not be above 'within' (schema cannot check that).",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "while": {
+          "description": "Levels that hold all time since step before, such as {\"CS\": \"low\"}.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/level"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/level"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        },
+        "without": {
+          "description": "Edges that may not happen since step before, such as {\"SDA\": \"either\"}.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/direction"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/direction"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        }
+      },
+      "required": [
+        "any_of"
+      ],
+      "additionalProperties": false
+    },
+    "decoded_step": {
+      "type": "object",
+      "properties": {
+        "decoded": {
+          "description": "Name of decoder listed in 'decoders', such as \"flash\"; needs 'row' and either 'items' or 'number_of'. Step completes where its last item ends.",
+          "$ref": "#/$defs/decoder_name"
+        },
+        "row": {
+          "description": "Row of decoder lane that shows items, such as \"MOSI\"; upper and lower case are same. Row made from words of other row, such as \"MOSI bits\", is refused.",
+          "type": "string",
+          "pattern": "^[^\\x00-\\x1F\\x7F]+$",
+          "maxLength": 1000
+        },
+        "items": {
+          "description": "Items that follow each other directly in row, written as lane shows them, such as [\"9F\", \"??\"]. Entry is hex value with all its digits, ?? for any item, 4? for unknown digit, not 00, below 10, above 80, 10 to 1F, or text in quotes for its bytes, such as \"\\\"ERR\\\"\"; row with several kinds of item takes kind in front, such as \"Address write 50\", or alone, such as \"NACK\"; x7 behind entry repeats it. At most 256 items in all (schema counts entries only). Marks such as start, stop and bits are skipped unless named.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/item_text"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/item_text"
+              },
+              "minItems": 1,
+              "maxItems": 256
+            }
+          ]
+        },
+        "number_of": {
+          "description": "Number of items, 1 to 4, that together make one number, such as 3 for converter of 24 bits; needs one comparison.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "kind": {
+          "description": "Kind of items that make number, such as \"Data read\"; left out, all items with value count.",
+          "type": "string",
+          "pattern": "^[^\\x00-\\x1F\\x7F]+$",
+          "maxLength": 1000
+        },
+        "first": {
+          "description": "Which part of number comes first: high (as when left out) or low.",
+          "$ref": "#/$defs/level"
+        },
+        "signed": {
+          "description": "Number is signed (two's complement) when true.",
+          "type": "boolean"
+        },
+        "is": {
+          "description": "Number equals this one, such as 5, -3 or \"0x3F\".",
+          "$ref": "#/$defs/limit"
+        },
+        "is_not": {
+          "description": "Number differs from this one, such as 5, -3 or \"0x3F\".",
+          "$ref": "#/$defs/limit"
+        },
+        "from": {
+          "description": "Number is from this one to 'to', such as -5; needs 'to', and may not be above it (schema cannot check that).",
+          "$ref": "#/$defs/limit"
+        },
+        "not_from": {
+          "description": "Number is outside this one to 'not_to', such as -5; needs 'not_to', and may not be above it.",
+          "$ref": "#/$defs/limit"
+        },
+        "below": {
+          "description": "Number is below this one, such as 16; negative only with 'signed'.",
+          "$ref": "#/$defs/limit"
+        },
+        "above": {
+          "description": "Number is above this one, such as 100000; negative only with 'signed'.",
+          "$ref": "#/$defs/limit"
+        },
+        "to": {
+          "description": "Highest number of range that 'from' begins, such as 9.",
+          "$ref": "#/$defs/limit"
+        },
+        "not_to": {
+          "description": "Highest number of range that 'not_from' begins, such as 9.",
+          "$ref": "#/$defs/limit"
+        },
+        "start": {
+          "description": "Item that begins: \"any\" (as when left out), \"first\" for first one after step before, {\"item\": 3} for third one, or {\"item\": 1, \"every\": 4} for first, fifth, ninth one and so on.",
+          "anyOf": [
+            {
+              "enum": [
+                "any",
+                "first"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "item": {
+                  "description": "Number of item after step before, 1 is first one, such as 3.",
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1000000
+                },
+                "every": {
+                  "description": "Begins again after so many items, such as 4.",
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1024
+                }
+              },
+              "required": [
+                "item"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "within": {
+          "description": "Step completes at most this long after step before (for first step: after Run), such as \"5 ms\". It may not be shorter than time step itself takes, nor than 'not_before' (schema cannot check that).",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "not_before": {
+          "description": "Step completes at least this long after step before, such as \"1 us\"; state that lasts, such as 'quiet', completes it at that time when it began earlier. May not be above 'within' (schema cannot check that).",
+          "$ref": "#/$defs/nonzero_time"
+        },
+        "while": {
+          "description": "Levels that hold all time since step before, such as {\"CS\": \"low\"}.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/level"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/level"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        },
+        "without": {
+          "description": "Edges that may not happen since step before, such as {\"SDA\": \"either\"}.",
+          "anyOf": [
+            {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": {
+                "$ref": "#/$defs/direction"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/direction"
+                }
+              },
+              "maxItems": 32
+            }
+          ]
+        }
+      },
+      "required": [
+        "decoded",
+        "row"
+      ],
+      "dependentRequired": {
+        "kind": [
+          "number_of"
+        ],
+        "first": [
+          "number_of"
+        ],
+        "signed": [
+          "number_of"
+        ],
+        "from": [
+          "to"
+        ],
+        "not_from": [
+          "not_to"
+        ],
+        "to": [
+          "from"
+        ],
+        "not_to": [
+          "not_from"
+        ]
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "items",
+              "number_of"
+            ]
+          }
+        },
+        {
+          "anyOf": [
+            {
+              "required": [
+                "items"
+              ]
+            },
+            {
+              "required": [
+                "number_of"
+              ]
+            }
+          ]
+        },
+        {
+          "not": {
+            "required": [
+              "is",
+              "is_not"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "is",
+              "from"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "is",
+              "not_from"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "is",
+              "below"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "is",
+              "above"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "is_not",
+              "from"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "is_not",
+              "not_from"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "is_not",
+              "below"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "is_not",
+              "above"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "from",
+              "not_from"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "from",
+              "below"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "from",
+              "above"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "not_from",
+              "below"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "not_from",
+              "above"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "below",
+              "above"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "number_of"
+            ]
+          },
+          "then": {
+            "anyOf": [
+              {
+                "required": [
+                  "is"
+                ]
+              },
+              {
+                "required": [
+                  "is_not"
+                ]
+              },
+              {
+                "required": [
+                  "from"
+                ]
+              },
+              {
+                "required": [
+                  "not_from"
+                ]
+              },
+              {
+                "required": [
+                  "below"
+                ]
+              },
+              {
+                "required": [
+                  "above"
+                ]
+              }
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "is"
+                  ]
+                },
+                {
+                  "required": [
+                    "is_not"
+                  ]
+                },
+                {
+                  "required": [
+                    "from"
+                  ]
+                },
+                {
+                  "required": [
+                    "not_from"
+                  ]
+                },
+                {
+                  "required": [
+                    "below"
+                  ]
+                },
+                {
+                  "required": [
+                    "above"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "to",
+              "not_to"
+            ]
+          }
+        }
+      ]
+    },
+    "step": {
+      "description": "One step: exactly one key names its kind.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/edge_step"
+        },
+        {
+          "$ref": "#/$defs/pulse_step"
+        },
+        {
+          "$ref": "#/$defs/interval_step"
+        },
+        {
+          "$ref": "#/$defs/quiet_step"
+        },
+        {
+          "$ref": "#/$defs/pattern_step"
+        },
+        {
+          "$ref": "#/$defs/edge_count_step"
+        },
+        {
+          "$ref": "#/$defs/setup_hold_step"
+        },
+        {
+          "$ref": "#/$defs/wait_step"
+        },
+        {
+          "$ref": "#/$defs/any_of_step"
+        },
+        {
+          "$ref": "#/$defs/decoded_step"
+        }
+      ]
+    }
+  }
+}

@@ -128,7 +128,6 @@ DesktopCursor desktopCursor(std::optional<std::string_view> xdgCurrentDesktop,
                            std::optional<std::string_view> portalTheme,
                            std::optional<std::uint32_t> portalSize) {
   const bool kde = isKdeDesktop(xdgCurrentDesktop);
-  // WHY: The running desktop's source is tried first: a machine can hold both desktops' settings and they can disagree.
   if (kde) {
     if (DesktopCursor result = fromKcminputrc(kcminputrc); result.theme) {
       return result;

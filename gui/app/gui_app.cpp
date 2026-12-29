@@ -5,14 +5,18 @@
 #include "gui_app.h"
 
 #include <device_label.h>
+#include <docking_layout.h>
 #include <display_text_file.h>
 #include <frame_render.h>
 #include <host_device_lost_adapter.h>
 #include <language_choice.h>
 #include <pipe_device_host.h>
 #include <plugin_stderr_line.h>
+#include <trigger_sentence.h>
+#include <whole_file.h>
 #include <zoom_level.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -22,6 +26,7 @@
 #include <thread>
 #include <utility>
 
+#include "path_text.h"
 #include "platform_services.h"
 #include "session_waveform.h"
 #include "system_resources.h"
@@ -29,11 +34,17 @@
 
 namespace bitoscope::gui {
 
+using display_text::pathText;
+
 namespace {
+
+using Then = gui_file_work::FileWorker::Then;
 
 constexpr std::size_t kLogCapacity = 2000;
 
 constexpr float kIconSizeBase = 20.0f;
+
+constexpr std::chrono::milliseconds kEndPauseWithoutWindow{50};
 
 std::vector<std::string> iconNames() {
   std::vector<std::string> names;
@@ -62,6 +73,13 @@ GuiApp::GuiApp(PlatformServices& platform, gui_prefs::StartupPreferences startup
                [&platform](gui_icons::TextureHandle texture) {
                  platform.destroyTexture(static_cast<ImTextureID>(texture));
                }}) {
+#ifdef NDEBUG
+  noWaitThread_.emplace([this](std::string_view call) {
+    logger_.logf(log::LogLevel::error, "gui", "Window's thread may wait for another program: {}", call);
+  });
+#else
+  noWaitThread_.emplace();
+#endif
   setTranslator(&translator_);
 
   if (!startup.fileFound) {
@@ -74,23 +92,14 @@ GuiApp::GuiApp(PlatformServices& platform, gui_prefs::StartupPreferences startup
   for (const std::string& warning : startup.warnings) {
     logger_.logf(log::LogLevel::warning, "gui", "Preferences: {}", warning);
   }
+  preferencesUnreadable_ = startup.problem.has_value();
+  if (!startup.file.empty()) {
+    preferencesStore_ = std::make_shared<gui_prefs::PreferencesStore>(startup);
+  }
   prefs_ = std::move(startup.preferences);
-  themeMode_ = prefs_.themeMode;
-  propertiesSide_ = prefs_.propertiesSide;
-  laneNameWidthCentiEm_ = prefs_.laneNameWidthCentiEm;
-  decoderPickerHeightCentiEm_ = prefs_.decoderPickerHeightCentiEm;
-  fontChoice_ = prefs_.fontChoice;
-  signalStyle_ = prefs_.signalStyle;
-  hexStyle_ = prefs_.hexStyle;
-  showDerivedRows_ = prefs_.showBits;
-  showByteValues_ = prefs_.showByteValues;
-  showPointerLine_ = prefs_.showPointerLine;
-  swapWheelZoomAndScroll_ = prefs_.swapWheelZoomAndScroll;
-  lanePinSide_ = prefs_.lanePinSide;
-  reduceIdleFrameRate_ = prefs_.reduceIdleFrameRate;
-  zoomPercent_ = prefs_.zoomPercent;
-  languagePreference_ = prefs_.language;
-  toolPanels_ = prefs_.toolPanels;
+  if (startup.fileFound && !startup.problem) {
+    preferencesInFile_ = prefs_;
+  }
   sessions_ = gui_session::SessionList::fromNames(prefs_.sessionPanels);
   restoreRemaining_ = prefs_.openSessionFiles.files;
   restoreSelect_ = gui_prefs::selectedOpenSessionFile(prefs_.openSessionFiles);
@@ -104,6 +113,31 @@ GuiApp::GuiApp(PlatformServices& platform, gui_prefs::StartupPreferences startup
         gui_session::PropertiesPanel(saved->second.propertiesOpen, saved->second.propertiesView);
       ui.propertiesWidth = static_cast<float>(saved->second.propertiesWidth.value_or(0));
       ui.lanePinSide = saved->second.lanePinSide;
+      ui.triggerDiagram.open = saved->second.timingOpen;
+      ui.triggerDiagram.graphShown = saved->second.patternGraph;
+      ui.triggerDiagram.height = static_cast<float>(saved->second.timingHeight.value_or(0));
+      if (!saved->second.trigger.empty()) {
+        if (auto kept = trigger_file::parseDraftTrigger(saved->second.trigger)) {
+          ui.trigger = std::move(*kept);
+        } else {
+          logger_.logf(log::LogLevel::warning, "gui", "{}: saved trigger could not be read: {}", session.name,
+                       trigger_file::problemText(kept.error()));
+        }
+      }
+      ui.triggerHome.path = saved->second.triggerPath;
+      ui.triggerHome.fromFile = saved->second.triggerFromFile;
+      const auto kept = [this, &session](const std::string& text) -> std::optional<trigger_file::TriggerFile> {
+        if (text.empty()) return std::nullopt;
+        auto read = trigger_file::parseDraftTrigger(text);
+        if (read) return std::move(*read);
+        logger_.logf(log::LogLevel::warning, "gui", "{}: saved trigger could not be read: {}", session.name,
+                     trigger_file::problemText(read.error()));
+        return std::nullopt;
+      };
+      ui.triggerHome.file = kept(saved->second.triggerFile);
+      ui.triggerHome.loaded =
+        saved->second.triggerLoaded.empty() ? ui.triggerHome.file : kept(saved->second.triggerLoaded);
+      ui.storedTrigger = StoredTrigger{saved->second, ui.trigger, ui.triggerHome};
       if (saved->second.deviceIdentity) {
         router_.restoreSession(session.id, *saved->second.deviceIdentity);
       }
@@ -133,17 +167,32 @@ GuiApp::GuiApp(PlatformServices& platform, gui_prefs::StartupPreferences startup
            const std::expected<host::OpenedDevice, host::OpenRefusal>& opened) {
       applyRouterOutput(router_.deviceOpened(driver, deviceId, opened));
     };
-  eventHandlers_.onHostDeviceLost = [this](std::string_view driverDeviceId, std::string_view reason) {
-    applyRouterOutput(router_.hostDeviceLost(driverDeviceId, reason));
+  eventHandlers_.onPropertiesRefused = [this](std::string_view driverDeviceId, std::string_view facet,
+                                              const std::string& reason) {
+    for (auto& [id, ui] : sessionUi_) {
+      if (ui.abilities.driverDeviceId() == driverDeviceId) propertyRefused(ui, std::string(facet), facet, reason);
+    }
   };
-  eventHandlers_.onDriverClosed = [this](std::string_view driverDeviceId, std::string_view reason) {
-    applyRouterOutput(router_.driverClosed(driverDeviceId, reason));
+  eventHandlers_.onOutputsStopped = [this](std::string_view driverDeviceId, const gui_properties::StopOutputs& answer) {
+    outputsStopped(driverDeviceId, answer);
+  };
+  eventHandlers_.onFirmwareDeviceOpened =
+    [this](std::string_view driverDeviceId, const std::expected<host::OpenedDevice, host::OpenRefusal>& opened) {
+      firmwareDeviceOpened(driverDeviceId, opened);
+    };
+  eventHandlers_.onHostDeviceLost = [this](std::string_view driverDeviceId, std::uint64_t opening,
+                                           std::string_view reason) {
+    applyRouterOutput(router_.hostDeviceLost(driverDeviceId, opening, reason));
+  };
+  eventHandlers_.onDriverClosed = [this](std::string_view driverDeviceId, std::uint64_t opening,
+                                         std::string_view reason) {
+    applyRouterOutput(router_.driverClosed(driverDeviceId, opening, reason));
   };
   eventHandlers_.onOpenProgress = [this](std::string_view driverDeviceId, const ipc::OpenProgress& progress) {
     applyRouterOutput(router_.progressReported(driverDeviceId, progress));
   };
 
-  memoryProbe_ = makeSystemMemoryProbe();
+  memory_ = std::make_shared<capture::MemoryLedger>(makeSystemMemoryProbe());
   blockSource_ = makeSystemBlockSource();
 
   const std::uint32_t hardwareThreads = std::thread::hardware_concurrency();
@@ -174,13 +223,21 @@ GuiApp::GuiApp(PlatformServices& platform, gui_prefs::StartupPreferences startup
       const gui_session::Session* s = sessions_.find(session);
       logger_.logf(log::LogLevel::warning, "capture", "{}: {}", s != nullptr ? s->name : std::to_string(session),
                    warning.text);
+      if (warning.kind == acquisition::AcquireWarning::Kind::NotStopped) {
+        tell(tr("Capture"), warning.text);
+      }
     }
   };
   eventHandlers_.onProgress = [this](std::uint64_t run, std::uint32_t, std::uint64_t,
                                      const acquisition::Progress& progress) {
     if (SessionUi* ui = runOwner(run)) {
       ui->capture.progress(run, progress);
+      if (ui->capture.run() == run) ui->armedCounts.counted(progress.counts);
     }
+  };
+  eventHandlers_.onStepCounts = [this](std::uint64_t run, std::uint32_t, const trigger_row::StepCounts& counts) {
+    SessionUi* ui = runOwner(run);
+    if (ui != nullptr && ui->capture.run() == run) ui->armedCounts.counted(counts);
   };
   eventHandlers_.onRetrying = [this](std::uint64_t run, std::uint32_t, const acquisition::AcquireRetry& retry) {
     gui_session::SessionId session = 0;
@@ -192,6 +249,12 @@ GuiApp::GuiApp(PlatformServices& platform, gui_prefs::StartupPreferences startup
                    retry.attempts_allowed);
     }
   };
+  eventHandlers_.onStoppedEmpty = [this](std::uint64_t run) {
+    gui_session::SessionId session = 0;
+    if (SessionUi* ui = runOwner(run, &session)) {
+      ui->capture.stoppedEmpty(run);
+    }
+  };
   eventHandlers_.onCaptureFinished =
     [this](std::uint64_t run, const std::expected<acquisition::SessionResult, std::string>& result) {
       captureFinished(run, result);
@@ -201,6 +264,22 @@ GuiApp::GuiApp(PlatformServices& platform, gui_prefs::StartupPreferences startup
            const std::expected<std::shared_ptr<const gui_decode::DecodedAnnotations>, std::string>& result) {
       decoderResultReceived(run, decoderIndex, result);
     };
+  eventHandlers_.onDecoderChecked = [this](std::uint64_t run, std::size_t decoderIndex,
+                                           const std::optional<std::string>& refusal) {
+    decoderChecked(run, decoderIndex, refusal);
+  };
+  eventHandlers_.onDecoderOverBudget = [this](std::uint64_t run, std::size_t decoderIndex) {
+    if (const auto owner = decodeRunOwner(run)) owner->lanes->decodes.overBudget(run, decoderIndex);
+  };
+  eventHandlers_.onDecodersReady = [this](const std::shared_ptr<const gui_decode::DecoderCatalog>& catalog) {
+    decodersReady(catalog);
+  };
+  eventHandlers_.onDecodeRunEnded = [this](std::uint64_t run) {
+    goOnWithStarts([run](gui_capture::StartFlow& flow) { return flow.runEnded(run); });
+  };
+  eventHandlers_.onMemoryFreed = [this](std::uint64_t number) {
+    goOnWithStarts([number](gui_capture::StartFlow& flow) { return flow.freed(number); });
+  };
   eventHandlers_.onDecoderProgress = [this](std::uint64_t run, std::size_t decoderIndex,
                                             const gui_decode::DecodeProgress& progress) {
     decoderProgressReceived(run, decoderIndex, progress);
@@ -211,7 +290,6 @@ void GuiApp::startDevices() {
   const std::filesystem::path directory = platform_.executableDirectory() / "drivers";
   host::PipeDriverHostOptions options;
   options.driverDirectory = directory;
-  options.startTimeout = std::chrono::seconds(30);
   options.onStderrLine = [this](std::string_view line) {
     const log::PluginStderrLine parsed = log::parsePluginStderrLine(line);
     logger_.log(parsed.level, "drivers", parsed.message);
@@ -223,6 +301,12 @@ void GuiApp::startDevices() {
                                                                         : log::LogLevel::debug;
     logger_.logf(level, "drivers", "[{}] {}", driverDeviceId, event.message);
   };
+  options.onNotice = [this](std::string_view, std::string_view notice) {
+    logger_.logf(log::LogLevel::info, "drivers", "{}", notice);
+  };
+  options.onEndedByHost = [this](std::string_view driver) {
+    logger_.logf(log::LogLevel::warning, "drivers", "{} did not answer: its program was ended", driver);
+  };
   options.onDeviceLost = gui_events::makePostingHostDeviceLost(eventQueue_);
   options.onClosed = gui_events::makePostingDriverClosed(eventQueue_);
   options.onOpenProgress = gui_events::makePostingOpenProgress(eventQueue_);
@@ -230,11 +314,10 @@ void GuiApp::startDevices() {
     captureEnds_.onFacetEvent(driverDeviceId, event);
     firmwareEvents_.onFacetEvent(driverDeviceId, event);
   };
-  auto host = std::make_unique<gui_devices::PipeDeviceHost>(std::move(options));
-  pipeHost_ = host.get();
-  deviceWorker_ = std::make_unique<gui_devices::DeviceWorker>(std::move(host), eventQueue_);
+  deviceWorker_ = std::make_unique<gui_devices::DeviceWorker>(
+    std::make_unique<gui_devices::PipeDeviceHost>(std::move(options)), eventQueue_);
   deviceWorker_->discover();
-  logger_.logf(log::LogLevel::info, "devices", "Looking for drivers in {}", directory.string());
+  logger_.logf(log::LogLevel::info, "devices", "Looking for drivers in {}", pathText(directory));
 }
 
 void GuiApp::applyRouterOutput(gui_devices::RouterOutput out) {
@@ -243,7 +326,7 @@ void GuiApp::applyRouterOutput(gui_devices::RouterOutput out) {
   }
   for (const gui_devices::DeviceRequest& request : out.open) {
     if (deviceWorker_) {
-      deviceWorker_->open(request.driver, request.deviceId);
+      deviceWorker_->device(request.driver, request.deviceId).open();
     }
   }
   for (const gui_session::Session& session : sessions_.sessions()) {
@@ -261,6 +344,9 @@ void GuiApp::applyRouterOutput(gui_devices::RouterOutput out) {
 }
 
 bool GuiApp::askDriversToListAgain() {
+  if (closeFlow_.ending()) {
+    return false;
+  }
   const auto nowMs = static_cast<std::uint64_t>(
     std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
       .count());
@@ -303,6 +389,7 @@ std::string GuiApp::disabledReasonText(const gui_session::DeviceDisabledReason& 
 
 GuiApp::~GuiApp() {
   shutdown();
+  noWaitThread_.reset();
   setTranslator(nullptr);
 }
 
@@ -311,6 +398,9 @@ void GuiApp::configure(float dpiScale) {
   io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
   io.ConfigWindowsMoveFromTitleBarOnly = true;
+#ifdef NDEBUG
+  io.ConfigDebugHighlightIdConflicts = false;
+#endif
   io.IniFilename = nullptr;
   if (!prefs_.dockingLayout.empty()) {
     ImGui::LoadIniSettingsFromMemory(prefs_.dockingLayout.data(), prefs_.dockingLayout.size());
@@ -323,25 +413,27 @@ void GuiApp::configure(float dpiScale) {
   systemDark_ = platform_.systemUsesDarkTheme();
   applyStyle();
   logger_.logf(log::LogLevel::info, "gui", "Theme: {}, docking layout: {}",
-               themeMode_ == gui_prefs::ThemeMode::System ? "System"
-               : themeMode_ == gui_prefs::ThemeMode::Light ? "Light"
-                                                           : "Dark",
+               prefs_.themeMode == gui_prefs::ThemeMode::System  ? "System"
+               : prefs_.themeMode == gui_prefs::ThemeMode::Light ? "Light"
+                                                                 : "Dark",
                layoutFromPreferences_ ? "from preferences" : "default");
 
   assetDir_ = platform_.executableDirectory() / "assets";
-  logger_.logf(log::LogLevel::info, "gui", "Assets: {}", assetDir_.string());
+  logger_.logf(log::LogLevel::info, "gui", "Assets: {}", pathText(assetDir_));
   const display_text_file::ApplyResult abbreviations = display_text_file::applyAbbreviations(
       {platform_.executableDirectory(), platform_.configDirectory(), display_text_file::abbreviationsFromEnvironment()});
   for (const std::string& summary : abbreviations.summaries) logger_.logf(log::LogLevel::info, "gui", "{}", summary);
   for (const std::string& warning : abbreviations.warnings) logger_.logf(log::LogLevel::warning, "gui", "{}", warning);
   loadIconsAndLanguage();
 
-  // WHY: Start font load here, not in beginFrame(): a minimized or covered window begins no frame.
-  startBackgroundWork();
+  loadChosenFont();
 
   startDecoders();
   startDevices();
   continueRestore();
+  if (preferencesUnreadable_) {
+    savePreferencesNow();
+  }
 }
 
 void GuiApp::loadIconsAndLanguage() {
@@ -360,40 +452,59 @@ void GuiApp::loadIconsAndLanguage() {
   catalogs_ = listCatalogs(assetDir_ / kLocaleDir);
   std::string list;
   for (const std::string& tag : preferredLanguages_) {
-    list += list.empty() ? tag : ", " + tag;
+    list += list.empty() ? tag : std::format(", {}", tag);
   }
   std::string present;
   for (const std::string& name : catalogs_) {
-    present += present.empty() ? name : ", " + name;
+    present += present.empty() ? name : std::format(", {}", name);
   }
   logger_.logf(log::LogLevel::info, "gui", "Preferred UI languages: {}; translations present: {}",
                list.empty() ? "(none reported)" : list, present.empty() ? "none" : present);
-  installLanguage(loadLanguage(assetDir_ / kLocaleDir, i18n::resolveLanguage(languagePreference_,
+  installLanguage(loadLanguage(assetDir_ / kLocaleDir, i18n::resolveLanguage(prefs_.language,
                                                                             preferredLanguages_,
                                                                             catalogs_)));
 }
 
-void GuiApp::startBackgroundWork() {
-  fontLoad_ = std::async(std::launch::async, [&platform = platform_, assetDir = assetDir_,
-                                              choice = fontChoice_]() -> FontAsset {
-    if (choice == gui_prefs::FontChoice::GoogleSansFlex) {
-      return loadFont(assetDir);
-    }
-    const std::optional<std::filesystem::path> systemFont = platform.systemFontFile();
-    if (!systemFont) {
-      FontAsset fallback = loadFont(assetDir);
-      fallback.problem = "System font: not found; using Google Sans Flex instead";
-      return fallback;
-    }
-    FontAsset asset =
-      loadFontFile(*systemFont, std::format("System ({})", systemFont->filename().string()));
-    if (!asset.bytes.empty()) {
-      return asset;
-    }
+namespace {
+
+FontAsset loadFontChoice(PlatformServices& platform, const std::filesystem::path& assetDir, gui_prefs::FontChoice choice) {
+  if (choice == gui_prefs::FontChoice::GoogleSansFlex) {
+    return loadFont(assetDir);
+  }
+  const std::optional<std::filesystem::path> systemFont = platform.systemFontFile();
+  if (!systemFont) {
     FontAsset fallback = loadFont(assetDir);
-    fallback.problem =
-      std::format("{}; using Google Sans Flex instead", asset.problem.value_or("System font: not loaded"));
+    fallback.problem = "System font: not found; using Google Sans Flex instead";
     return fallback;
+  }
+  FontAsset asset =
+    loadFontFile(*systemFont, std::format("System ({})", pathText(systemFont->filename())));
+  if (!asset.bytes.empty()) {
+    return asset;
+  }
+  FontAsset fallback = loadFont(assetDir);
+  fallback.problem =
+    std::format("{}; using Google Sans Flex instead", asset.problem.value_or("System font: not loaded"));
+  return fallback;
+}
+
+}
+
+void GuiApp::loadChosenFont() {
+  fileWorker_->read([this, asked = ++fontAsked_, &platform = platform_, assetDir = assetDir_,
+                     choice = prefs_.fontChoice]() -> Then {
+    const auto font = std::make_shared<const FontAsset>(loadFontChoice(platform, assetDir, choice));
+    return [this, asked, font] {
+      if (asked != fontAsked_) {
+        return;
+      }
+      if (font->problem) {
+        logger_.log(font->bytes.empty() ? log::LogLevel::error : log::LogLevel::warning, "gui", *font->problem);
+      }
+      if (!font->bytes.empty()) {
+        installFont(*font);
+      }
+    };
   });
 }
 
@@ -409,14 +520,14 @@ void GuiApp::systemThemeChanged() {
   if (dark != systemDark_) {
     systemDark_ = dark;
     logger_.logf(log::LogLevel::info, "gui", "System theme is now {}", dark ? "dark" : "light");
-    if (themeMode_ == gui_prefs::ThemeMode::System) {
+    if (prefs_.themeMode == gui_prefs::ThemeMode::System) {
       styleDirty_ = true;
     }
   }
 }
 
 bool GuiApp::darkInUse() const {
-  return gui_prefs::resolveTheme(themeMode_, systemDark_) == gui_prefs::Theme::Dark;
+  return gui_prefs::resolveTheme(prefs_.themeMode, systemDark_) == gui_prefs::Theme::Dark;
 }
 
 svg_raster::Rgba8 GuiApp::iconColor() const {
@@ -437,20 +548,9 @@ void GuiApp::applyStyle() {
 }
 
 void GuiApp::setThemeMode(gui_prefs::ThemeMode mode) {
-  if (mode == themeMode_) {
-    return;
+  if (changePreference(&gui_prefs::Preferences::themeMode, mode)) {
+    styleDirty_ = true;
   }
-  themeMode_ = mode;
-  styleDirty_ = true;
-  savePreferencesNow();
-}
-
-void GuiApp::setPropertiesSide(gui_prefs::PropertiesSide side) {
-  if (side == propertiesSide_) {
-    return;
-  }
-  propertiesSide_ = side;
-  savePreferencesNow();
 }
 
 void GuiApp::toggleFullScreen() {
@@ -462,83 +562,27 @@ void GuiApp::toggleFullScreen() {
 }
 
 void GuiApp::chooseFontChoice(gui_prefs::FontChoice choice) {
-  if (choice == fontChoice_) {
-    return;
+  if (changePreference(&gui_prefs::Preferences::fontChoice, choice)) {
+    loadChosenFont();
   }
-  fontChoice_ = choice;
-  savePreferencesNow();
-  fontLoadDone_ = false;
-  startBackgroundWork();
-}
-
-void GuiApp::setSignalStyle(gui_prefs::SignalStyle style) {
-  if (style == signalStyle_) {
-    return;
-  }
-  signalStyle_ = style;
-  savePreferencesNow();
-}
-
-void GuiApp::setHexStyle(decode::HexStyle style) {
-  if (style == hexStyle_) {
-    return;
-  }
-  hexStyle_ = style;
-  savePreferencesNow();
-}
-
-void GuiApp::setShowBits(bool show) {
-  if (show == showDerivedRows_) {
-    return;
-  }
-  showDerivedRows_ = show;
-  savePreferencesNow();
-}
-
-void GuiApp::setShowByteValues(bool show) {
-  if (show == showByteValues_) {
-    return;
-  }
-  showByteValues_ = show;
-  savePreferencesNow();
-}
-
-void GuiApp::setShowPointerLine(bool show) {
-  if (show == showPointerLine_) {
-    return;
-  }
-  showPointerLine_ = show;
-  savePreferencesNow();
-}
-
-void GuiApp::setSwapWheelZoomAndScroll(bool swap) {
-  if (swap == swapWheelZoomAndScroll_) {
-    return;
-  }
-  swapWheelZoomAndScroll_ = swap;
-  savePreferencesNow();
 }
 
 float GuiApp::zoomFactor() const {
-  return gui_prefs::zoomFactor(zoomPercent_);
+  return gui_prefs::zoomFactor(prefs_.zoomPercent);
 }
 
 void GuiApp::setZoomPercent(std::int32_t percent) {
-  const std::int32_t clamped = gui_prefs::clampZoomPercent(percent);
-  if (clamped == zoomPercent_) {
-    return;
+  if (changePreference(&gui_prefs::Preferences::zoomPercent, gui_prefs::clampZoomPercent(percent))) {
+    styleDirty_ = true;
   }
-  zoomPercent_ = clamped;
-  styleDirty_ = true;
-  savePreferencesNow();
 }
 
 void GuiApp::zoomIn() {
-  setZoomPercent(gui_prefs::zoomIn(zoomPercent_));
+  setZoomPercent(gui_prefs::zoomIn(prefs_.zoomPercent));
 }
 
 void GuiApp::zoomOut() {
-  setZoomPercent(gui_prefs::zoomOut(zoomPercent_));
+  setZoomPercent(gui_prefs::zoomOut(prefs_.zoomPercent));
 }
 
 void GuiApp::resetZoom() {
@@ -552,26 +596,15 @@ void GuiApp::beginFrame() {
   pumpBackground();
   logGrew_ = logGrewSinceFrame_;
   logGrewSinceFrame_ = false;
-  if (focusDelayFrames_ > 0) {
-    --focusDelayFrames_;
-  }
 }
 
 void GuiApp::setWakeCallback(std::function<void()> wake) {
   eventQueue_.setWakeCallback(std::move(wake));
 }
 
-void GuiApp::setReduceIdleFrameRate(bool reduce) {
-  if (reduce == reduceIdleFrameRate_) {
-    return;
-  }
-  reduceIdleFrameRate_ = reduce;
-  savePreferencesNow();
-}
-
 bool GuiApp::captureRunning() const {
   for (const auto& [id, ui] : sessionUi_) {
-    if (ui.runner) {
+    if (ui.run) {
       return true;
     }
   }
@@ -585,7 +618,7 @@ std::string GuiApp::windowTitle(std::string_view base) const {
 bool GuiApp::captureAdvanced() {
   bool advanced = false;
   for (auto& [id, ui] : sessionUi_) {
-    if (!ui.runner) {
+    if (!ui.run) {
       continue;
     }
     if (!ui.waveform || ui.waveform->sources.snapshotAdvanced()) {
@@ -606,10 +639,70 @@ std::vector<GuiApp::PanelCaptureStatus> GuiApp::panelCaptureStatuses() const {
   return out;
 }
 
+std::vector<GuiApp::PanelTrigger> GuiApp::panelTriggers() const {
+  std::vector<PanelTrigger> out;
+  for (const auto& session : sessions_.sessions()) {
+    const auto ui = sessionUi_.find(session.id);
+    if (ui == sessionUi_.end()) continue;
+    const trigger_file::TriggerFile& trigger = ui->second.trigger;
+    out.push_back({session.name, trigger_file::writeTrigger(trigger),
+                   shownSentence(ui->second),
+                   gui_trigger::hasUnsavedChanges(trigger, ui->second.triggerHome), listedTriggerTexts(), {}, {},
+                   std::nullopt, {}, {}, std::nullopt, std::nullopt, placeText(ui->second)});
+    for (const auto& problem : ui->second.triggerView.texts.problems()) {
+      out.back().problems.push_back(problem ? problem->text : std::string());
+    }
+    out.back().items = ui->second.triggerView.itemsShown;
+    const gui_trigger::MatchBoxText box = matchBoxTextOf(ui->second);
+    for (const std::string* line : {&box.title, &box.detail, &box.hint}) {
+      if (!line->empty()) out.back().matches.push_back(*line);
+    }
+    out.back().status = captureStatusText(session.id);
+    out.back().counts = ui->second.armedCounts.cardTexts(translator_);
+    if (const auto at = waitsAtStep(ui->second)) out.back().waitsAt = static_cast<std::uint32_t>(*at);
+    if (const std::string& lines = ui->second.triggerView.linesNote; !lines.empty()) out.back().note.push_back(lines);
+    if (const auto note = keepNoteOf(ui->second, translator_)) {
+      out.back().note.push_back(note->text);
+      if (!note->button.empty()) out.back().note.push_back(note->button);
+    }
+    const TriggerDiagramState& diagram = ui->second.triggerDiagram;
+    if (!diagram.open) continue;
+    if (const auto& take = ui->second.pieceTake; take && take->isOpen()) {
+      PanelTrigger::Take& taken = out.back().take.emplace();
+      const gui_trigger::PieceShown shown = take->shown(std::chrono::steady_clock::now());
+      for (std::size_t line = 0; shown.piece != nullptr && line < take->lines().size(); ++line) {
+        taken.lines.push_back(std::format("{} {}: {}", take->isChosen(line) ? '+' : '-', take->lines()[line].name,
+                                          edgeCountText(shown.piece->lines[line].edgeCount)));
+      }
+      taken.text = pieceTakeText(ui->second);
+      taken.ready = shown.canUse;
+    }
+    PanelTrigger::Diagram& shown = out.back().diagram.emplace();
+    if (diagram.graphShown) {
+      shown.graph = triggerGraphReport(diagram.graph, waitsAtStep(ui->second), ui->second.triggerView.marks.selected());
+      shown.tip = diagram.graph.tip;
+      continue;
+    }
+    for (const gui_trigger::DiagramRow& row : diagram.diagram.rows) shown.rows.push_back(row.name);
+    shown.help = diagram.help;
+    shown.tip = diagram.tip;
+    shown.problem = diagram.typing ? diagram.typing->problem : diagram.refusal;
+    shown.ghost = ghostShown(diagram);
+  }
+  return out;
+}
+
 bool GuiApp::asyncWorkInFlight() const {
-  // WHY: Work ending in a std::future wakes no loop, so the loop polls while any is pending; the event queue wakes it.
-  return (!fontLoadDone_ && fontLoad_.valid()) || languageLoad_.valid() || !pendingSaves_.empty() ||
-         !pendingViewSaves_.empty() || !pendingOpens_.empty() || fileRequest_.has_value();
+  for (const auto& [id, ui] : sessionUi_) {
+    if (ui.repeat.on() && !ui.run) {
+      return true;
+    }
+  }
+  if (matchesNeedPolling()) {
+    return true;
+  }
+  const bool timeLimitComesDueWithoutEvent = closeFlow_.leaving();
+  return !fileRequests_.empty() || timeLimitComesDueWithoutEvent;
 }
 
 bool GuiApp::wantsMoreFrames() const {
@@ -624,41 +717,17 @@ bool GuiApp::wantsMoreFrames() const {
   }
   const double nowMs = ImGui::GetTime() * 1000.0;
   for (const auto& [id, ui] : sessionUi_) {
-    if (ui.waveform && ui.waveform->laneGlide.wantsFrames(nowMs)) {
+    if (ui.waveform && (ui.waveform->laneGlide.wantsFrames(nowMs) || ui.waveform->sources.summaryGoesOn())) {
       return true;
     }
   }
   return ImGui::IsAnyItemActive();
 }
 
+void GuiApp::graphicsLost() { icons_.clear(); }
+
 bool GuiApp::pumpBackground() {
   bool changed = false;
-  if (!fontLoadDone_ && fontLoad_.valid() &&
-      fontLoad_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-    changed = true;
-    fontLoadDone_ = true;
-    try {
-      FontAsset font = fontLoad_.get();
-      if (font.problem) {
-        logger_.log(font.bytes.empty() ? log::LogLevel::error : log::LogLevel::warning, "gui",
-                   *font.problem);
-      }
-      if (!font.bytes.empty()) {
-        installFont(font);
-      }
-    } catch (const std::exception& e) {
-      logger_.logf(log::LogLevel::error, "gui", "Font load failed: {}", e.what());
-    }
-  }
-  if (languageLoad_.valid() &&
-      languageLoad_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-    changed = true;
-    try {
-      installLanguage(languageLoad_.get());
-    } catch (const std::exception& e) {
-      logger_.logf(log::LogLevel::error, "gui", "Loading language failed: {}", e.what());
-    }
-  }
   for (const std::string& problem : icons_.takeProblems()) {
     logger_.log(log::LogLevel::error, "gui", problem);
   }
@@ -667,21 +736,33 @@ bool GuiApp::pumpBackground() {
       logger_.log(log::LogLevel::error, "gui", problem);
     }
   }
-  if (eventQueue_.drain(eventHandlers_) != 0) {
+  static const gui_events::GuiEventHandlers tellNobody;
+  if (eventQueue_.drain(closeFlow_.ending() ? tellNobody : eventHandlers_) != 0) {
     changed = true;
   }
   followLiveDecodes();
+  if (pumpNextShown()) {
+    changed = true;
+  }
+  if (pumpRepeat()) {
+    changed = true;
+  }
   if (askDriversToListAgain()) {
     changed = true;
   }
-  if (fileRequest_) {
-    runFileRequest();
+  if (pumpMatches()) {
+    changed = true;
+  }
+  if (pumpSignalTakes()) {
+    changed = true;
+  }
+  if (runFileRequest()) {
+    changed = true;
+  }
+  if (saveBeforeStart()) {
     changed = true;
   }
   if (updateFirmwareWindow()) {
-    changed = true;
-  }
-  if (pollFileWork()) {
     changed = true;
   }
   if (closeFlow_.active() && advanceCloseFlow()) {
@@ -700,36 +781,37 @@ void GuiApp::installLanguage(LoadedLanguage loaded) {
   }
   translator_.install(std::move(loaded.catalog), loaded.language);
   logger_.logf(log::LogLevel::info, "gui", "Language: {}{}", loaded.language,
-               languagePreference_.empty() ? " (following system)" : "");
+               prefs_.language.empty() ? " (following system)" : "");
 }
 
 void GuiApp::chooseLanguage(std::string preference) {
-  languagePreference_ = std::move(preference);
+  prefs_.language = std::move(preference);
   savePreferencesNow();
   followLanguagePreference();
 }
 
 void GuiApp::followLanguagePreference() {
   const std::string language =
-    i18n::resolveLanguage(languagePreference_, preferredLanguages_, catalogs_);
-  if (language == translator_.language() && !languageLoad_.valid()) {
-    return;
-  }
-  languageLoad_ = std::async(std::launch::async, [localeDir = assetDir_ / kLocaleDir, language] {
-    return loadLanguage(localeDir, language);
+    i18n::resolveLanguage(prefs_.language, preferredLanguages_, catalogs_);
+  fileWorker_->read([this, asked = ++languageAsked_, localeDir = assetDir_ / kLocaleDir, language]() -> Then {
+    const auto loaded = std::make_shared<LoadedLanguage>(loadLanguage(localeDir, language));
+    return [this, asked, loaded] {
+      const bool newestAnswer = asked == languageAsked_;
+      if (newestAnswer && loaded->language != translator_.language()) {
+        installLanguage(std::move(*loaded));
+      }
+    };
   });
 }
 
 void GuiApp::installFont(const FontAsset& font) {
   ImGuiIO& io = ImGui::GetIO();
   const std::vector<std::uint8_t>& ttf = font.bytes;
-  // WHY: Dear ImGui keeps font bytes while the font exists and takes ownership of a copy made with IM_ALLOC.
   void* data = IM_ALLOC(ttf.size());
   std::memcpy(data, ttf.data(), ttf.size());
   ImFontConfig config;
   config.FontDataOwnedByAtlas = true;
   std::snprintf(config.Name, sizeof(config.Name), "%s", font.label.c_str());
-  // WHY: An unparsable font is a Dear ImGui user error that asserts in debug: disable the assert around the load.
   const bool assertOnError = io.ConfigErrorRecoveryEnableAssert;
   io.ConfigErrorRecoveryEnableAssert = false;
   ImFont* loaded = io.Fonts->AddFontFromMemoryTTF(data, static_cast<int>(ttf.size()), kFontSizeBase,
@@ -745,7 +827,6 @@ void GuiApp::installFont(const FontAsset& font) {
   mergeConfig.SizePixels = kFontSizeBase;
   io.Fonts->AddFontDefaultVector(&mergeConfig);
   io.FontDefault = loaded;
-  // WHY: Remove the previously installed font: switching back and forth would grow the atlas by a font file each time.
   if (installedFont_ != nullptr) {
     io.Fonts->RemoveFont(installedFont_);
   }
@@ -756,30 +837,36 @@ void GuiApp::installFont(const FontAsset& font) {
 
 std::filesystem::path GuiApp::preferencesPath() { return platform_.preferencesFile(); }
 
+void GuiApp::storeTrigger(const SessionUi& ui, gui_prefs::SessionPanelState& state) {
+  const gui_trigger::TriggerHome& home = ui.triggerHome;
+  if (const auto& untouched = ui.storedTrigger;
+      untouched && untouched->trigger == ui.trigger && untouched->home == home) {
+    state.trigger = untouched->asStored.trigger;
+    state.triggerPath = untouched->asStored.triggerPath;
+    state.triggerFromFile = untouched->asStored.triggerFromFile;
+    state.triggerFile = untouched->asStored.triggerFile;
+    state.triggerLoaded = untouched->asStored.triggerLoaded;
+    return;
+  }
+  if (ui.trigger != trigger_file::TriggerFile{}) state.trigger = trigger_file::writeTrigger(ui.trigger);
+  state.triggerPath = home.path;
+  state.triggerFromFile = home.fromFile;
+  if (home.file) state.triggerFile = trigger_file::writeTrigger(*home.file);
+  if (home.loaded && home.loaded != home.file) state.triggerLoaded = trigger_file::writeTrigger(*home.loaded);
+}
+
 gui_prefs::Preferences GuiApp::currentPreferences() {
   gui_prefs::Preferences prefs = prefs_;
-  prefs.formatVersion = gui_prefs::kCurrentFormatVersion;
-  prefs.themeMode = themeMode_;
-  prefs.propertiesSide = propertiesSide_;
-  prefs.laneNameWidthCentiEm = laneNameWidthCentiEm_;
-  prefs.decoderPickerHeightCentiEm = decoderPickerHeightCentiEm_;
+  prefs.formatVersion = (std::max)(prefs_.formatVersion, gui_prefs::kCurrentFormatVersion);
   prefs.fullScreen = platform_.isFullScreen();
-  prefs.fontChoice = fontChoice_;
-  prefs.signalStyle = signalStyle_;
-  prefs.hexStyle = hexStyle_;
-  prefs.showBits = showDerivedRows_;
-  prefs.showByteValues = showByteValues_;
-  prefs.showPointerLine = showPointerLine_;
-  prefs.swapWheelZoomAndScroll = swapWheelZoomAndScroll_;
-  prefs.lanePinSide = lanePinSide_;
-  prefs.reduceIdleFrameRate = reduceIdleFrameRate_;
-  prefs.zoomPercent = zoomPercent_;
-  prefs.language = languagePreference_;
+  prefs.systemThemeDark = systemDark_;
+  if (const auto cursor = platform_.systemCursor()) {
+    prefs.systemCursorTheme = cursor->theme;
+    prefs.systemCursorSize = cursor->size;
+  }
   if (auto placement = platform_.windowPlacement()) {
-    // WHY: Placement is the pre-full-screen one; touch only this window system's key, leave other entries as loaded.
     prefs.windowPlacements[platform_.windowSystem()] = *placement;
   }
-  prefs.toolPanels = toolPanels_;
   prefs.sessionPanels = sessions_.persistentNames();
   prefs.sessionPanelStates.clear();
   std::vector<std::string> tabFiles;
@@ -791,7 +878,10 @@ gui_prefs::Preferences GuiApp::currentPreferences() {
                                    : activeTab                      ? sessionFileOf(*activeTab)
                                                                     : std::string();
   std::vector<std::string> pendingFiles = restoreRemaining_;
-  for (std::string& file : filesBeingOpened()) {
+  for (const std::filesystem::path& file : filesBeingOpened_) {
+    pendingFiles.push_back(pathText(file));
+  }
+  for (std::string& file : filesNotOpened_.keptForNextStart()) {
     pendingFiles.push_back(std::move(file));
   }
   prefs.openSessionFiles = gui_prefs::openSessionFilesFor(tabFiles, pendingFiles, selectedFile);
@@ -811,27 +901,65 @@ gui_prefs::Preferences GuiApp::currentPreferences() {
       state.propertiesWidth = static_cast<std::int32_t>(std::lround(ui->second.propertiesWidth));
     }
     state.lanePinSide = ui->second.lanePinSide;
+    state.timingOpen = ui->second.triggerDiagram.open;
+    state.patternGraph = ui->second.triggerDiagram.graphShown;
+    if (ui->second.triggerDiagram.height >= 1.0f) {
+      state.timingHeight = static_cast<std::int32_t>(std::lround(ui->second.triggerDiagram.height));
+    }
+    storeTrigger(ui->second, state);
     prefs.sessionPanelStates.emplace(session.name, std::move(state));
   }
   std::size_t size = 0;
   const char* ini = ImGui::SaveIniSettingsToMemory(&size);
   prefs.dockingLayout.assign(ini, size);
+  const bool everyOpenFileHasItsTab = !restoreRunning_;
+  if (everyOpenFileHasItsTab) {
+    prefs.dockingLayout = gui_prefs::layoutWithoutWindows(prefs.dockingLayout, [this](std::string_view window) {
+      return window.starts_with(kSessionWindows) &&
+             std::ranges::none_of(sessions_.sessions(), [window](const gui_session::Session& session) {
+               return window.substr(kSessionWindows.size()) == session.name;
+             });
+    });
+  }
   return prefs;
 }
 
 void GuiApp::savePreferencesNow() {
-  const std::filesystem::path path = preferencesPath();
-  if (path.empty()) {
-    logger_.log(log::LogLevel::warning, "gui",
-                "Preferences were not saved: platform named no configuration directory");
+  const std::uint64_t asked = ++storesAsked_;
+  if (!preferencesStore_) {
+    preferencesStored(asked, std::unexpected(std::string("platform named no configuration directory")));
     return;
   }
   prefs_ = currentPreferences();
-  if (auto saved = gui_prefs::savePreferences(path, prefs_); !saved) {
-    logger_.logf(log::LogLevel::error, "gui", "Preferences were not saved: {}", saved.error());
+  fileWorker_->writeNewest(
+    pathText(preferencesStore_->path().filename()),
+    [this, asked, store = preferencesStore_, prefs = prefs_]() -> Then {
+      return [this, asked, stored = store->store(prefs)] { preferencesStored(asked, stored); };
+    },
+    [this, asked](const std::string& why) { preferencesStored(asked, std::unexpected(why)); });
+}
+
+void GuiApp::preferencesStored(std::uint64_t asked,
+                               const std::expected<gui_prefs::PreferencesStore::Stored, std::string>& stored) {
+  storesAnswered_ = asked;
+  if (!stored) {
+    logger_.logf(log::LogLevel::error, "gui", "Preferences were not saved: {}", stored.error());
+    if (!notStoredMessage_) notStoredMessage_ = tell(trf("Settings are not stored: {}", stored.error()));
     return;
   }
-  logger_.logf(log::LogLevel::info, "gui", "Preferences saved to {}", path.string());
+  notStoredMessage_.reset();
+  preferencesInFile_ = stored->inFile;
+  logger_.logf(log::LogLevel::info, "gui", "Preferences saved to {}", pathText(preferencesStore_->path()));
+  if (stored->unreadableKeptAs) {
+    const std::string kept = pathText(*stored->unreadableKeptAs);
+    logger_.logf(log::LogLevel::warning, "gui", "Stored preferences could not be read and are kept as {}", kept);
+    tell(trf("Stored settings could not be read. Their file is kept as {}", kept));
+  }
+}
+
+void GuiApp::fileWorkFailed(std::string_view name, const std::string& why) {
+  logger_.logf(log::LogLevel::error, "file", "{}: {}", name.empty() ? "work on file failed" : name, why);
+  tell(name.empty() ? trf("File could not be read: {}", why) : trf("{} was not written: {}", name, why));
 }
 
 void GuiApp::status(std::string message) {
@@ -844,32 +972,18 @@ std::array<float, 4> GuiApp::clearColor() const {
 }
 
 void GuiApp::shutdown() {
-  closeFirmwareWindow();
-  finishFileWork();
-  if (!saved_) {
-    saved_ = true;
-    savePreferencesNow();
+  if (!closeConfirmed_) {
+    requestAppEnd();
   }
-  stopAllCaptures();
+  while (!closeConfirmed_) {
+    eventQueue_.waitForEvent(kEndPauseWithoutWindow);
+    pumpBackground();
+  }
   endDecoders();
-  // WHY: Switch generator outputs off only AFTER stopAllCaptures(): a command to a capturing device wedged it.
-  constexpr bool switchOff = true;
-  for (auto& [id, ui] : sessionUi_) {
-    syncGeneratorOutputs(ui, switchOff);
-  }
-  if (deviceWorker_) {
-    deviceWorker_->shutdown();
+  if (deviceWorker_ && deviceWorker_->stillEnding().empty()) {
     deviceWorker_.reset();
-    pipeHost_ = nullptr;
   }
-  if (fontLoad_.valid()) {
-    fontLoad_.wait();
-    fontLoad_ = {};
-  }
-  if (languageLoad_.valid()) {
-    languageLoad_.wait();
-    languageLoad_ = {};
-  }
+  fileWorker_.reset();
   for (auto& [id, ui] : sessionUi_) {
     retireWaveform(ui);
   }

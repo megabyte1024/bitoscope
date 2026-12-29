@@ -13,6 +13,10 @@ void GuiEventQueue::setWakeCallback(std::function<void()> wake) {
   wake_ = std::move(wake);
 }
 
+void GuiEventQueue::wakeWithNothingToTell() {
+  post([](const GuiEventHandlers&) {});
+}
+
 void GuiEventQueue::post(Event event) {
   std::function<void()> wake;
   {
@@ -20,14 +24,13 @@ void GuiEventQueue::post(Event event) {
     queue_.push_back(std::move(event));
     wake = wake_;
   }
-  // WHY: Wake callback is called outside the lock: a slow or queue-touching callback must not block other posters.
+  posted_.notify_all();
   if (wake) {
     wake();
   }
 }
 
 std::size_t GuiEventQueue::drain(const GuiEventHandlers& handlers) {
-  // WHY: Swap the queue out under the lock and call handlers outside it: a post() from a handler must not deadlock.
   std::deque<Event> taken;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -37,6 +40,11 @@ std::size_t GuiEventQueue::drain(const GuiEventHandlers& handlers) {
     event(handlers);
   }
   return taken.size();
+}
+
+void GuiEventQueue::waitForEvent(std::chrono::milliseconds limit) {
+  std::unique_lock<std::mutex> lock(mutex_);
+  posted_.wait_for(lock, limit, [this] { return !queue_.empty(); });
 }
 
 std::size_t GuiEventQueue::pendingCountForTest() const {

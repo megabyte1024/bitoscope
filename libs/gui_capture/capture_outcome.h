@@ -9,9 +9,11 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "acquisition.h"
+#include "capture_saving.h"
 #include "capture_session.h"
 
 namespace bitoscope::gui_capture {
@@ -39,10 +41,13 @@ struct CaptureOutcome {
   std::optional<uint64_t> originSampleIndex;
   std::optional<uint64_t> triggerSampleIndex;
   std::optional<uint64_t> requestedPreTriggerSamples;
-  std::optional<bitoscope::capture::MemoryShortfall> shortfall;
+  std::optional<bitoscope::capture::Shortfall> shortfall;
   std::string device;
   uint64_t captureId = 0;
   std::vector<bitoscope::ipc::props::PropertyValue> sentProperties;
+  std::optional<std::string> triggerText;
+  std::string triggerWarning;
+  std::shared_ptr<CaptureSaving> saving = std::make_shared<CaptureSaving>();
 
   bool kept() const { return kind != OutcomeKind::Failed; }
   bool isShort() const {
@@ -51,7 +56,8 @@ struct CaptureOutcome {
   }
 };
 
-CaptureOutcome outcomeOf(const std::expected<bitoscope::acquisition::SessionResult, std::string>& result);
+CaptureOutcome outcomeOf(const std::expected<bitoscope::acquisition::SessionResult, std::string>& result,
+                         std::string_view triggerName = {}, std::string_view triggerNote = {});
 
 uint64_t timeZeroSample(std::optional<uint64_t> originSampleIndex, std::optional<uint64_t> triggerSampleIndex);
 uint64_t timeZeroSample(const CaptureOutcome& outcome);

@@ -16,6 +16,7 @@
 #include <capture_writer.h>
 #include <color_choice.h>
 #include <cursors.h>
+#include <edits_in_file.h>
 #include <hdf5_capture_reader.h>
 #include <lane_order.h>
 #include <marker_list.h>
@@ -29,13 +30,13 @@ struct LoadedPanel {
   std::vector<std::uint32_t> deviceChannels;
   std::vector<std::string> channelNames;
   std::vector<std::string> channelUserNames;
+  capture::EditsInFile edits;
   std::vector<waveform_view::ColorChoice> channelColors;
   waveform_view::MarkerList markers;
   std::optional<waveform_view::CursorPair> cursors;
   bool showCursors = false;
   std::optional<std::string> laneOrderText;
   std::vector<capture::SavedProperty> deviceProperties;
-  // WHY: Decoded results stored in a file are ignored: owner decision, every decoder runs again on open.
   std::vector<std::pair<std::string, std::string>> decoderSetup;
   std::vector<std::string> decoderPresentation;
   std::vector<capture::DecoderVersions> decoderVersions;

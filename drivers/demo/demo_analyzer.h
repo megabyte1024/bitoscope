@@ -32,7 +32,7 @@ struct DemoHooks {
 
 inline constexpr std::string_view kDemoDeviceId = "demo-0";
 inline constexpr std::string_view kDemoDriverName = "Demo";
-inline constexpr std::string_view kDemoDriverVersion = "0.5.0";
+inline constexpr std::string_view kDemoDriverVersion = "0.6.0";
 inline constexpr std::string_view kDemoDeviceName = "Demo signals";
 
 std::vector<bitoscope::plugin::PropertyNode> demoProperties();
@@ -62,8 +62,6 @@ class DemoAnalyzer final : public bitoscope::plugin::LogicAnalyzer {
   std::chrono::steady_clock::time_point now() const;
 
   const DemoHooks hooks_;
-  // WHY: captureConfig_ is written by prepare() only while no capture thread runs; capture() reads it without a
-  // lock.
   bitoscope::sim::DemoFacetConfig captureConfig_;
   std::optional<Stream> stream_;
   uint64_t rateHz_ = 0;

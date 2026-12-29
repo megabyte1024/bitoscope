@@ -37,6 +37,8 @@ std::expected<void, std::string> requireBulkRing(const host::pipe::DriverDevice&
 std::expected<host::pipe::SiggenClient, std::string> makeSiggenClient(const host::pipe::DriverDevice& session,
                                                                       host::FacetTransport& transport);
 
+std::expected<ipc::firmware::FirmwareUpdateInfo, std::string> firmwareUpdateInfo(const host::pipe::DriverDevice& session);
+
 std::expected<host::pipe::FirmwareUpdateClient, std::string> makeFirmwareUpdateClient(
     const host::pipe::DriverDevice& session, host::FacetTransport& transport);
 

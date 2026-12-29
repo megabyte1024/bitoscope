@@ -31,5 +31,5 @@ add_library(bitoscope_gui_linux STATIC
 
 target_include_directories(bitoscope_gui_linux PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(bitoscope_gui_linux PUBLIC cxx_std_23)
-target_link_libraries(bitoscope_gui_linux PUBLIC bitoscope_gui_frame_pacing)
+target_link_libraries(bitoscope_gui_linux PUBLIC bitoscope_gui_frame_pacing PRIVATE bitoscope_save_name)
 bitoscope_enable_warnings(bitoscope_gui_linux)

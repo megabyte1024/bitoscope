@@ -4,9 +4,6 @@
 
 #pragma once
 
-// WHY: One step per frame: Dear ImGui trickles input, so move and press, or press and release, in one frame
-// is seen late or as a press only.
-
 #include <cstdint>
 #include <deque>
 #include <optional>
@@ -38,6 +35,7 @@ struct FrameQuery {
     Hover,
     Info,
     Capture,
+    Trigger,
     DialogSave,
     DialogOpen,
     DialogCancel,

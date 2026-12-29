@@ -6,10 +6,13 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <format>
 #include <fstream>
 #include <sstream>
 
 #include <nlohmann/json.hpp>
+
+#include "path_text.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -24,11 +27,13 @@
 
 namespace bitoscope::display_text_file {
 
+using display_text::pathOf;
+using display_text::pathText;
+
 namespace {
 
 namespace dt = bitoscope::display_text;
 
-// WHY: _dupenv_s and not getenv: MSVC deprecates getenv at /W4.
 std::optional<std::string> environmentValue(const char* name) {
 #ifdef _MSC_VER
   char* value = nullptr;
@@ -44,12 +49,6 @@ std::optional<std::string> environmentValue(const char* name) {
 #endif
 }
 
-// WHY: Paths come from UTF-8 text: a narrow path string is read in the ANSI code page on Windows.
-std::filesystem::path pathFromUtf8(const std::string& utf8) {
-  return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
-}
-
-// WHY: Uses the POSIX rule on every system so tests do not depend on the system they run on.
 bool isAbsolutePosix(const std::optional<std::string>& path) {
   return path && !path->empty() && path->front() == '/';
 }
@@ -62,10 +61,10 @@ AbbreviationFile readAbbreviations(const std::filesystem::path& path) {
   if (!std::filesystem::exists(path, ec)) return out;
   out.present = true;
 
-  const std::string where = path.filename().string();
+  const std::string where = pathText(path.filename());
   std::ifstream in(path, std::ios::binary);
   if (!in) {
-    out.warnings.push_back(where + " cannot be read; built-in abbreviations are used");
+    out.warnings.push_back(std::format("{} cannot be read; built-in abbreviations are used", where));
     return out;
   }
   std::ostringstream text;
@@ -73,7 +72,7 @@ AbbreviationFile readAbbreviations(const std::filesystem::path& path) {
 
   const nlohmann::json root = nlohmann::json::parse(text.str(), nullptr, false);
   if (root.is_discarded() || !root.is_object()) {
-    out.warnings.push_back(where + " is not JSON object; built-in abbreviations are used");
+    out.warnings.push_back(std::format("{} is not JSON object; built-in abbreviations are used", where));
     return out;
   }
 
@@ -83,7 +82,7 @@ AbbreviationFile readAbbreviations(const std::filesystem::path& path) {
     return out;
   }
   if (!listed->is_array()) {
-    out.warnings.push_back(where + ": 'abbreviations' must be list; none read from it");
+    out.warnings.push_back(std::format("{}: 'abbreviations' must be list; none read from it", where));
     return out;
   }
   out.readable = true;
@@ -94,30 +93,30 @@ AbbreviationFile readAbbreviations(const std::filesystem::path& path) {
   };
   for (std::size_t i = 0; i < listed->size(); ++i) {
     const nlohmann::json& entry = (*listed)[i];
-    const std::string at = where + ": abbreviations[" + std::to_string(i) + "]";
+    const std::string at = std::format("{}: abbreviations[{}]", where, i);
     if (!entry.is_object()) {
-      dropped(at + " must be object; left out");
+      dropped(std::format("{} must be object; left out", at));
       continue;
     }
     const auto upper = entry.find("upper");
     if (upper == entry.end() || !upper->is_string()) {
-      dropped(at + " needs 'upper' as string; left out");
+      dropped(std::format("{} needs 'upper' as string; left out", at));
       continue;
     }
     const std::string key = upper->get<std::string>();
     if (const auto problem = dt::problemWith({key, "", false})) {
-      dropped(at + ": " + *problem + "; left out");
+      dropped(std::format("{}: {}; left out", at, *problem));
       continue;
     }
     const auto shown = entry.find("shown");
     if (shown != entry.end() && !shown->is_string()) {
-      dropped(at + ": 'shown' must be string; left out");
+      dropped(std::format("{}: 'shown' must be string; left out", at));
       continue;
     }
     const auto already = std::find_if(out.abbreviations.begin(), out.abbreviations.end(),
                                       [&key](const dt::Abbreviation& a) { return a.upper == key; });
     if (already != out.abbreviations.end()) {
-      dropped(at + ": '" + key + "' is listed twice; later one left out");
+      dropped(std::format("{}: '{}' is listed twice; later one left out", at, key));
       continue;
     }
     const auto alsoWord = entry.find("alsoWord");
@@ -134,10 +133,10 @@ std::filesystem::path settingsDirectory(const SettingsFacts& facts) {
   switch (facts.platform) {
     case Platform::windows:
       if (!facts.roamingAppData || facts.roamingAppData->empty()) return {};
-      return pathFromUtf8(*facts.roamingAppData) / "bitoscope";
+      return pathOf(*facts.roamingAppData) / "bitoscope";
     case Platform::linuxXdg:
-      if (isAbsolutePosix(facts.xdgConfigHome)) return pathFromUtf8(*facts.xdgConfigHome) / "bitoscope";
-      if (isAbsolutePosix(facts.home)) return pathFromUtf8(*facts.home) / ".config" / "bitoscope";
+      if (isAbsolutePosix(facts.xdgConfigHome)) return pathOf(*facts.xdgConfigHome) / "bitoscope";
+      if (isAbsolutePosix(facts.home)) return pathOf(*facts.home) / ".config" / "bitoscope";
       return {};
     case Platform::macos:
       return {};
@@ -150,11 +149,10 @@ SettingsFacts systemSettingsFacts() {
 #if defined(_WIN32)
   facts.platform = Platform::windows;
   PWSTR folder = nullptr;
-  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, nullptr, &folder))) {
-    const std::u8string utf8 = std::filesystem::path(folder).u8string();
-    facts.roamingAppData = std::string(utf8.begin(), utf8.end());
+  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_DONT_VERIFY, nullptr, &folder))) {
+    facts.roamingAppData = pathText(folder);
   }
-  CoTaskMemFree(folder);  // WHY: CoTaskMemFree is required even when the call failed; null is allowed
+  CoTaskMemFree(folder);
 #elif defined(__APPLE__)
   facts.platform = Platform::macos;
   facts.home = environmentValue("HOME");
@@ -174,7 +172,7 @@ std::vector<std::filesystem::path> abbreviationFiles(const AbbreviationSources& 
   std::vector<std::filesystem::path> files;
   if (!sources.besideProgram.empty()) files.push_back(sources.besideProgram / "abbreviations.json");
   if (!sources.settingsDirectory.empty()) files.push_back(sources.settingsDirectory / "abbreviations.json");
-  if (!sources.fromEnvironment.empty()) files.push_back(pathFromUtf8(sources.fromEnvironment));
+  if (!sources.fromEnvironment.empty()) files.push_back(pathOf(sources.fromEnvironment));
   return files;
 }
 
@@ -184,8 +182,8 @@ ApplyResult applyAbbreviations(const AbbreviationSources& sources) {
     AbbreviationFile read = readAbbreviations(file);
     if (!read.abbreviations.empty()) dt::overrideAbbreviations(read.abbreviations);
     if (read.present && read.readable) {
-      std::string line = file.string() + ": " + std::to_string(read.abbreviations.size()) + " added";
-      if (read.leftOut > 0) line += ", " + std::to_string(read.leftOut) + " left out";
+      std::string line = std::format("{}: {} added", pathText(file), read.abbreviations.size());
+      if (read.leftOut > 0) line += std::format(", {} left out", read.leftOut);
       result.summaries.push_back(std::move(line));
     }
     for (std::string& warning : read.warnings) result.warnings.push_back(std::move(warning));

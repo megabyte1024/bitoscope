@@ -107,13 +107,15 @@ local function decode(sig, emit)
   local floor = math.floor
   local settle = sig.settle
   local address_bytes = sig.facts.options.address_bytes
+  local began_in_4_byte_mode = address_bytes == 4
+  local reset_enabled = false
 
   local function has(flags, flag) return floor(flags / flag) % 2 == 1 end
 
   local s = { open = false }
 
-  local function begin_transfer(at, began_before)
-    s = { open = true, began_before = began_before, no_mosi = false, begin = at, last_end = 0, count = 0,
+  local function begin_transfer(b, e, began_before)
+    s = { open = true, began_before = began_before, no_mosi = false, begin = b, last_end = e, count = 0,
           opcode = 0, command = nil, addr_bytes = 0, dummy = 0, field_begin = 0, address = 0,
           unique = {}, undecodable = false, undecodable_begin = 0, undecodable_end = 0, no_miso = false,
           no_miso_begin = 0, no_miso_end = 0 }
@@ -176,7 +178,7 @@ local function decode(sig, emit)
         emit(b, e, ROW_FIELDS, cls, miso)
       end
     elseif kind == D_MFR_DEVICE then
-      emit(b, e, ROW_FIELDS, d % 2 == 0 and CLASS_MANUFACTURER or CLASS_DEVICE_ID, miso)
+      emit(b, e, ROW_FIELDS, (s.address + d) % 2 == 0 and CLASS_MANUFACTURER or CLASS_DEVICE_ID, miso)
     elseif kind == D_DEVICE_ID then emit(b, e, ROW_FIELDS, CLASS_DEVICE_ID, miso)
     elseif kind == D_UNIQUE_ID then
       if d >= 8 then return end
@@ -187,7 +189,7 @@ local function decode(sig, emit)
   end
 
   local function data(b, e, value, flags)
-    if not s.open then begin_transfer(b, true) end
+    if not s.open then begin_transfer(b, e, true) end
     s.last_end = e
     if has(flags, DAMAGED) then emit(b, e, ROW_ERRORS, CLASS_DAMAGED, 0) end
     local k = s.count
@@ -231,6 +233,8 @@ local function decode(sig, emit)
   end
 
   local function finish(e)
+    local resets = reset_enabled and s.opcode == 0x99
+    reset_enabled = s.opcode == 0x66
     if s.began_before then
       emit(s.begin, e, ROW_ERRORS, CLASS_BEGAN_BEFORE, 0)
       return
@@ -256,6 +260,8 @@ local function decode(sig, emit)
     if s.no_miso then emit(s.no_miso_begin, s.no_miso_end, ROW_ERRORS, CLASS_NOT_CAPTURED, 0) end
     if c.opcode == 0xB7 then address_bytes = 4 end
     if c.opcode == 0xE9 then address_bytes = 3 end
+    local may_power_up_in_4_byte_mode = began_in_4_byte_mode
+    if resets and not may_power_up_in_4_byte_mode then address_bytes = 3 end
   end
 
   local function end_transfer(b, e, flags)
@@ -272,7 +278,7 @@ local function decode(sig, emit)
     settle(watermark)
     if kind == BEGIN then
       if s.open then end_transfer(nil) end
-      begin_transfer(b, has(flags, DAMAGED))
+      begin_transfer(b, e, has(flags, DAMAGED))
     elseif kind == DATA then
       data(b, e, value, flags)
     elseif kind == BOUNDARY then
@@ -282,39 +288,46 @@ local function decode(sig, emit)
   if s.open then end_transfer(nil) end
 end
 
+local IN_COMMANDS, IN_FIELDS, IN_STATUS, IN_ERRORS = { ROW_COMMANDS }, { ROW_FIELDS }, { ROW_STATUS }, { ROW_ERRORS }
+
 local classes = {
-  { id = CLASS_OPCODE, name = "Opcode", format = "hex", hex_digits = 2, role = "control" },
-  { id = CLASS_ADDRESS3, name = "Address", format = "hex", hex_digits = 6, role = "control" },
-  { id = CLASS_ADDRESS4, name = "Address", format = "hex", hex_digits = 8, role = "control" },
-  { id = CLASS_DUMMY, name = "Dummy", format = "decimal", role = "control" },
-  { id = CLASS_DATA_BYTE, name = "Data byte", format = "hex", hex_digits = 2, role = "data" },
-  { id = CLASS_MANUFACTURER, name = "Manufacturer", format = "hex", hex_digits = 2, role = "control" },
-  { id = CLASS_MEMORY_TYPE, name = "Memory type", format = "hex", hex_digits = 2, role = "control" },
-  { id = CLASS_CAPACITY, name = "Capacity", format = "hex", hex_digits = 2, role = "control" },
-  { id = CLASS_DEVICE_ID, name = "Device ID", format = "hex", hex_digits = 2, role = "control" },
-  { id = CLASS_UNIQUE_ID, name = "Unique ID", format = "bytes", role = "control" },
-  { id = CLASS_STATUS1, name = "Status register 1", format = "hex", hex_digits = 2, role = "control" },
-  { id = CLASS_STATUS2, name = "Status register 2", format = "hex", hex_digits = 2, role = "control" },
-  { id = CLASS_STATUS3, name = "Status register 3", format = "hex", hex_digits = 2, role = "control" },
-  { id = CLASS_BUSY, name = "BUSY", role = "info" },
-  { id = CLASS_WEL, name = "WEL", role = "info" },
-  { id = CLASS_QE, name = "QE", role = "info" },
-  { id = CLASS_SUS, name = "SUS", role = "info" },
-  { id = CLASS_UNKNOWN_OPCODE, name = "Unknown opcode", format = "hex", hex_digits = 2, role = "info" },
-  { id = CLASS_INCOMPLETE, name = "Incomplete command", format = "n_of_m_bytes", role = "error" },
-  { id = CLASS_NOT_DECODABLE, name = "Not decodable on single-line SPI", role = "info" },
-  { id = CLASS_BEGAN_BEFORE, name = "Began before capture", role = "error" },
-  { id = CLASS_DAMAGED, name = "Damaged", role = "error" },
-  { id = CLASS_NOT_CAPTURED, name = "Data not captured", role = "error" },
+  { id = CLASS_OPCODE, name = "Opcode", format = "hex", hex_digits = 2, role = "control", rows = IN_FIELDS },
+  { id = CLASS_ADDRESS3, name = "Address", format = "hex", hex_digits = 6, role = "control", rows = IN_FIELDS },
+  { id = CLASS_ADDRESS4, name = "Address", format = "hex", hex_digits = 8, role = "control", rows = IN_FIELDS },
+  { id = CLASS_DUMMY, name = "Dummy", format = "decimal", role = "control", rows = IN_FIELDS },
+  { id = CLASS_DATA_BYTE, name = "Data byte", format = "hex", hex_digits = 2, role = "data", rows = IN_FIELDS },
+  { id = CLASS_MANUFACTURER, name = "Manufacturer", format = "hex", hex_digits = 2, role = "control",
+      rows = IN_FIELDS },
+  { id = CLASS_MEMORY_TYPE, name = "Memory type", format = "hex", hex_digits = 2, role = "control", rows = IN_FIELDS },
+  { id = CLASS_CAPACITY, name = "Capacity", format = "hex", hex_digits = 2, role = "control", rows = IN_FIELDS },
+  { id = CLASS_DEVICE_ID, name = "Device ID", format = "hex", hex_digits = 2, role = "control", rows = IN_FIELDS },
+  { id = CLASS_UNIQUE_ID, name = "Unique ID", format = "bytes", role = "control", rows = IN_FIELDS },
+  { id = CLASS_STATUS1, name = "Status register 1", format = "hex", hex_digits = 2, role = "control",
+      rows = IN_STATUS },
+  { id = CLASS_STATUS2, name = "Status register 2", format = "hex", hex_digits = 2, role = "control",
+      rows = IN_STATUS },
+  { id = CLASS_STATUS3, name = "Status register 3", format = "hex", hex_digits = 2, role = "control",
+      rows = IN_STATUS },
+  { id = CLASS_BUSY, name = "BUSY", role = "info", rows = IN_STATUS },
+  { id = CLASS_WEL, name = "WEL", role = "info", rows = IN_STATUS },
+  { id = CLASS_QE, name = "QE", role = "info", rows = IN_STATUS },
+  { id = CLASS_SUS, name = "SUS", role = "info", rows = IN_STATUS },
+  { id = CLASS_UNKNOWN_OPCODE, name = "Unknown opcode", format = "hex", hex_digits = 2, role = "info",
+      rows = IN_ERRORS },
+  { id = CLASS_INCOMPLETE, name = "Incomplete command", format = "n_of_m_bytes", role = "error", rows = IN_ERRORS },
+  { id = CLASS_NOT_DECODABLE, name = "Not decodable on single-line SPI", role = "info", rows = IN_ERRORS },
+  { id = CLASS_BEGAN_BEFORE, name = "Began before capture", role = "error", rows = IN_ERRORS },
+  { id = CLASS_DAMAGED, name = "Damaged", role = "error", rows = IN_ERRORS },
+  { id = CLASS_NOT_CAPTURED, name = "Data not captured", role = "error", rows = IN_ERRORS },
 }
 for i, c in ipairs(COMMANDS) do
-  classes[#classes + 1] = { id = CLASS_FIRST_COMMAND + i - 1, name = c.name, role = "control" }
+  classes[#classes + 1] = { id = CLASS_FIRST_COMMAND + i - 1, name = c.name, role = "control", rows = IN_COMMANDS }
 end
 
 decoder {
   name = "spi_nor_flash",
   display = "SPI NOR flash",
-  version = "0.5.0",
+  version = "0.6.0",
   protocols = { "spi", "qspi" },
   inputs = {
     { name = "in", description = "SPI transfers", type = "spi-transfers", width = 8,
@@ -329,5 +342,6 @@ decoder {
     { id = ROW_COMMANDS, name = "Commands" }, { id = ROW_FIELDS, name = "Fields" },
     { id = ROW_STATUS, name = "Status bits" }, { id = ROW_ERRORS, name = "Errors" },
   },
+  told_late_rows = { ROW_ERRORS },
   decode = decode,
 }

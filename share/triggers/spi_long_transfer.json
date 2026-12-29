@@ -1,0 +1,10 @@
+{
+  "bitoscope_trigger": 1,
+  "name": "SPI transfer longer than four bytes",
+  "note": "Demo driver at 1 MHz: finds 33rd rising edge of CLK while CS stays low",
+  "lines": {"CS": 3, "CLK": 4},
+  "steps": [
+    {"edge": "CS", "direction": "falling"},
+    {"edge_count": "CLK", "direction": "rising", "number": 33, "after_step_before": true, "while": {"CS": "low"}}
+  ]
+}

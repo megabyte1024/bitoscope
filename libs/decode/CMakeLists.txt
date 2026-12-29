@@ -1,16 +1,21 @@
 # SPDX-License-Identifier: MIT
 
 add_library(bitoscope_decode STATIC
+    annotation_budget.cpp
     annotation_format.cpp
     annotation_role.cpp
     stream.cpp
     decoder_chain.cpp
     chain_stepper.cpp
+    chain_inputs.cpp
+    held_items.cpp
+    job_memory.cpp
     derived_rows.cpp
     derived_row_run.cpp
     row_source.cpp
     protocol_fit.cpp
     spec_display.cpp
+    spec_text.cpp
     option_text.cpp
 )
 

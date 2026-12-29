@@ -19,29 +19,28 @@ namespace {
 
 class StreamCollector final : public StreamSink {
  public:
-  StreamCollector(std::size_t instance, std::vector<std::string> names, std::vector<std::vector<StreamItem>*> targets,
-                  const std::function<void(std::size_t, std::string_view, std::size_t)>& before_collect)
-      : instance_(instance), names_(std::move(names)), targets_(std::move(targets)), before_collect_(before_collect) {}
+  StreamCollector(std::vector<std::string> names, std::vector<HeldItems*> targets, AnnotationMemory& memory)
+      : names_(std::move(names)), targets_(std::move(targets)), memory_(memory) {}
 
   void add(uint32_t output, std::span<const StreamItem> batch) override {
     if (!out_of_memory_.empty() || output >= targets_.size() || targets_[output] == nullptr) return;
+    bool held = false;
     try {
-      if (before_collect_) before_collect_(instance_, names_[output], batch.size());
-      targets_[output]->insert(targets_[output]->end(), batch.begin(), batch.end());
+      held = targets_[output]->add(batch, memory_);
     } catch (const std::bad_alloc&) {
-      out_of_memory_ = names_[output];
-      for (std::vector<StreamItem>* target : targets_) {
-        if (target != nullptr) std::vector<StreamItem>().swap(*target);
-      }
+    }
+    if (held) return;
+    out_of_memory_ = names_[output];
+    for (HeldItems* target : targets_) {
+      if (target != nullptr) target->freeInto(memory_);
     }
   }
   const std::string& outOfMemory() const { return out_of_memory_; }
 
  private:
-  std::size_t instance_;
   std::vector<std::string> names_;
-  std::vector<std::vector<StreamItem>*> targets_;
-  const std::function<void(std::size_t, std::string_view, std::size_t)>& before_collect_;
+  std::vector<HeldItems*> targets_;
+  AnnotationMemory& memory_;
   std::string out_of_memory_;
 };
 
@@ -49,14 +48,6 @@ std::size_t wantedIndex(const ChainInstance& instance, std::string_view output) 
   const auto it = std::find(instance.wanted.begin(), instance.wanted.end(), output);
   return static_cast<std::size_t>(it - instance.wanted.begin());
 }
-
-struct Freed {
-  std::size_t from = 0;
-  std::size_t output = 0;
-  std::size_t held = 0;
-  std::size_t capacity_left = 0;
-  std::vector<StreamItem> items;
-};
 
 ChainOutcome outOfMemory(const std::string& id) {
   try {
@@ -66,7 +57,6 @@ ChainOutcome outOfMemory(const std::string& id) {
   }
 }
 
-// WHY: Last words fit std::string's own buffer, so copying them cannot throw std::bad_alloc.
 ChainOutcome copyOutcome(ChainOutcome& outcome, const std::string& id) {
   try {
     return outcome;
@@ -77,17 +67,27 @@ ChainOutcome copyOutcome(ChainOutcome& outcome, const std::string& id) {
     return outcome;
   } catch (const std::bad_alloc&) {
   }
-  outcome = std::unexpected(std::string("out of memory"));
+  constexpr std::string_view kText = "out of memory";
+  static_assert(kText.size() <= std::string().capacity(), "copy of text stored in place cannot throw");
+  outcome = std::unexpected(std::string(kText));
   return outcome;
 }
 
 }
 
-ChainStepper::ChainStepper(std::span<ChainInstance> instances, const SignalView& view,
-                           std::function<AnnotationSink&(std::size_t)> sink_for, ChainRunHooks hooks)
+ChainStepper::ChainStepper(std::span<ChainInstance> instances, const CaptureSamples& samples, SinkOfInstance sink_for,
+                           MemoryOfInstance memory_for, ChainRunHooks hooks)
+    : ChainStepper(
+          instances, [&samples](std::size_t) -> const CaptureSamples& { return samples; }, std::move(sink_for),
+          std::move(memory_for), std::move(hooks)) {}
+
+ChainStepper::ChainStepper(std::span<ChainInstance> instances,
+                           std::function<const CaptureSamples&(std::size_t)> samples_for, SinkOfInstance sink_for,
+                           MemoryOfInstance memory_for, ChainRunHooks hooks)
     : instances_(instances),
-      view_(view),
+      samples_for_(std::move(samples_for)),
       sink_for_(std::move(sink_for)),
+      memory_for_(std::move(memory_for)),
       hooks_(std::move(hooks)),
       streams_(instances.size()),
       phase_(instances.size(), Phase::NotStarted),
@@ -166,38 +166,12 @@ std::expected<ChainOutcome, ChainStepRefusal> ChainStepper::run(std::size_t i) {
     outcome = decode(i);
   }
 
-  std::vector<Freed> freed;
-  bool room = true;
-  try {
-    freed.reserve(streams_[i].size() + own.inputs.size());
-  } catch (const std::bad_alloc&) {
-    room = false;
-    if (outcome) outcome = outOfMemory(own.id);
+  if (!outcome) {
+    for (HeldItems& items : streams_[i]) items.freeInto(memory_for_(i));
   }
-  {
-    const std::lock_guard<std::mutex> lock(mutex_);
-    const auto take_stream = [&](std::size_t from, std::size_t output) {
-      if (!room) {
-        std::vector<StreamItem>().swap(streams_[from][output]);
-        return;
-      }
-      Freed f{from, output, streams_[from][output].size(), 0, {}};
-      f.items.swap(streams_[from][output]);
-      f.capacity_left = streams_[from][output].capacity();
-      freed.push_back(std::move(f));
-    };
-    if (!outcome) {
-      for (std::size_t k = 0; k < streams_[i].size(); ++k) take_stream(i, k);
-    }
-    for (const ChainBinding& b : own.inputs) --readers_left_[b.from][wantedIndex(instances_[b.from], b.output)];
-    for (const ChainBinding& b : own.inputs) {
-      const std::size_t k = wantedIndex(instances_[b.from], b.output);
-      if (readers_left_[b.from][k] == 0) take_stream(b.from, k);
-    }
-  }
-  for (Freed& f : freed) {
-    std::vector<StreamItem>().swap(f.items);
-    if (hooks_.on_release) hooks_.on_release(f.from, instances_[f.from].wanted[f.output], f.held, f.capacity_left);
+  for (const ChainBinding& b : own.inputs) {
+    if (!endReading(b)) continue;
+    streams_[b.from][wantedIndex(instances_[b.from], b.output)].freeInto(memory_for_(b.from));
   }
   if (hooks_.after_instance) hooks_.after_instance(i, outcome);
 
@@ -211,16 +185,19 @@ std::expected<ChainOutcome, ChainStepRefusal> ChainStepper::run(std::size_t i) {
   return outcome;
 }
 
+bool ChainStepper::endReading(const ChainBinding& input) {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  return --readers_left_[input.from][wantedIndex(instances_[input.from], input.output)] == 0;
+}
+
 ChainOutcome ChainStepper::decode(std::size_t i) {
   ChainInstance& instance = instances_[i];
   Decoder& decoder = *instance.decoder;
   AnnotationSink& sink = sink_for_(i);
   try {
     std::vector<OutputSpec> specs;
-    Reads reads = Reads::Samples;
     try {
       specs = decoder.outputs();
-      reads = decoder.reads();
     } catch (const std::bad_alloc&) {
       throw;
     } catch (const std::exception& e) {
@@ -229,36 +206,26 @@ ChainOutcome ChainStepper::decode(std::size_t i) {
       return std::unexpected(std::format("decoder '{}': declaration failed: unknown exception", instance.id));
     }
     std::vector<std::string> names;
-    std::vector<std::vector<StreamItem>*> targets(specs.size(), nullptr);
+    std::vector<HeldItems*> targets(specs.size(), nullptr);
     for (std::size_t j = 0; j < specs.size(); ++j) {
       names.push_back(specs[j].name);
       const std::size_t k = wantedIndex(instance, specs[j].name);
       if (k < instance.wanted.size()) targets[j] = &streams_[i][k];
     }
-    StreamCollector collector(i, std::move(names), std::move(targets), hooks_.before_collect);
+    StreamCollector collector(std::move(names), std::move(targets), memory_for_(i));
     StreamOutputs outputs{collector, instance.wanted};
     StreamOutputs* const wanted = instance.wanted.empty() ? nullptr : &outputs;
 
-    ChainOutcome ran;
-    if (reads == Reads::Samples) {
-      ran = hooks_.decode_samples ? hooks_.decode_samples(i, decoder, sink, wanted) : decoder.decode(view_, sink, wanted);
-    } else {
-      std::vector<std::unique_ptr<VectorStreamInput>> readers;
-      StreamInputs inputs;
-      for (const ChainBinding& b : instance.inputs) {
-        const std::vector<StreamItem>& items = streams_[b.from][wantedIndex(instances_[b.from], b.output)];
-        readers.push_back(std::make_unique<VectorStreamInput>(items));
-        inputs[b.input] = readers.back().get();
-      }
-      const CaptureFacts facts{view_.sampleRateMilliHz(), view_.channelCount(), view_.sampleCount()};
-      if (reads == Reads::SamplesAndStreams) {
-        ran = hooks_.decode_mixed ? hooks_.decode_mixed(i, decoder, inputs, facts, sink, wanted)
-                                  : decoder.decodeMixed(view_, inputs, facts, sink, wanted);
-      } else {
-        ran = hooks_.decode_streams ? hooks_.decode_streams(i, decoder, inputs, facts, sink, wanted)
-                                    : decoder.decodeStreams(inputs, facts, sink, wanted);
-      }
+    std::vector<std::unique_ptr<HeldItemsInput>> readers;
+    StreamInputs inputs;
+    for (const ChainBinding& b : instance.inputs) {
+      const HeldItems& items = streams_[b.from][wantedIndex(instances_[b.from], b.output)];
+      readers.push_back(std::make_unique<HeldItemsInput>(items));
+      inputs[b.input] = readers.back().get();
     }
+    const Reading reading(samples_for_(i), &inputs);
+    const ChainOutcome ran = hooks_.decode ? hooks_.decode(i, decoder, reading, sink, wanted)
+                                           : decoder.decode(reading, sink, wanted);
     if (!ran) return ran;
     if (!collector.outOfMemory().empty()) {
       return std::unexpected(

@@ -14,7 +14,11 @@ namespace {
 
 ImGuiKey offsetKey(ImGuiKey first, int offset) { return static_cast<ImGuiKey>(static_cast<int>(first) + offset); }
 
-int distance(KeyId from, KeyId to) { return static_cast<int>(to) - static_cast<int>(from); }
+static_assert(ImGuiMouseCursor_None == -1 && ImGuiMouseCursor_COUNT == 11, "names of cursors in reply follow this order");
+
+constexpr int distance(KeyId from, KeyId to) { return static_cast<int>(to) - static_cast<int>(from); }
+static_assert(distance(KeyId::A, KeyId::Z) == 25 && distance(KeyId::Digit0, KeyId::Digit9) == 9);
+static_assert(distance(KeyId::F1, KeyId::F12) == 11 && distance(KeyId::NumPad0, KeyId::NumPad9) == 9);
 
 bool inRange(KeyId key, KeyId first, KeyId last) {
   return static_cast<int>(key) >= static_cast<int>(first) && static_cast<int>(key) <= static_cast<int>(last);
@@ -104,7 +108,6 @@ void applyEvents(ImGuiIO& io, std::span<const InputEvent> events) {
       break;
     case InputEvent::Kind::Key:
       io.AddKeyEvent(toImGuiKey(e.key), e.down);
-      // WHY: Report a modifier as generic ImGuiMod_ and as left key, as the Win32 backend does; shortcuts read ImGuiMod_.
       if (const ImGuiKey left = leftKeyOfModifier(e.key); left != ImGuiKey_None) {
         io.AddKeyEvent(left, e.down);
       }

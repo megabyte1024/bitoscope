@@ -8,7 +8,6 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
-#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -50,11 +49,10 @@ class LivePyramid {
 
   void fold(const WindowBuckets& window, bool shared = false);
 
-  // WHY: summary() and exactRange() run on any thread with no lock while fold() of later windows proceeds.
   std::expected<void, std::string> summary(uint32_t channel, uint64_t begin, uint64_t end, uint64_t available,
                                            std::span<Bucket> out) const;
 
-  std::optional<Bucket> exactRange(uint32_t channel, uint64_t begin, uint64_t end, uint64_t available) const;
+  uint8_t exactRange(uint32_t channel, uint64_t begin, uint64_t end, uint64_t available) const;
 
   uint64_t memoryBytes() const { return uint64_t{bytes_per_channel_} * channels_ * 2; }
   size_t levelCount() const { return levels_.size(); }
@@ -86,6 +84,7 @@ class LivePyramid {
   void foldWith(const WindowBuckets& window);
   template <bool Shared>
   static void setBit(uint8_t* plane, size_t at, uint8_t bit);
+  uint8_t heldIn(uint32_t channel, const Level& level, uint64_t from, uint64_t to) const;
   bool anyBit(const uint8_t* plane, uint32_t channel, const Level& level, uint64_t first, uint64_t last) const;
 
   uint32_t channels_ = 0;

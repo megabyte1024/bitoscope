@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "column_of_sample.h"
+
 namespace bitoscope::waveform_view {
 
 std::vector<AnnotationMark> layoutAnnotationLane(std::span<const bitoscope::decode::Annotation> annotations,
@@ -14,7 +16,6 @@ std::vector<AnnotationMark> layoutAnnotationLane(std::span<const bitoscope::deco
                                                  std::uint32_t widthPixels, std::uint32_t minTextColumns) {
   std::vector<AnnotationMark> out;
   if (widthPixels == 0 || samplesPerPixel <= 0.0) return out;
-  // WHY: Raw pointers in hot loops: a Debug build checks every vector or span access and ran several times slower.
   const double widthD = static_cast<double>(widthPixels);
   out.resize(annotations.size());
   AnnotationMark* const marks = out.data();
@@ -23,8 +24,8 @@ std::vector<AnnotationMark> layoutAnnotationLane(std::span<const bitoscope::deco
   for (std::size_t i = 0; i < annotations.size(); ++i) {
     const bitoscope::decode::Annotation& a = src[i];
     if (a.end <= a.begin) continue;
-    const double firstCol = std::floor((static_cast<double>(a.begin) - firstVisibleSample) / samplesPerPixel);
-    const double lastColExclusive = std::ceil((static_cast<double>(a.end) - firstVisibleSample) / samplesPerPixel);
+    const double firstCol = std::floor(columnOfSample(a.begin, firstVisibleSample, samplesPerPixel));
+    const double lastColExclusive = std::ceil(columnOfSample(a.end, firstVisibleSample, samplesPerPixel));
     if (lastColExclusive <= 0.0 || firstCol >= widthD) continue;
 
     const double clippedFirst = firstCol > 0.0 ? firstCol : 0.0;

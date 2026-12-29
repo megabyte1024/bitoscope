@@ -90,7 +90,6 @@ LaneColors laneColors(SignalStyle style, const ColorChoice& choice, bool dark) {
   c.fill = std::nullopt;
   c.outline = laneNeedsOutlineFor(choice, dark);
   c.outlineColor = laneOutlineColorFor(choice, dark);
-  // WHY: Edge takes the outline colour: a condensed lane the colour of its background is unreadable.
   c.edge = c.outlineColor;
   return c;
 }

@@ -13,8 +13,6 @@ void Translator::install(std::shared_ptr<const Catalog> catalog, std::string lan
   language_ = std::move(language);
 }
 
-// WHY: Catalog::translate() returns a whole NUL-terminated string either way, so .data() is a C string.
-
 const char* Translator::tr(const char* msgid) const {
   return catalog_ ? catalog_->translate(msgid).data() : msgid;
 }
@@ -23,7 +21,7 @@ const char* Translator::trc(const char* context, const char* msgid) const {
   return catalog_ ? catalog_->translate(context, msgid).data() : msgid;
 }
 
-const char* Translator::trn(const char* msgid, const char* msgidPlural, unsigned long n) const {
+const char* Translator::trn(const char* msgid, const char* msgidPlural, std::uint64_t n) const {
   if (catalog_) {
     return catalog_->translatePlural(msgid, msgidPlural, n).data();
   }

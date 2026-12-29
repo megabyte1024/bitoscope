@@ -1,8 +1,5 @@
 -- SPDX-License-Identifier: MIT
 
--- WHY: SDK accessors are called through a struct of function pointers via ffi.cast: an FFI call compiles into
--- a LuaJIT trace, where a classic C function would end the trace.
-
 local ffi = require("ffi")
 local bit = require("bit")
 local tonumber, tostring, type, error, floor, pairs = tonumber, tostring, type, error, math.floor, pairs
@@ -46,8 +43,8 @@ typedef struct bitoscope_lua_api {
   int (*settle)(bitoscope_annotations*, uint64_t);
   uint64_t (*settle_due)(const bitoscope_annotations*);
   int (*emit_bytes)(bitoscope_annotations*, uint64_t, uint64_t, uint32_t, uint32_t, const uint8_t*, size_t);
-  int (*changes)(bitoscope_decode_input*, const bitoscope_watched_line*, uint32_t, const uint32_t*, uint32_t, uint64_t,
-                 uint32_t, bitoscope_line_change*, uint32_t, uint32_t*);
+  int (*changes)(bitoscope_decode_input*, const bitoscope_watched_line*, uint32_t, const uint32_t*, uint32_t, uint64_t*,
+                 uint32_t*, bitoscope_line_change*, uint32_t, uint32_t*);
 } bitoscope_lua_api;
 ]]
 
@@ -217,16 +214,17 @@ return function(api, input, annotations, facts, outputs, inputs)
     local batch = ffi.new("bitoscope_line_change[?]", CHANGE_BATCH)
     local got = ffi.new("uint32_t[1]")
     local shift = 2 ^ n
-    local index, count, from, previous, finished = 0, 0, 0, 0, false
+    local from = ffi.new("uint64_t[1]")
+    local previous = ffi.new("uint32_t[1]")
+    local index, count, finished = 0, 0, false
     return function()
       if index >= count then
         if finished then return nil end
-        if C.changes(inp, lines, n, sampled, m, from, previous, batch, CHANGE_BATCH, got) ~= OK then failed() end
+        local r = C.changes(inp, lines, n, sampled, m, from, previous, batch, CHANGE_BATCH, got)
+        if r ~= OK and r ~= NONE then failed() end
         index, count = 0, got[0]
-        finished = count < CHANGE_BATCH
+        finished = r == NONE
         if count == 0 then return nil end
-        local last = batch[count - 1]
-        from, previous = tonumber(last.at) + 1, last.after
       end
       local change = batch[index]
       index = index + 1

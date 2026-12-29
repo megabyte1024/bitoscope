@@ -103,30 +103,6 @@ std::optional<DraggedLanePlace> draggedLanePlace(const LaneDisplay& display, Lan
   return std::nullopt;
 }
 
-std::optional<LaneHit> laneUnder(double y, const LaneRegions3& regions, const LaneDisplay& display,
-                                 double scrollOffset) {
-  LanePlacement placement;
-  double origin;
-  if (inTopStack(y, regions)) {
-    placement = LanePlacement::Top;
-    origin = regions.topTop;
-  } else if (inScrollArea(y, regions)) {
-    placement = LanePlacement::Scroll;
-    origin = regions.scrollTop - scrollOffset;
-  } else if (inBottomStack(y, regions)) {
-    placement = LanePlacement::Bottom;
-    origin = regions.bottomTop;
-  } else {
-    return std::nullopt;
-  }
-  const std::vector<DisplayedLane>& lanes = display.lanesOf(placement);
-  for (std::size_t i = 0; i < lanes.size(); ++i) {
-    const double top = origin + lanes[i].offset;
-    if (y >= top && y < top + lanes[i].height) return LaneHit{placement, i, top, lanes[i].height};
-  }
-  return std::nullopt;
-}
-
 std::vector<double> dropHeights(const LaneDisplay& display, LanePlacement placement, double scrollPad) {
   std::vector<double> heights;
   for (const DisplayedLane& lane : display.lanesOf(placement)) heights.push_back(lane.height);

@@ -50,10 +50,6 @@ class MarkerList {
   MarkerId nextId_ = 1;
 };
 
-int64_t markerDeltaTimePicoseconds(const Marker& a, const Marker& b, std::uint64_t sampleRateMilliHz);
-std::optional<std::uint64_t> markerDeltaFrequencyMilliHz(const Marker& a, const Marker& b,
-                                                          std::uint64_t sampleRateMilliHz);
-
 std::optional<MarkerId> referenceMarker(std::optional<MarkerId> selectedId, std::optional<MarkerId> hoveredId);
 
 std::string formatMarkerRelativeTime(std::int64_t picoseconds);

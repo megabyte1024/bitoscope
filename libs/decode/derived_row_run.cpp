@@ -58,7 +58,7 @@ std::expected<void, std::string> appendBits(const RowToMake& row, const Annotati
   const std::expected<void, std::string> made =
       std::holds_alternative<BitGrid>(*row.rule) ? forEachGridBit(span, std::get<BitGrid>(*row.rule), put)
                                                  : forEachEdgeBit(span, std::get<ClockEdges>(*row.rule), view, put);
-  if (!made) return std::unexpected(row.name + ": " + made.error());
+  if (!made) return std::unexpected(std::format("{}: {}", row.name, made.error()));
   return {};
 }
 
@@ -79,7 +79,7 @@ std::expected<std::vector<std::size_t>, std::string> countBits(const std::vector
   for (const Annotation& a : annotations) {
     for (std::size_t r = 0; r < made.size(); ++r) {
       if (!takesWordsFrom(*made[r].source, a)) continue;
-      if (!made[r].rule) return std::unexpected(made[r].name + ": " + made[r].rule.error());
+      if (!made[r].rule) return std::unexpected(std::format("{}: {}", made[r].name, made[r].rule.error()));
       bits[r] += bitsPerWord(*made[r].rule);
     }
   }
@@ -121,14 +121,8 @@ constexpr Place kNoPlace{UINT64_MAX, UINT32_MAX};
 
 class RowOrder {
  public:
-  RowOrder(const std::vector<Annotation>& annotations, std::span<const RowSource> rows,
-           std::span<const RowSource> leave_out) {
-    for (const Annotation& a : annotations) {
-      if (last_ < ids_.size() && ids_[last_] == a.row) continue;
-      const auto seen = std::find(ids_.begin(), ids_.end(), a.row);
-      last_ = static_cast<std::size_t>(seen - ids_.begin());
-      if (seen == ids_.end()) ids_.push_back(a.row);
-    }
+  RowOrder(std::vector<uint32_t> ids, std::span<const RowSource> rows, std::span<const RowSource> leave_out)
+      : ids_(std::move(ids)) {
     for (const RowSource& r : rows) {
       if (std::find(ids_.begin(), ids_.end(), r.row) == ids_.end()) ids_.push_back(r.row);
     }
@@ -137,9 +131,6 @@ class RowOrder {
     for (const uint32_t id : ids_) {
       kept_.push_back(!std::any_of(leave_out.begin(), leave_out.end(), [id](const RowSource& s) { return s.row == id; }));
     }
-    last_ = 0;
-    ordered_ = std::is_sorted(annotations.begin(), annotations.end(),
-                              [this](const Annotation& a, const Annotation& b) { return placeOf(a) < placeOf(b); });
   }
 
   std::size_t indexOf(uint32_t row) const {
@@ -151,15 +142,29 @@ class RowOrder {
   uint32_t hostRank(uint32_t row) const { return 2 * static_cast<uint32_t>(indexOf(row)) + 1; }
   bool kept(const Annotation& a) const { return kept_[indexOf(a.row)]; }
   bool allKept() const { return std::all_of(kept_.begin(), kept_.end(), [](bool k) { return k; }); }
-  bool ordered() const { return ordered_; }
+  bool ordered(const std::vector<Annotation>& annotations) const {
+    return std::is_sorted(annotations.begin(), annotations.end(),
+                          [this](const Annotation& a, const Annotation& b) { return placeOf(a) < placeOf(b); });
+  }
   std::size_t rows() const { return ids_.size(); }
 
  private:
   std::vector<uint32_t> ids_;
   std::vector<bool> kept_;
   mutable std::size_t last_ = 0;
-  bool ordered_ = true;
 };
+
+std::vector<uint32_t> rowIdsOf(const std::vector<Annotation>& annotations) {
+  std::vector<uint32_t> ids;
+  std::size_t last = 0;
+  for (const Annotation& a : annotations) {
+    if (last < ids.size() && ids[last] == a.row) continue;
+    const auto seen = std::find(ids.begin(), ids.end(), a.row);
+    last = static_cast<std::size_t>(seen - ids.begin());
+    if (seen == ids.end()) ids.push_back(a.row);
+  }
+  return ids;
+}
 
 struct BitQueue {
   const RowToMake* row = nullptr;
@@ -189,79 +194,104 @@ std::expected<void, std::string> queueBits(BitQueue& queue, const Annotation& wo
   return {};
 }
 
-struct Source {
-  const Annotation* at = nullptr;
-  const Annotation* end = nullptr;
+class SortedPart {
+ public:
+  SortedPart(const Annotation* at, const Annotation* end) : at_(at), end_(end) {}
+  const Annotation* current() const { return at_ != end_ ? at_ : nullptr; }
+  void advance() { ++at_; }
+  const AnnotationCursor* cursor() const { return nullptr; }
+
+ private:
+  const Annotation* at_;
+  const Annotation* end_;
 };
 
-std::expected<std::vector<Annotation>, std::string> merged(std::span<Source> sources, std::span<BitQueue> queues,
-                                                           const RowOrder& order, const SignalView* view,
-                                                           std::size_t total) {
-  std::vector<Annotation> out;
-  out.reserve(total);
+class CursorPart {
+ public:
+  explicit CursorPart(AnnotationCursor& cursor) : cursor_(&cursor) {}
+  const Annotation* current() const { return cursor_->current(); }
+  void advance() { cursor_->advance(); }
+  const AnnotationCursor* cursor() const { return cursor_; }
+
+ private:
+  AnnotationCursor* cursor_;
+};
+
+template <class Part, class Put>
+std::expected<void, std::string> merge(std::span<Part> parts, std::span<BitQueue> queues, const RowOrder& order,
+                                       const SignalView* view, Put put) {
   std::vector<Annotation> scratch;
   for (;;) {
     Place best = kNoPlace;
     Place second = kNoPlace;
-    Source* fromSource = nullptr;
+    Part* fromPart = nullptr;
     BitQueue* fromQueue = nullptr;
-    const auto consider = [&](Place p, Source* s, BitQueue* q) {
+    const auto consider = [&](Place p, Part* part, BitQueue* q) {
       if (p < best) {
         second = best;
         best = p;
-        fromSource = s;
+        fromPart = part;
         fromQueue = q;
       } else if (p < second) {
         second = p;
       }
     };
-    for (Source& s : sources) {
-      if (s.at != s.end) consider(order.placeOf(*s.at), &s, nullptr);
+    for (Part& part : parts) {
+      if (const Annotation* a = part.current()) consider(order.placeOf(*a), &part, nullptr);
     }
     for (BitQueue& q : queues) consider(q.place(), nullptr, &q);
     if (fromQueue != nullptr) {
       do {
-        out.push_back(fromQueue->items[fromQueue->head++]);
+        if (!put(fromQueue->items[fromQueue->head++], nullptr)) return {};
       } while (fromQueue->place() < second);
       continue;
     }
-    if (fromSource == nullptr) return out;
+    if (fromPart == nullptr) return {};
+    const Annotation* next = fromPart->current();
     do {
-      const Annotation& a = *fromSource->at++;
-      if (order.kept(a)) out.push_back(a);
+      const Annotation a = *next;
+      fromPart->advance();
+      if (order.kept(a) && !put(a, fromPart->cursor())) return {};
       for (BitQueue& q : queues) {
         if (!takesWordsFrom(*q.row->source, a)) continue;
         if (auto made = queueBits(q, a, *view, scratch); !made) return std::unexpected(made.error());
         second = (std::min)(second, q.place());
       }
-    } while (fromSource->at != fromSource->end && order.placeOf(*fromSource->at) < second);
+      next = fromPart->current();
+    } while (next != nullptr && order.placeOf(*next) < second);
   }
 }
 
 std::expected<void, std::string> reordered(std::vector<Annotation>& annotations, std::span<const RowSource> rows,
                                            std::span<const RowSource> leave_out, std::span<BitQueue> queues,
                                            const SignalView* view, std::size_t bits) {
-  const RowOrder order(annotations, rows, leave_out);
-  if (order.ordered() && queues.empty()) {
+  const RowOrder order(rowIdsOf(annotations), rows, leave_out);
+  const bool ordered = order.ordered(annotations);
+  if (ordered && queues.empty()) {
     if (!order.allKept()) dropAnnotationsOfRows(annotations, leave_out);
     return {};
   }
   for (BitQueue& q : queues) q.rank = order.hostRank(q.row->source->row);
   std::vector<std::vector<Annotation>> byRow;
-  std::vector<Source> sources;
-  if (order.ordered()) {
-    sources.push_back({annotations.data(), annotations.data() + annotations.size()});
+  std::vector<SortedPart> parts;
+  if (ordered) {
+    parts.emplace_back(annotations.data(), annotations.data() + annotations.size());
   } else {
     byRow.resize(order.rows());
     for (const Annotation& a : annotations) byRow[order.indexOf(a.row)].push_back(a);
     for (std::vector<Annotation>& row : byRow) {
       putInBeginOrder(row);
-      sources.push_back({row.data(), row.data() + row.size()});
+      parts.emplace_back(row.data(), row.data() + row.size());
     }
   }
-  auto out = merged(sources, queues, order, view, annotations.size() + bits);
-  if (!out) return std::unexpected(out.error());
-  annotations = std::move(*out);
+  std::vector<Annotation> out;
+  out.reserve(annotations.size() + bits);
+  const auto keep = [&out](const Annotation& a, const AnnotationCursor*) {
+    out.push_back(a);
+    return true;
+  };
+  if (auto merged = merge(std::span<SortedPart>(parts), queues, order, view, keep); !merged) return merged;
+  annotations = std::move(out);
   return {};
 }
 
@@ -371,6 +401,44 @@ std::expected<void, std::string> insertDerivedRowsByRow(std::vector<Annotation>&
     bits += (*counted)[r];
   }
   return reordered(annotations, rows, leave_out, queues, &view, bits);
+}
+
+std::expected<void, std::string> checkDerivedWords(std::span<AnnotationCursor* const> cursors, const HostRows& rows) {
+  const std::vector<RowToMake> made = rowsToMake(rows.derived, rows.names, rows.options, rows.channels, rows.view);
+  std::vector<Annotation> scratch;
+  for (AnnotationCursor* const cursor : cursors) {
+    if (std::none_of(made.begin(), made.end(),
+                     [cursor](const RowToMake& r) { return r.source->source_row == cursor->row(); })) {
+      continue;
+    }
+    for (const Annotation* a = cursor->current(); a != nullptr; a = cursor->current()) {
+      for (const RowToMake& row : made) {
+        if (!takesWordsFrom(*row.source, *a)) continue;
+        if (!row.rule) return std::unexpected(std::format("{}: {}", row.name, row.rule.error()));
+        scratch.clear();
+        if (auto bits = appendBits(row, *a, rows.view, scratch); !bits) return bits;
+      }
+      cursor->advance();
+    }
+  }
+  return {};
+}
+
+std::expected<void, std::string> eachByBeginAndRow(std::span<AnnotationCursor* const> cursors, const HostRows& rows,
+                                                   const PutAnnotation& put) {
+  const std::vector<RowToMake> made = rowsToMake(rows.derived, rows.names, rows.options, rows.channels, rows.view);
+  std::vector<uint32_t> ids;
+  std::vector<CursorPart> parts;
+  for (AnnotationCursor* const cursor : cursors) {
+    if (std::find(ids.begin(), ids.end(), cursor->row()) == ids.end()) ids.push_back(cursor->row());
+    parts.emplace_back(*cursor);
+  }
+  const RowOrder order(std::move(ids), rows.derived, rows.leave_out);
+  std::vector<BitQueue> queues;
+  for (const RowToMake& row : made) {
+    if (row.rule) queues.push_back({&row, order.hostRank(row.source->row), {}, 0});
+  }
+  return merge(std::span<CursorPart>(parts), queues, order, &rows.view, put);
 }
 
 }

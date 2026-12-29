@@ -39,6 +39,8 @@ std::string optionValueText(const bitoscope::decode::OptionSpec& spec, std::stri
 std::optional<bool> checkboxState(std::string_view text);
 std::string checkboxText(bool checked);
 
+std::string groupedIntegerText(std::string_view text);
+
 std::expected<std::string, std::string> clampedIntegerText(const bitoscope::decode::OptionSpec& spec,
                                                            std::string_view text);
 

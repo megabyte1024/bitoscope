@@ -9,6 +9,8 @@
 #include <format>
 #include <utility>
 
+#include "path_text.h"
+
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -21,16 +23,26 @@
 
 namespace bitoscope::gui_prefs {
 
+using display_text::pathOf;
+using display_text::pathText;
+
 namespace {
 
 std::filesystem::path comparable(std::string_view utf8) {
-  const std::u8string text(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size());
-  std::filesystem::path path(text);
-  path = path.lexically_normal();
+  std::filesystem::path path = pathOf(utf8).lexically_normal();
   path.make_preferred();
   return path;
 }
 
+}
+
+bool canNameFile(std::string_view path) {
+  if (path.empty() || path.contains('\0')) return false;
+#ifdef _WIN32
+  return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), static_cast<int>(path.size()), nullptr, 0) != 0;
+#else
+  return true;
+#endif
 }
 
 bool sameFilePath(std::string_view a, std::string_view b) {
@@ -42,7 +54,6 @@ bool sameFilePath(std::string_view a, std::string_view b) {
   return CompareStringOrdinal(wa.c_str(), static_cast<int>(wa.size()), wb.c_str(), static_cast<int>(wb.size()),
                               TRUE) == CSTR_EQUAL;
 #else
-  // WHY: Compare exactly on macOS (unverified there): the safe side shows a repeat twice rather than losing a file.
   return pa.native() == pb.native();
 #endif
 }
@@ -59,6 +70,12 @@ std::vector<std::string> withRecentFile(std::vector<std::string> list, std::stri
   return list;
 }
 
+std::vector<std::string> withRecentFileReplacing(std::vector<std::string> list, std::string_view path,
+                                                std::string_view replaced) {
+  if (!replaced.empty()) list = withoutRecentFile(std::move(list), replaced);
+  return withRecentFile(std::move(list), path);
+}
+
 std::vector<std::string> withoutRecentFile(std::vector<std::string> list, std::string_view path) {
   std::erase_if(list, [&](const std::string& entry) { return sameFilePath(entry, path); });
   return list;
@@ -67,7 +84,7 @@ std::vector<std::string> withoutRecentFile(std::vector<std::string> list, std::s
 std::vector<std::string> normalizedRecentFiles(std::vector<std::string> list) {
   std::vector<std::string> out;
   for (std::string& entry : list) {
-    if (entry.empty()) {
+    if (!canNameFile(entry)) {
       continue;
     }
     const bool repeat =
@@ -86,9 +103,7 @@ std::vector<RecentFileEntry> recentFileEntries(std::span<const std::string> list
   std::vector<RecentFileEntry> out;
   out.reserve(list.size());
   for (const std::string& path : list) {
-    const std::filesystem::path p(std::u8string(reinterpret_cast<const char8_t*>(path.data()), path.size()));
-    const std::u8string name = p.filename().u8string();
-    out.push_back(RecentFileEntry{path, std::string(reinterpret_cast<const char*>(name.data()), name.size()),
+    out.push_back(RecentFileEntry{path, pathText(pathOf(path).filename()),
                                   exists ? exists(path) : true});
   }
   return out;

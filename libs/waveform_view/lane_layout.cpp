@@ -44,26 +44,4 @@ std::optional<std::size_t> decoderRowAtY(double y, double laneTop, double rowPit
   return static_cast<std::size_t>(row);
 }
 
-double stackedLaneTop(double stackTop, std::span<const double> laneHeights, std::size_t index) {
-  double top = stackTop;
-  for (std::size_t i = 0; i < index && i < laneHeights.size(); ++i) top += laneHeights[i];
-  return top;
-}
-
-double stackedLanesHeight(std::span<const double> laneHeights) {
-  double sum = 0.0;
-  for (const double h : laneHeights) sum += h;
-  return sum;
-}
-
-std::optional<std::size_t> laneAtYByHeights(double y, double firstLaneTop, std::span<const double> laneHeights) {
-  if (y < firstLaneTop) return std::nullopt;
-  double top = firstLaneTop;
-  for (std::size_t i = 0; i < laneHeights.size(); ++i) {
-    top += laneHeights[i];
-    if (y < top) return i;
-  }
-  return std::nullopt;
-}
-
 }

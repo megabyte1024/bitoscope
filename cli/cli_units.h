@@ -11,7 +11,7 @@
 #include <string_view>
 #include <vector>
 
-#include "trigger_spec.h"
+#include "channel_match.h"
 
 namespace bitoscope::cli {
 
@@ -25,9 +25,13 @@ struct ChannelSelection {
   std::vector<Channel> channels;
 };
 
+std::expected<uint64_t, std::string> parseWholeNumber(std::string_view option, std::string_view text);
+
 std::expected<uint64_t, std::string> parseSampleRate(std::string_view text);
 
 std::expected<uint64_t, std::string> parseSampleCount(std::string_view text);
+
+std::expected<uint64_t, std::string> parseRepeatCount(std::string_view text);
 
 std::expected<uint64_t, std::string> parseDurationMs(std::string_view text);
 
@@ -37,17 +41,18 @@ std::expected<uint64_t, std::string> parseSize(std::string_view text);
 
 std::expected<ChannelSelection, std::string> parseChannelList(std::string_view text);
 
-// WHY: Separate type from trigger::ChannelMatch: device channel and capture index were confused three times.
-struct DeviceChannelMatch {
-  uint32_t device_channel = 0;
-  bitoscope::trigger::MatchType type = bitoscope::trigger::MatchType::kNone;
-};
-
-std::expected<std::vector<DeviceChannelMatch>, std::string>
+std::expected<std::vector<bitoscope::trigger::ChannelMatch>, std::string>
 parseTriggerSpec(std::string_view text);
 
-std::expected<std::vector<bitoscope::trigger::ChannelMatch>, std::string>
-mapTriggerChannels(const std::vector<DeviceChannelMatch>& matches,
+struct TriggerLine {
+  std::string name;
+  uint32_t channel = 0;
+  bool operator==(const TriggerLine&) const = default;
+};
+
+std::expected<TriggerLine, std::string> parseTriggerLine(std::string_view text);
+
+std::expected<void, std::string> checkTriggerChannels(const std::vector<bitoscope::trigger::ChannelMatch>& matches,
     const std::vector<Channel>& channels);
 
 std::expected<uint32_t, std::string> parseCaptureRatio(std::string_view text);
@@ -58,10 +63,6 @@ std::expected<uint64_t, std::string> parsePreDurationMs(std::string_view text);
 
 uint32_t windowSizeForCapture(bool triggered, uint64_t rate_milli_hz);
 
-std::expected<bitoscope::trigger::Combine, std::string>
-parseTriggerCombine(std::string_view text);
-
-// WHY: Plan carries one extra window beyond pre + post: room for front offset of window grid, never saved.
 struct TriggerSizes {
   uint64_t pre = 0;
   uint64_t post = 0;

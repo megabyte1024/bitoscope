@@ -6,6 +6,8 @@
 
 #include <cmath>
 
+#include "column_of_sample.h"
+
 namespace bitoscope::waveform_view {
 
 LaneDrawing laneDrawing(bool resultDrawn, bool prefixHeld) {
@@ -17,7 +19,7 @@ LaneDrawing laneDrawing(bool resultDrawn, bool prefixHeld) {
 std::optional<HatchedColumns> hatchedColumns(LaneDrawing drawing, std::uint64_t watermark, double firstVisibleSample,
                                              double samplesPerPixel, std::uint32_t columnCount) {
   if (drawing != LaneDrawing::Prefix) return std::nullopt;
-  const double column = std::floor((static_cast<double>(watermark) - firstVisibleSample) / samplesPerPixel);
+  const double column = std::floor(columnOfSample(watermark, firstVisibleSample, samplesPerPixel));
   if (column >= static_cast<double>(columnCount)) return std::nullopt;
   return HatchedColumns{column <= 0.0 ? 0u : static_cast<std::uint32_t>(column), columnCount};
 }

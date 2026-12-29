@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: MIT
 
-# WHY: Only lib/lz4.c is built: programs/ is GPL-2.0-or-later and must stay out;
-# lib/ is BSD and its notice must travel.
 enable_language(C)
 
 if(NOT EXISTS "${CMAKE_SOURCE_DIR}/third_party/lz4/lib/lz4.c")
@@ -13,14 +11,16 @@ add_library(bitoscope_lz4 STATIC
     ${CMAKE_SOURCE_DIR}/third_party/lz4/lib/lz4.c
 )
 
-# WHY: Intel JCC-erratum padding for MSVC 19.50+ only (owner decision);
-# delete when the compiler stops emitting slow LZ4 code.
 if(CMAKE_C_COMPILER_ID STREQUAL "MSVC" AND MSVC_VERSION GREATER_EQUAL 1950)
   target_compile_options(bitoscope_lz4 PRIVATE /QIntel-jcc-erratum)
 endif()
 
 target_include_directories(bitoscope_lz4 SYSTEM PUBLIC
     ${CMAKE_SOURCE_DIR}/third_party/lz4/lib
+)
+
+target_link_options(bitoscope_lz4 INTERFACE
+    $<$<PLATFORM_ID:Linux>:LINKER:--exclude-libs,$<TARGET_FILE_NAME:bitoscope_lz4>>
 )
 
 add_library(bitoscope_lz4_block STATIC

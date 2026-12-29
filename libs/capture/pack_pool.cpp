@@ -4,6 +4,7 @@
 
 #include "pack_pool.h"
 
+#include <algorithm>
 #include <exception>
 #include <format>
 #include <new>
@@ -14,25 +15,18 @@
 
 namespace bitoscope::capture {
 
-namespace {
-
-std::expected<PackedWindow, std::string> packThrew() noexcept {
+std::string describeThrown(const std::exception_ptr& thrown, std::string_view doing) noexcept {
   try {
-    throw;
-  } catch (const std::exception& e) {
     try {
-      return std::unexpected(std::format("packing it threw: {}", e.what()));
+      std::rethrow_exception(thrown);
+    } catch (const std::exception& e) {
+      return std::format("{} threw: {}", doing, e.what());
     } catch (...) {
+      return std::format("{} threw something that is not exception", doing);
     }
   } catch (...) {
-    try {
-      return std::unexpected(std::string("packing it threw something that is not exception"));
-    } catch (...) {
-    }
+    return {};
   }
-  return std::unexpected(std::string());
-}
-
 }
 
 std::expected<std::unique_ptr<PackPool>, std::string> PackPool::create(
@@ -114,6 +108,7 @@ void PackPool::release() {
   std::lock_guard lock(state_mutex_);
   for (Slot& slot : slots_) {
     slot.lease = bitoscope::host::WindowLease{};
+    slot.runs = HeldRunWindow{};
     slot.scratch = PackScratch{};
     slot.result = std::unexpected(std::string());
   }
@@ -126,6 +121,38 @@ void PackPool::wakeWaiters() {
 
 std::expected<uint64_t, bitoscope::host::WaitEnd> PackPool::dispatch(
     bitoscope::host::WindowLease lease, const bitoscope::host::WaitLimit& limit) {
+  return dispatchFilled(limit, [&lease](Slot& slot) {
+    slot.info = lease.valid() ? lease.info() : bitoscope::host::WindowInfo{};
+    slot.lease = std::move(lease);
+    slot.runs_held.reset();
+  });
+}
+
+std::expected<void, std::string> PackPool::reserveForRuns() {
+  std::lock_guard lock(state_mutex_);
+  const CapturePlan& plan = buffer_.plan();
+  for (Slot& slot : slots_) {
+    if (auto reserved = slot.runs.reserve(plan.channels(), plan.samplesPerWindow()); !reserved) return reserved;
+  }
+  return {};
+}
+
+std::expected<uint64_t, bitoscope::host::WaitEnd> PackPool::dispatch(
+    const RunWindow& window, RunPacking packing, const bitoscope::host::WaitLimit& limit) {
+  return dispatchFilled(limit, [&](Slot& slot) {
+    slot.info = bitoscope::host::WindowInfo{};
+    slot.info.first_sample_index = window.first_sample;
+    slot.info.sample_rate_milli_hz = buffer_.plan().sampleRateMilliHz();
+    slot.info.num_channels = static_cast<uint32_t>(window.channels.size());
+    slot.info.num_samples = window.kept_samples;
+    slot.run_packing = packing;
+    slot.runs_held = slot.runs.hold(window);
+  });
+}
+
+template <typename Fill>
+std::expected<uint64_t, bitoscope::host::WaitEnd> PackPool::dispatchFilled(
+    const bitoscope::host::WaitLimit& limit, const Fill& fill) {
   using bitoscope::host::WaitEnd;
   std::unique_lock lock(state_mutex_);
   const uint64_t seq = next_dispatch_;
@@ -151,9 +178,8 @@ std::expected<uint64_t, bitoscope::host::WaitEnd> PackPool::dispatch(
     lock.unlock();
     return std::unexpected(WaitEnd::Abandoned);
   }
+  fill(slot);
   slot.seq = seq;
-  slot.info = lease.valid() ? lease.info() : bitoscope::host::WindowInfo{};
-  slot.lease = std::move(lease);
   slot.state = SlotState::Queued;
   ++next_dispatch_;
   lock.unlock();
@@ -177,6 +203,18 @@ std::expected<void, bitoscope::host::WaitEnd> PackPool::drain(
   }
 }
 
+std::expected<PackedWindow, std::string> PackPool::packRuns(Slot& slot) const {
+  if (!*slot.runs_held) return std::unexpected(slot.runs_held->error());
+  return buffer_.packRunWindow(slot.runs.window(), slot.scratch, slot.run_packing);
+}
+
+std::expected<PackedWindow, std::string> PackPool::packLease(uint64_t seq, Slot& slot) const {
+  if (prepare_) {
+    if (auto prepared = prepare_(seq, slot.lease); !prepared) return std::unexpected(std::move(prepared.error()));
+  }
+  return buffer_.packWindow(slot.lease, slot.scratch);
+}
+
 void PackPool::run() {
   for (;;) {
     Slot* slot = nullptr;
@@ -190,21 +228,13 @@ void PackPool::run() {
       slot->state = SlotState::Packing;
     }
 
-    // WHY: Catch everything: std::format throws bad_alloc when memory is short, and an escape would terminate.
     try {
       if (hooks_.before_pack) hooks_.before_pack(seq);
-      std::expected<void, std::string> prepared;
-      if (prepare_) prepared = prepare_(seq, slot->lease);
-      if (prepared) {
-        slot->result = buffer_.packWindow(slot->lease, slot->scratch);
-      } else {
-        slot->result = std::unexpected(std::move(prepared.error()));
-      }
+      slot->result = slot->runs_held ? packRuns(*slot) : packLease(seq, *slot);
       if (hooks_.alter_packed) hooks_.alter_packed(seq, slot->result);
     } catch (...) {
-      slot->result = packThrew();
+      slot->result = std::unexpected(describeThrown(std::current_exception(), "packing it"));
     }
-    // WHY: Lease stays in the slot until commit: a segment stored raw is a span over it, copied by the commit.
     {
       std::lock_guard lock(state_mutex_);
       slot->state = SlotState::Packed;
@@ -245,11 +275,6 @@ void PackPool::commitReady() {
   }
 }
 
-void PackPool::drain() {
-  std::unique_lock lock(state_mutex_);
-  slot_cv_.wait(lock, [&] { return stopping_ || committed_ == next_dispatch_; });
-}
-
 bool PackPool::idle() const {
   std::lock_guard lock(state_mutex_);
   return committed_ == next_dispatch_;
@@ -268,6 +293,17 @@ uint64_t PackPool::scratchBytes() const {
   std::lock_guard lock(state_mutex_);
   uint64_t bytes = 0;
   for (const Slot& slot : slots_) bytes += slot.scratch.heldBytes();
+  return bytes;
+}
+
+uint64_t PackPool::usedScratchBytes() const {
+  std::lock_guard lock(state_mutex_);
+  const uint64_t used = (std::min)(next_dispatch_, uint64_t{slots_.size()});
+  uint64_t bytes = 0;
+  for (uint64_t i = 0; i < used; ++i) {
+    const Slot& slot = slots_[static_cast<size_t>(i)];
+    bytes += slot.scratch.roomBytes() + slot.runs.roomBytes();
+  }
   return bytes;
 }
 

@@ -6,6 +6,7 @@
 
 #include <cstring>
 #include <format>
+#include <utility>
 
 namespace bitoscope::gui::win32 {
 
@@ -52,7 +53,6 @@ std::expected<D3d11Device, std::string> D3d11Device::create(HWND hwnd) {
   desc.SampleDesc.Count = 1;
   desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
   desc.BufferCount = 2;
-  // WHY: Scaling NONE, not STRETCH: a late frame shows unscaled at top left, not squashed or stretched while resizing.
   desc.Scaling = DXGI_SCALING_NONE;
   desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
   desc.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
@@ -61,13 +61,35 @@ std::expected<D3d11Device, std::string> D3d11Device::create(HWND hwnd) {
     FAILED(hr)) {
     return std::unexpected(failure("IDXGIFactory2::CreateSwapChainForHwnd", hr));
   }
-  // WHY: No Alt+Enter exclusive full screen: the GUI is a desktop window.
   factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
 
   if (auto made = d.createRenderTarget(); !made) {
     return std::unexpected(made.error());
   }
   return d;
+}
+
+namespace {
+
+void destroyReleasedObjectsAtOnce(ID3D11DeviceContext& context) {
+  context.ClearState();
+  context.Flush();
+}
+
+}
+
+std::expected<void, std::string> D3d11Device::rebuild(HWND hwnd) {
+  const UINT syncInterval = syncInterval_;
+  if (context_) destroyReleasedObjectsAtOnce(*context_.Get());
+  *this = D3d11Device();
+  syncInterval_ = syncInterval;
+  auto made = create(hwnd);
+  if (!made) {
+    return std::unexpected(made.error());
+  }
+  *this = std::move(*made);
+  syncInterval_ = syncInterval;
+  return {};
 }
 
 std::expected<void, std::string> D3d11Device::createRenderTarget() {
@@ -84,7 +106,6 @@ std::expected<void, std::string> D3d11Device::createRenderTarget() {
 }
 
 std::expected<void, std::string> D3d11Device::resize(UINT width, UINT height) {
-  // WHY: Every reference to the back buffers must be gone before ResizeBuffers.
   context_->OMSetRenderTargets(0, nullptr, nullptr);
   renderTarget_.Reset();
   const HRESULT hr = swapChain_->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0);
@@ -112,11 +133,11 @@ D3d11Device::PresentResult D3d11Device::present() {
 }
 
 bool D3d11Device::stillOccluded() {
-  return swapChain_->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED;
+  return swapChain_ && swapChain_->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED;
 }
 
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-std::expected<D3d11Device::CapturedImage, std::string> D3d11Device::captureBackBuffer() {
+std::expected<gui_test_input::RgbaPicture, std::string> D3d11Device::captureBackBuffer() {
   Microsoft::WRL::ComPtr<ID3D11Texture2D> backBuffer;
   HRESULT hr = swapChain_->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
   if (FAILED(hr)) {
@@ -145,7 +166,7 @@ std::expected<D3d11Device::CapturedImage, std::string> D3d11Device::captureBackB
   if (FAILED(hr)) {
     return std::unexpected(failure("ID3D11DeviceContext::Map", hr));
   }
-  CapturedImage image;
+  gui_test_input::RgbaPicture image;
   image.width = desc.Width;
   image.height = desc.Height;
   image.rgba.resize(static_cast<std::size_t>(desc.Width) * desc.Height * 4);

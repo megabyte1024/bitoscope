@@ -105,6 +105,7 @@ struct FrameTimesSummary {
   std::uint64_t firstFrame = 0;
   std::uint64_t lastFrame = 0;
   std::uint64_t spanNs = 0;
+  std::uint64_t longestRoundNs = 0;
   DurationStats period;
   DurationStats work;
   std::array<DurationStats, kFramePhaseCount> phases{};
@@ -133,6 +134,10 @@ class FrameTimes {
   void noteCaptures(const std::vector<SessionCapture>& captures);
   void commitFrame(std::uint64_t frame, bool distorted);
 
+  void beginRound(std::uint64_t nowNs);
+  void endRound(std::uint64_t nowNs);
+  void discardRound();
+
   void mark();
 
   std::uint64_t committed() const { return committed_; }
@@ -151,6 +156,8 @@ class FrameTimes {
   std::vector<FrameRecord> ring_;
   std::uint64_t committed_ = 0;
   std::uint64_t markSequence_ = 0;
+  std::optional<std::uint64_t> roundBeganNs_;
+  std::uint64_t longestRoundNs_ = 0;
   FrameRecord pending_;
   bool pendingOpen_ = false;
   std::uint64_t lastStampNs_ = 0;

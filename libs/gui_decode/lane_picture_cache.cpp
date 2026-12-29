@@ -10,6 +10,7 @@
 namespace bitoscope::gui_decode {
 
 namespace decode = bitoscope::decode;
+namespace ag = bitoscope::annotation_groups;
 namespace wv = bitoscope::waveform_view;
 
 namespace {
@@ -77,13 +78,12 @@ LanePictureKey lanePictureKey(const LanePictureSources& sources) {
 }
 
 wv::LanePictureInput lanePictureInput(const LanePictureSources& sources) {
-  static const wv::AnnotationGroups kNoGroups;
+  static const ag::AnnotationGroups kNoGroups;
   const DecoderLaneModel& lane = *sources.lane;
   const ShownResult* shown = lane.shown;
   wv::LanePictureInput input;
   if (shown != nullptr) {
     input.groups = shown->annotations != nullptr ? &shown->annotations->groups() : &kNoGroups;
-    // WHY: Use the shown result's own format context: an option changed during a recompute must not reformat it.
     input.classes = shown->format.classes;
   }
   input.derived = &lane.derivation.rows;

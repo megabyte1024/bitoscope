@@ -6,12 +6,14 @@
 
 #include <algorithm>
 #include <array>
+#include <format>
 #include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
 #include <variant>
 
+#include "lent_program.h"
 #include "raw_buffer_signal_view.h"
 #include "ring_feed.h"
 
@@ -21,82 +23,75 @@ namespace dec = ipc::decoder;
 
 namespace {
 
-std::optional<int64_t> limitOf(const dec::Limit& limit) {
-  if (const auto* value = std::get_if<int64_t>(&limit)) return *value;
-  return std::nullopt;
-}
-
-decode::ValueFormat formatOf(const dec::ValueFormat& format) {
-  decode::ValueFormat out;
-  if (const auto* hex = std::get_if<dec::HexValue>(&format)) {
-    out.kind = decode::ValueFormatKind::Hex;
-    out.hex_min_digits = hex->digits;
-    out.hex_digits_option = hex->digitsOption;
-  } else if (std::holds_alternative<dec::Address7Value>(format)) {
-    out.kind = decode::ValueFormatKind::Address7;
-  } else if (std::holds_alternative<dec::NOfMValue>(format)) {
-    out.kind = decode::ValueFormatKind::NOfM;
-  } else if (std::holds_alternative<dec::DecimalValue>(format)) {
-    out.kind = decode::ValueFormatKind::Decimal;
-  } else if (std::holds_alternative<dec::NOfMBytesValue>(format)) {
-    out.kind = decode::ValueFormatKind::NOfMBytes;
-  } else if (std::holds_alternative<dec::BytesValue>(format)) {
-    out.kind = decode::ValueFormatKind::Bytes;
-  }
-  return out;
-}
-
-std::optional<decode::StreamType> streamTypeOf(dec::StreamType type) {
-  switch (type) {
-    case dec::StreamType::words:
-      return decode::StreamType::Words;
-    case dec::StreamType::spiTransfers:
-      return decode::StreamType::SpiTransfers;
-    case dec::StreamType::unspecified:
-    default:
-      return std::nullopt;
-  }
-}
-
 dec::StreamType wireTypeOf(decode::StreamType type) {
   return type == decode::StreamType::SpiTransfers ? dec::StreamType::spiTransfers : dec::StreamType::words;
+}
+
+const GrowingSamples* growingOf(const decode::CaptureSamples& samples) {
+  return dynamic_cast<const GrowingSamples*>(&samples);
 }
 
 }
 
 PluginDecoder::PluginDecoder(std::shared_ptr<DecoderPluginClient> client, dec::DecoderInfo info, PluginDecoderOptions options)
-    : client_(std::move(client)), info_(std::move(info)), options_(std::move(options)) {}
+    : DeclaredDecoder(std::move(info)),
+      client_(std::move(client)),
+      plugin_{client_->name(), client_->info().pluginVersion},
+      options_(std::move(options)) {}
 
 PluginDecoder::PluginDecoder(std::shared_ptr<DecoderPluginPool> pool, dec::DecoderInfo info, PluginDecoderOptions options)
-    : pool_(std::move(pool)), info_(std::move(info)), options_(std::move(options)) {}
+    : DeclaredDecoder(std::move(info)),
+      pool_(std::move(pool)),
+      plugin_{pool_->name(), pool_->info().pluginVersion},
+      options_(std::move(options)) {}
 
-PluginDecoder::PluginDecoder(std::nullptr_t, dec::DecoderInfo info, PluginDecoderOptions options)
-    : PluginDecoder(std::shared_ptr<DecoderPluginClient>(), std::move(info), std::move(options)) {}
+PluginDecoder::PluginDecoder(PluginName plugin, dec::DecoderInfo info, PluginDecoderOptions options)
+    : DeclaredDecoder(std::move(info)), plugin_(std::move(plugin)), options_(std::move(options)) {}
 
-std::expected<PluginDecoder::JobClient, std::string> PluginDecoder::clientForJob() {
-  JobClient on;
-  if (pool_) {
-    auto lease = pool_->take();
-    if (!lease) return std::unexpected(noProcessMessage(info_.name, lease.error()));
-    on.lease = std::move(*lease);
-    on.client = &on.lease.client();
-  } else {
-    on.client = client_.get();
+void PluginDecoder::watchJob(const decode::JobWatch& watch) {
+  options_.job.cancel = watch.cancel;
+  options_.job.cancel_grace = watch.cancel_grace;
+  options_.job.most_waiting_bytes = watch.most_waiting_bytes;
+  memory_ = watch.memory;
+  end_program_ = watch.end_program;
+  on_checked_ = watch.on_checked;
+}
+
+std::expected<std::unique_ptr<LentProgram>, std::string> PluginDecoder::borrowProgram() {
+  if (!pool_) {
+    if (!client_) return std::unexpected(std::format("decoder '{}' has no decoder plugin process", info().name));
+    return std::make_unique<LentProgram>(*client_, DecoderPluginPool::Lease(), end_program_);
   }
-  if (options_.on_job_client && on.client != nullptr) options_.on_job_client(*on.client);
-  return on;
+  auto lease = pool_->take(end_program_);
+  if (!lease) return std::unexpected(noProcessMessage(info().name, lease.error()));
+  DecoderPluginClient& client = lease->client();
+  return std::make_unique<LentProgram>(client, std::move(*lease), end_program_);
 }
 
-void PluginDecoder::setCancel(const StopFlag* cancel, std::chrono::milliseconds grace) {
-  options_.job.cancel = cancel;
-  options_.job.cancel_grace = grace;
+std::expected<SizedJob, JobError> PluginDecoder::askProgram(LentProgram& program, const decode::CaptureFacts& facts,
+                                                             const GrowingCapture* growing) {
+  window_warning_.reset();
+  const dec::JobSetup setup = jobSetup(facts);
+  auto answer = program.client().checkJob(setup);
+  if (!answer) {
+    if (answer.error().kind == JobFailure::NoAnswer) program.didNotAnswer();
+    return std::unexpected(std::move(answer.error()));
+  }
+  const auto lines = static_cast<uint32_t>(setup.channels.size());
+  const uint64_t look_ahead = lines == 0 ? 0 : (std::min)(answer->lookAheadSamples, facts.total_samples);
+  SizedJob sized = growing != nullptr
+                       ? runningCaptureJob(options_.job, look_ahead, growing->plan().samplesPerWindow(), lines)
+                       : sizedFor(options_.job, look_ahead);
+  window_warning_ = sized.warning;
+  return sized;
 }
 
-std::string PluginDecoder::name() const { return info_.name; }
-
-std::string PluginDecoder::pluginName() const {
-  if (pool_ != nullptr) return pool_->name();
-  return client_ != nullptr ? client_->name() : std::string();
+std::expected<void, std::string> PluginDecoder::askAboutCapture(const decode::CaptureFacts& facts) {
+  if (!pool_ && !client_) return {};
+  auto program = borrowProgram();
+  if (!program) return std::unexpected(std::move(program.error()));
+  if (auto asked = askProgram(**program, facts); !asked) return std::unexpected(std::move(asked.error().message));
+  return {};
 }
 
 capture::DecoderVersions savedVersionsOf(const decode::Decoder& decoder) {
@@ -105,112 +100,22 @@ capture::DecoderVersions savedVersionsOf(const decode::Decoder& decoder) {
   return capture::DecoderVersions{plugin->pluginVersion(), plugin->info().version};
 }
 
-std::string PluginDecoder::pluginVersion() const {
-  if (pool_ != nullptr) return pool_->info().pluginVersion;
-  return client_ != nullptr ? client_->info().pluginVersion : std::string();
-}
-
 std::optional<std::string> PluginDecoder::windowWarningText() const {
   if (!window_warning_) return std::nullopt;
-  return "decoder '" + info_.name + "': " + window_warning_->text();
-}
-
-std::string PluginDecoder::display() const { return info_.display; }
-
-std::vector<decode::ChannelSpec> PluginDecoder::channels() const {
-  std::vector<decode::ChannelSpec> out;
-  for (const dec::ChannelSpec& c : info_.channels) out.push_back({c.name, c.description, c.required, c.display});
-  return out;
-}
-
-std::vector<decode::OptionSpec> PluginDecoder::options() const {
-  std::vector<decode::OptionSpec> out;
-  for (const dec::OptionSpec& o : info_.options) {
-    decode::OptionSpec spec;
-    spec.name = o.name;
-    spec.description = o.description;
-    spec.type = o.type == dec::OptionType::integer ? decode::OptionType::Integer : decode::OptionType::String;
-    spec.default_value = o.defaultValue;
-    spec.allowed_values = o.allowedValues;
-    spec.min = limitOf(o.min);
-    spec.max = limitOf(o.max);
-    spec.unsupported_values = o.unsupportedValues;
-    spec.display = o.display;
-    out.push_back(std::move(spec));
-  }
-  return out;
-}
-
-std::vector<std::string> PluginDecoder::unsupportedOptions() const { return info_.unsupportedOptions; }
-
-std::vector<std::string> PluginDecoder::protocols() const { return info_.protocols; }
-
-bool PluginDecoder::allowsSharedChannels() const { return info_.allowsSharedChannels; }
-
-std::vector<decode::AnnotationClass> PluginDecoder::annotationClasses() const {
-  std::vector<decode::AnnotationClass> out;
-  for (const dec::AnnotationClass& c : info_.annotationClasses) {
-    out.push_back({c.id, c.name, formatOf(c.format), static_cast<decode::AnnotationRole>(c.role)});
-  }
-  return out;
-}
-
-std::vector<decode::AnnotationRow> PluginDecoder::rows() const {
-  std::vector<decode::AnnotationRow> out;
-  for (const dec::Row& r : info_.rows) out.push_back({r.id, r.name});
-  return out;
-}
-
-std::vector<decode::RowSource> PluginDecoder::rowSources() const {
-  std::vector<decode::RowSource> out;
-  for (const dec::RowSource& s : info_.rowSources) {
-    decode::RowSource r{s.row, s.cls, s.source.row, s.source.classes, s.enableOption, decode::RowSource::Unknown{}};
-    if (std::holds_alternative<dec::WordListRule>(s.rule)) {
-      r.rule = decode::RowSource::WordList{};
-    } else if (const auto* grid = std::get_if<dec::BitGridRule>(&s.rule)) {
-      r.rule = decode::RowSource::BitGrid{grid->rateOption, grid->offsetBits, grid->countOption, grid->orderOption};
-    } else if (const auto* edges = std::get_if<dec::ClockEdgesRule>(&s.rule)) {
-      r.rule = decode::RowSource::ClockEdges{edges->clockChannel, edges->dataChannel, edges->countOption, edges->count};
-    }
-    out.push_back(std::move(r));
-  }
-  return out;
-}
-
-std::vector<decode::OutputSpec> PluginDecoder::outputs() const {
-  std::vector<decode::OutputSpec> out;
-  for (const dec::OutputSpec& o : info_.outputs) {
-    const auto type = streamTypeOf(o.type);
-    if (!type) continue;
-    decode::OutputSpec spec{o.name, o.description, *type, o.width, o.widthOption, o.requiresChannel, o.display};
-    if (!o.carries.empty()) spec.carries = o.carries;
-    if (!o.carriesInput.empty()) spec.carries_input = o.carriesInput;
-    out.push_back(std::move(spec));
-  }
-  return out;
-}
-
-std::vector<decode::InputSpec> PluginDecoder::inputs() const {
-  std::vector<decode::InputSpec> out;
-  for (const dec::InputSpec& i : info_.inputs) {
-    const auto type = streamTypeOf(i.type);
-    if (!type) continue;
-    out.push_back({i.name, i.description, *type, i.width, i.required, i.display});
-  }
-  return out;
+  return std::format("decoder '{}': {}", info().name, window_warning_->text());
 }
 
 dec::JobSetup PluginDecoder::jobSetup(const decode::CaptureFacts& facts, std::vector<std::string> wanted) const {
   dec::JobSetup setup;
-  setup.decoder = info_.name;
-  for (const dec::ChannelSpec& c : info_.channels) {
+  setup.decoder = info().name;
+  for (const dec::ChannelSpec& c : info().channels) {
     if (const auto position = channel(c.name)) setup.channels.push_back({c.name, *position});
   }
   for (const auto& [option, value] : resolvedOptions()) setup.options.push_back({option, value});
   setup.facts = {facts.sample_rate_milli_hz, facts.channel_count, facts.total_samples, facts.total_is_bound};
   setup.outputs = std::move(wanted);
   const decode::InputMap& bound = boundInputs();
-  for (const dec::InputSpec& i : info_.inputs) {
+  for (const dec::InputSpec& i : info().inputs) {
     const auto it = bound.find(i.name);
     if (it != bound.end()) setup.inputs.push_back({i.name, wireTypeOf(it->second.output.type), it->second.width});
   }
@@ -218,77 +123,8 @@ dec::JobSetup PluginDecoder::jobSetup(const decode::CaptureFacts& facts, std::ve
 }
 
 std::expected<void, std::string> PluginDecoder::checkCaptureFacts(const decode::CaptureFacts& facts) const {
-  window_warning_.reset();
   if (facts.sample_rate_milli_hz == 0) return std::unexpected("capture has no sample rate");
-  const dec::JobSetup setup = jobSetup(factsForJob(facts));
-  auto answer = pool_ ? pool_->checkJob(setup) : client_->checkJob(setup);
-  if (!answer) return std::unexpected(std::move(answer.error()));
-  look_ahead_samples_ = answer->lookAheadSamples;
-  if (!setup.channels.empty()) window_warning_ = sizedFor(options_.job, look_ahead_samples_).warning;
-  facts_ = facts;
   return {};
-}
-
-std::expected<void, std::string> PluginDecoder::decodeCapture(const capture::RawCaptureBuffer& buffer,
-                                                              capture::CaptureExtent extent, capture::ExtentTail tail,
-                                                              decode::AnnotationSink& sink, decode::StreamOutputs* outputs) {
-  auto view = capture::RawBufferSignalView::create(buffer, extent, tail);
-  if (!view) return std::unexpected(std::move(view.error()));
-  capture_ = CaptureSource{&*view, &buffer, extent, tail, nullptr, nullptr};
-  auto decoded = decode(*view, sink, outputs);
-  capture_ = CaptureSource{};
-  return decoded;
-}
-
-namespace {
-
-class GrowingFacts final : public decode::SignalView {
- public:
-  GrowingFacts(const capture::CapturePlan& plan, uint64_t bound_samples)
-      : channels_(plan.channels()), rate_milli_hz_(plan.sampleRateMilliHz()), bound_samples_(bound_samples) {}
-
-  uint32_t channelCount() const override { return channels_; }
-  uint64_t sampleCount() const override { return bound_samples_; }
-  uint64_t sampleRateMilliHz() const override { return rate_milli_hz_; }
-  bool level(uint32_t, uint64_t) const override { return false; }
-  std::optional<uint64_t> nextEdge(uint32_t, uint64_t, decode::EdgeKind) const override { return std::nullopt; }
-
- private:
-  uint32_t channels_;
-  uint64_t rate_milli_hz_;
-  uint64_t bound_samples_;
-};
-
-}
-
-std::expected<void, std::string> PluginDecoder::decodeGrowingCapture(std::shared_ptr<const GrowingCapture> growing,
-                                                                     std::shared_ptr<const CaptureEnd> end,
-                                                                     uint64_t bound_samples, decode::AnnotationSink& sink,
-                                                                     decode::StreamOutputs* outputs) {
-  const GrowingFacts view(growing->plan(), bound_samples);
-  capture_ = CaptureSource{&view, nullptr, {}, capture::ExtentTail::Exact, std::move(growing), std::move(end)};
-  auto decoded = decode(view, sink, outputs);
-  capture_ = CaptureSource{};
-  return decoded;
-}
-
-decode::CaptureFacts PluginDecoder::factsForJob(decode::CaptureFacts facts) const {
-  if (capture_.growing) facts.total_is_bound = true;
-  return facts;
-}
-
-std::expected<void, std::string> PluginDecoder::decodeCaptureMixed(const capture::RawCaptureBuffer& buffer,
-                                                                   capture::CaptureExtent extent, capture::ExtentTail tail,
-                                                                   decode::StreamInputs& inputs,
-                                                                   decode::AnnotationSink& sink,
-                                                                   decode::StreamOutputs* outputs) {
-  auto view = capture::RawBufferSignalView::create(buffer, extent, tail);
-  if (!view) return std::unexpected(std::move(view.error()));
-  capture_ = CaptureSource{&*view, &buffer, extent, tail, nullptr, nullptr};
-  const decode::CaptureFacts facts{view->sampleRateMilliHz(), view->channelCount(), view->sampleCount()};
-  auto decoded = decodeMixed(*view, inputs, facts, sink, outputs);
-  capture_ = CaptureSource{};
-  return decoded;
 }
 
 namespace {
@@ -342,7 +178,7 @@ class AnnotationsOnward {
 
 std::vector<uint32_t> PluginDecoder::bytesClasses() const {
   std::vector<uint32_t> classes;
-  for (const dec::AnnotationClass& k : info_.annotationClasses) {
+  for (const dec::AnnotationClass& k : info().annotationClasses) {
     if (std::holds_alternative<dec::BytesValue>(k.format)) classes.push_back(k.id);
   }
   return classes;
@@ -351,8 +187,8 @@ std::vector<uint32_t> PluginDecoder::bytesClasses() const {
 std::expected<void, std::string> PluginDecoder::checkSinkTakesBytes(const decode::AnnotationSink& sink) const {
   const std::vector<uint32_t> classes = bytesClasses();
   if (classes.empty() || sink.takesBytes()) return {};
-  return std::unexpected("decoder '" + info_.name + "': its class " + std::to_string(classes.front()) +
-                         " shows bytes, but whoever takes its annotations cannot take bytes");
+  return std::unexpected(std::format("decoder '{}': its class {} shows bytes, but whoever takes its annotations "
+                                     "cannot take bytes", info().name, classes.front()));
 }
 
 std::vector<std::string> PluginDecoder::wantedOutputs() {
@@ -371,82 +207,72 @@ ItemHandler PluginDecoder::itemsOnward() {
   };
 }
 
-std::expected<void, std::string> PluginDecoder::runStreams(decode::AnnotationSink& sink) {
-  const dec::JobSetup setup = jobSetup(facts_, wantedOutputs());
-  ItemInputs inputs;
-  for (const dec::InputBinding& b : setup.inputs) inputs[b.name] = input(b.name);
-  if (auto taken = checkSinkTakesBytes(sink); !taken) return taken;
-  AnnotationsOnward annotations(sink, bytesClasses());
-  auto on = clientForJob();
-  if (!on) return std::unexpected(std::move(on.error()));
-  DecodeJobOptions job = options_.job;
-  job.on_byte_values = annotations.byteValuesHandler();
-  auto result = on->client->decodeItems(setup, inputs, job, annotations.handler(), itemsOnward(),
-                                        annotations.settledHandler());
-  if (!result) return std::unexpected(std::move(result.error().message));
-  return {};
-}
-
-std::expected<FeedFunction, std::string> PluginDecoder::feedOf(const decode::SignalView& view,
+std::expected<FeedFunction, std::string> PluginDecoder::feedOf(const decode::CaptureSamples& samples,
                                                                 const dec::JobSetup& setup) const {
   std::vector<uint32_t> bound;
   for (const dec::ChannelBinding& c : setup.channels) bound.push_back(c.channel);
-  if (capture_.view == &view) {
-    CaptureFeedOptions feed_options;
-    feed_options.min_skip_samples = options_.min_skip_samples;
-    feed_options.before_allocate = options_.job.before_allocate;
-    feed_options.before_feed = options_.before_feed;
-    if (capture_.growing) {
-      return growingCaptureFeed(capture_.growing, capture_.end, std::move(bound), std::move(feed_options));
-    }
-    return captureFeed(*capture_.buffer, capture_.extent, capture_.tail, std::move(bound), std::move(feed_options));
+  CaptureFeedOptions feed_options;
+  feed_options.min_skip_samples = options_.min_skip_samples;
+  feed_options.before_allocate = options_.job.before_allocate;
+  feed_options.before_feed = options_.before_feed;
+  if (const GrowingSamples* growing = growingOf(samples)) {
+    return growingCaptureFeed(growing->capture(), growing->end(), std::move(bound), std::move(feed_options));
   }
-  return viewFeed(view, std::move(bound), options_.job.before_allocate);
+  if (const auto* stored = dynamic_cast<const capture::RawBufferSignalView*>(&samples)) {
+    return captureFeed(stored->buffer(), stored->extent(), stored->tail(), std::move(bound), std::move(feed_options));
+  }
+  if (const decode::SignalView* view = samples.signalView()) {
+    return viewFeed(*view, std::move(bound), options_.job.before_allocate);
+  }
+  return std::unexpected(std::format("decoder '{}' cannot read samples of this capture", info().name));
 }
 
-std::expected<void, std::string> PluginDecoder::run(const decode::SignalView& view, decode::AnnotationSink& sink) {
-  const dec::JobSetup setup =
-      jobSetup(factsForJob({view.sampleRateMilliHz(), view.channelCount(), view.sampleCount()}), wantedOutputs());
-  auto feed = feedOf(view, setup);
-  if (!feed) return std::unexpected(std::move(feed.error()));
-  DecodeJobOptions job = sizedFor(options_.job, look_ahead_samples_).job;
+std::expected<void, std::string> PluginDecoder::run(const decode::Reading& reading, decode::AnnotationSink& sink) {
+  const dec::JobSetup setup = jobSetup(captureFacts(), wantedOutputs());
+  const ItemInputs inputs = inputsOf(setup);
+  const bool reads_items = reads() != decode::Reads::Samples;
+  FeedFunction feed;
+  if (!reads_items || !setup.channels.empty()) {
+    auto made = feedOf(reading.samples, setup);
+    if (!made) return std::unexpected(std::move(made.error()));
+    feed = std::move(*made);
+  }
   if (auto taken = checkSinkTakesBytes(sink); !taken) return taken;
+  const decode::ReservedMemory waiting(memory_, options_.job.most_waiting_bytes);
+  if (!waiting.isGranted()) {
+    return std::unexpected(std::format("decoder '{}': no memory is left for its results", info().name));
+  }
+  auto program = borrowProgram();
+  if (!program) return std::unexpected(std::move(program.error()));
+  DecoderPluginClient& client = (*program)->client();
+  if (options_.on_job_client) options_.on_job_client(client);
+  const GrowingSamples* growing = growingOf(reading.samples);
+  auto asked = askProgram(**program, captureFacts(), growing != nullptr ? growing->capture().get() : nullptr);
+  if (!asked) {
+    if (on_checked_ && asked.error().kind == JobFailure::Refused) on_checked_(asked.error().message);
+    return std::unexpected(std::move(asked.error().message));
+  }
+  if (on_checked_) on_checked_(std::nullopt);
+
   AnnotationsOnward annotations(sink, bytesClasses());
+  DecodeJobOptions& job = asked->job;
   job.on_byte_values = annotations.byteValuesHandler();
-  auto on = clientForJob();
-  if (!on) return std::unexpected(std::move(on.error()));
-  auto result = on->client->decode(setup, std::move(*feed), job, annotations.handler(), itemsOnward(),
-                                   annotations.settledHandler());
-  if (!result) return std::unexpected(std::move(result.error().message));
-  return {};
+  auto result = !feed ? client.decodeItems(setup, inputs, job, annotations.handler(), itemsOnward(),
+                                           annotations.settledHandler())
+                : !reads_items
+                    ? client.decode(setup, std::move(feed), job, annotations.handler(), itemsOnward(),
+                                    annotations.settledHandler())
+                    : client.decodeMixed(setup, std::move(feed), inputs, job, annotations.handler(), itemsOnward(),
+                                         annotations.settledHandler());
+  if (result) return {};
+  if (result.error().kind == JobFailure::NoAnswer) (*program)->didNotAnswer();
+  return std::unexpected(std::move(result.error().message));
 }
 
-std::expected<void, std::string> PluginDecoder::runMixed(const decode::SignalView& view, decode::AnnotationSink& sink) {
-  const dec::JobSetup setup = jobSetup({view.sampleRateMilliHz(), view.channelCount(), view.sampleCount()}, wantedOutputs());
+ItemInputs PluginDecoder::inputsOf(const dec::JobSetup& setup) {
   ItemInputs inputs;
   for (const dec::InputBinding& b : setup.inputs) inputs[b.name] = input(b.name);
-  if (auto taken = checkSinkTakesBytes(sink); !taken) return taken;
-  AnnotationsOnward annotations(sink, bytesClasses());
-  DecodeJobOptions itemsJob = options_.job;
-  itemsJob.on_byte_values = annotations.byteValuesHandler();
-  if (setup.channels.empty()) {
-    auto on = clientForJob();
-    if (!on) return std::unexpected(std::move(on.error()));
-    auto result = on->client->decodeItems(setup, inputs, itemsJob, annotations.handler(), itemsOnward(),
-                                          annotations.settledHandler());
-    if (!result) return std::unexpected(std::move(result.error().message));
-    return {};
-  }
-  auto feed = feedOf(view, setup);
-  if (!feed) return std::unexpected(std::move(feed.error()));
-  DecodeJobOptions job = sizedFor(options_.job, look_ahead_samples_).job;
-  job.on_byte_values = annotations.byteValuesHandler();
-  auto on = clientForJob();
-  if (!on) return std::unexpected(std::move(on.error()));
-  auto result = on->client->decodeMixed(setup, std::move(*feed), inputs, job, annotations.handler(), itemsOnward(),
-                                        annotations.settledHandler());
-  if (!result) return std::unexpected(std::move(result.error().message));
-  return {};
+  return inputs;
 }
 
 std::expected<void, std::string> addPluginDecoders(decode::DecoderRegistry& registry,

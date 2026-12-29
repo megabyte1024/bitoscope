@@ -10,10 +10,54 @@
 
 namespace bitoscope::gui_waveform_frame {
 
+bool liveHasSamples(const LiveSource& live) {
+  if (!live.session) return false;
+  const capture::CaptureSnapshot snapshot = live.session->snapshot();
+  return snapshot.extent.count + snapshot.tail_samples != 0;
+}
+
+TakeoverStep LiveTakeover::follow(const LiveSource& live) {
+  if (!live.session || generation_ == live.generation) return TakeoverStep::None;
+  if (liveHasSamples(live)) {
+    generation_ = live.generation;
+    return TakeoverStep::TakesOver;
+  }
+  if (!generation_) return TakeoverStep::None;
+  generation_.reset();
+  return TakeoverStep::GoesBack;
+}
+
+LanesAfterRun LiveTakeover::ended(bool runKept) {
+  const bool wasTaken = taken();
+  reset();
+  if (wasTaken != runKept) return LanesAfterRun::DecodeKept;
+  return runKept ? LanesAfterRun::OfRun : LanesAfterRun::Stay;
+}
+
 SourceChange WaveformSourceChain::sync(const SourceChoice& choice) {
-  if (choice.live) return syncLive(*choice.live);
-  if (choice.kept && choice.kept->buffer) return syncKept(*choice.kept);
-  return syncIdle(choice.idle);
+  const bool hasKept = choice.kept && choice.kept->buffer;
+  if (choice.live) {
+    if (endsAfterSamples(*choice.live)) return SourceChange::None;
+    if (!hasKept || (!choice.live->waits && takesOver(*choice.live))) return syncLive(*choice.live);
+  }
+  if (!hasKept) return syncIdle(choice.idle);
+  const SourceChange change = syncKept(*choice.kept);
+  watch(choice.live ? choice.live->session : nullptr);
+  return change;
+}
+
+bool WaveformSourceChain::endsAfterSamples(const LiveSource& live) const {
+  return !live.session && shows_ == Shows::Live && source_->sampleCount() != 0;
+}
+
+bool WaveformSourceChain::takesOver(const LiveSource& live) const {
+  return (shows_ == Shows::Live && liveGeneration_ == live.generation) || liveHasSamples(live);
+}
+
+void WaveformSourceChain::watch(const std::shared_ptr<capture::CaptureSession>& waiting) {
+  if (waiting_.lock() == waiting) return;
+  waiting_ = waiting;
+  observedSnapshotGeneration_.reset();
 }
 
 void WaveformSourceChain::drop() {
@@ -24,6 +68,7 @@ void WaveformSourceChain::drop() {
   store_.reset();
   empty_.reset();
   session_.reset();
+  waiting_.reset();
   keptBuffer_.reset();
   shows_ = Shows::Nothing;
   liveGeneration_ = 0;
@@ -32,11 +77,16 @@ void WaveformSourceChain::drop() {
 }
 
 bool WaveformSourceChain::snapshotAdvanced() {
-  if (!session_) return true;
-  const uint64_t generation = session_->snapshot().generation;
+  const auto watched = shows_ == Shows::Kept ? waiting_.lock() : session_;
+  if (!watched) return shows_ != Shows::Kept;
+  const uint64_t generation = watched->snapshot().generation;
   if (observedSnapshotGeneration_ == generation) return false;
   observedSnapshotGeneration_ = generation;
   return true;
+}
+
+bool WaveformSourceChain::summaryGoesOn() const {
+  return keptBuffer_ != nullptr && keptBuffer_->pyramidHistory() == capture::PyramidHistory::Pending;
 }
 
 SourceChange WaveformSourceChain::syncLive(const LiveSource& live) {

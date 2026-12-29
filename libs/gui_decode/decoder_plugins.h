@@ -14,12 +14,11 @@
 
 #include "decode_placement.h"
 #include "decoder_plugin_pool.h"
+#include "decoder_programs.h"
 #include "decoder_registry.h"
 #include "plugin_decoder.h"
 
 namespace bitoscope::gui_decode {
-
-inline constexpr std::chrono::milliseconds kCheckLimit{1000};
 
 struct StartedPlugin {
   std::string name;
@@ -28,6 +27,7 @@ struct StartedPlugin {
 
 struct DecoderPlugins {
   bitoscope::decode::DecoderRegistry registry;
+  DecoderPrograms programs;
   std::vector<std::shared_ptr<decoder_host::DecoderPluginPool>> pools;
   std::vector<std::string> problems;
 };

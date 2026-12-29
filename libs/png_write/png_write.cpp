@@ -23,8 +23,7 @@ void appendU16Le(std::vector<std::uint8_t>& out, std::uint16_t value) {
   out.push_back(static_cast<std::uint8_t>((value >> 8) & 0xFF));
 }
 
-// WHY: This is the IEEE CRC-32, not libs/checksum's CRC-32C: PNG mandates polynomial 0xEDB88320.
-std::uint32_t crc32(const std::uint8_t* data, std::size_t size) {
+std::uint32_t ieeeCrc32(const std::uint8_t* data, std::size_t size) {
   static const std::array<std::uint32_t, 256> table = [] {
     std::array<std::uint32_t, 256> t{};
     for (std::uint32_t n = 0; n < 256; ++n) {
@@ -75,7 +74,7 @@ void appendChunk(std::vector<std::uint8_t>& out, const char type[4],
   out.push_back(0);
   out.push_back(0);
   out.push_back(0);
-  const std::uint32_t crc = crc32(out.data() + typeAt, 4 + data.size());
+  const std::uint32_t crc = ieeeCrc32(out.data() + typeAt, 4 + data.size());
   out[out.size() - 4] = static_cast<std::uint8_t>((crc >> 24) & 0xFF);
   out[out.size() - 3] = static_cast<std::uint8_t>((crc >> 16) & 0xFF);
   out[out.size() - 2] = static_cast<std::uint8_t>((crc >> 8) & 0xFF);

@@ -13,6 +13,4 @@ namespace bitoscope::decode {
 
 std::string_view annotationRoleName(AnnotationRole role);
 
-std::optional<AnnotationRole> annotationRoleNamed(std::string_view name);
-
 }

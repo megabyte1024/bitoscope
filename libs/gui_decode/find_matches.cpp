@@ -6,6 +6,10 @@
 
 #include <algorithm>
 #include <tuple>
+#include <utility>
+
+#include "free_worker.h"
+#include "large_memory.h"
 
 namespace bitoscope::gui_decode {
 
@@ -14,18 +18,17 @@ namespace {
 constexpr std::size_t kMatchesBetweenStopChecks = std::size_t{1} << 16;
 constexpr std::size_t kRunsPickedInTurn = 8;
 
-std::uint32_t rankOfRow(std::span<const std::uint32_t> rowRanks, std::uint32_t row) {
-  if (row < rowRanks.size()) return rowRanks[row];
-  return static_cast<std::uint32_t>(rowRanks.size()) + row;
+std::uint32_t rankOfRow(std::span<const std::uint32_t> shownRows, std::uint32_t row) {
+  return static_cast<std::uint32_t>(std::ranges::find(shownRows, row) - shownRows.begin());
 }
 
 FindMatch matchOf(const FindMatchSource& source, std::size_t i) {
   const ByteMatch& m = source.matches[i];
-  return {m.begin, m.end, source.decoder, m.row, source.laneRank, rankOfRow(source.rowRanks, m.row)};
+  return {m.begin, m.end, source.decoder, m.row, source.laneRank, rankOfRow(source.shownRows, m.row)};
 }
 
 bool before(const FindMatch& a, const FindMatch& b) {
-  return std::tie(a.begin, a.laneRank, a.rowRank) < std::tie(b.begin, b.laneRank, b.rowRank);
+  return std::tie(a.begin, a.laneRank, a.rowRank, a.row) < std::tie(b.begin, b.laneRank, b.rowRank, b.row);
 }
 
 struct Run {
@@ -38,17 +41,14 @@ struct Run {
 std::vector<Run> ascendingRuns(std::span<const FindMatchSource> sources) {
   std::vector<Run> runs;
   for (const FindMatchSource& source : sources) {
-    std::uint64_t lastBegin = 0;
-    std::uint32_t lastRank = 0;
+    FindMatch last;
     for (std::size_t i = 0; i < source.matches.size(); ++i) {
-      const std::uint64_t begin = source.matches[i].begin;
-      const std::uint32_t rank = rankOfRow(source.rowRanks, source.matches[i].row);
-      if (i == 0 || std::tie(begin, rank) < std::tie(lastBegin, lastRank)) {
+      const FindMatch match = matchOf(source, i);
+      if (i == 0 || before(match, last)) {
         if (i > 0) runs.back().end = i;
-        runs.push_back({&source, i, source.matches.size(), matchOf(source, i)});
+        runs.push_back({&source, i, source.matches.size(), match});
       }
-      lastBegin = begin;
-      lastRank = rank;
+      last = match;
     }
   }
   return runs;
@@ -62,14 +62,14 @@ std::optional<FindMatches> FindMatches::build(std::span<const FindMatchSource> s
   std::vector<Run> runs = ascendingRuns(sources);
   std::size_t total = 0;
   for (const FindMatchSource& source : sources) total += source.matches.size();
-  FindMatches out;
-  out.matches_.reserve(total);
-  out.runningMaxEnd_.reserve(total);
+  auto merge = std::make_unique<Found>();
+  merge->matches.reserve(total);
+  merge->runningMaxEnd.reserve(total);
   std::uint64_t maxEnd = 0;
   const auto take = [&](Run& run) {
-    out.matches_.push_back(run.head);
+    merge->matches.push_back(run.head);
     maxEnd = (std::max)(maxEnd, run.head.end);
-    out.runningMaxEnd_.push_back(maxEnd);
+    merge->runningMaxEnd.push_back(maxEnd);
     if (++run.next == run.end) return false;
     run.head = matchOf(*run.source, run.next);
     return true;
@@ -94,27 +94,48 @@ std::optional<FindMatches> FindMatches::build(std::span<const FindMatchSource> s
       }
     }
   }
+  FindMatches out;
+  out.found_ = free_worker::sharedFreedElsewhere(std::move(merge));
   return out;
 }
 
+FindMatches::Found::~Found() {
+  free_worker::mayFree(memoryBytes(), "FindMatches::~FindMatches");
+  free_worker::givePagesBack(matches.data(), matches.capacity() * sizeof(FindMatch));
+  free_worker::givePagesBack(runningMaxEnd.data(), runningMaxEnd.capacity() * sizeof(std::uint64_t));
+}
+
+std::uint64_t FindMatches::Found::memoryBytes() const {
+  return matches.capacity() * sizeof(FindMatch) + runningMaxEnd.capacity() * sizeof(std::uint64_t);
+}
+
+const FindMatches::Found& FindMatches::found() const {
+  static const Found none;
+  return found_ ? *found_ : none;
+}
+
 std::optional<std::size_t> FindMatches::firstFrom(std::uint64_t sample) const {
-  if (matches_.empty()) return std::nullopt;
-  const auto it = std::ranges::lower_bound(matches_, sample, {}, &FindMatch::begin);
-  if (it == matches_.end()) return 0;
-  return static_cast<std::size_t>(it - matches_.begin());
+  const std::vector<FindMatch>& matches = found().matches;
+  if (matches.empty()) return std::nullopt;
+  const auto it = std::ranges::lower_bound(matches, sample, {}, &FindMatch::begin);
+  if (it == matches.end()) return 0;
+  return static_cast<std::size_t>(it - matches.begin());
 }
 
 std::optional<std::size_t> FindMatches::step(std::size_t current, bool forward) const {
-  if (matches_.empty()) return std::nullopt;
-  if (forward) return current + 1 >= matches_.size() ? 0 : current + 1;
-  return current == 0 || current > matches_.size() ? matches_.size() - 1 : current - 1;
+  const std::size_t count = size();
+  if (count == 0) return std::nullopt;
+  if (forward) return current + 1 >= count ? 0 : current + 1;
+  return current == 0 || current > count ? count - 1 : current - 1;
 }
 
 FindIndexRange FindMatches::candidatesIn(std::uint64_t begin, std::uint64_t end) const {
-  const auto first = std::ranges::upper_bound(runningMaxEnd_, begin);
-  const auto last = std::ranges::lower_bound(matches_, end, {}, &FindMatch::begin);
-  const auto firstIndex = static_cast<std::size_t>(first - runningMaxEnd_.begin());
-  const auto lastIndex = static_cast<std::size_t>(last - matches_.begin());
+  const std::vector<FindMatch>& matches = found().matches;
+  const std::vector<std::uint64_t>& runningMaxEnd = found().runningMaxEnd;
+  const auto first = std::ranges::upper_bound(runningMaxEnd, begin);
+  const auto last = std::ranges::lower_bound(matches, end, {}, &FindMatch::begin);
+  const auto firstIndex = static_cast<std::size_t>(first - runningMaxEnd.begin());
+  const auto lastIndex = static_cast<std::size_t>(last - matches.begin());
   return {firstIndex, (std::max)(firstIndex, lastIndex)};
 }
 

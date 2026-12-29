@@ -4,8 +4,6 @@
 
 #pragma once
 
-// WHY: No icon on Wayland: GLFW 3.5 cannot set it there, and a desktop file registered with the shell is postponed.
-
 #include <filesystem>
 #include <string>
 #include <vector>

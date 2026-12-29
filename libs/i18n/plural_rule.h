@@ -26,7 +26,7 @@ enum class PlNodeKind : uint8_t {
 
 struct PlNode {
   PlNodeKind kind = PlNodeKind::Number;
-  unsigned long value = 0;
+  std::uint64_t value = 0;
   std::size_t a = 0;
   std::size_t b = 0;
   std::size_t c = 0;
@@ -38,16 +38,16 @@ class PluralRule {
 
   static std::expected<PluralRule, std::string> parse(std::string_view header_value);
 
-  unsigned long evaluate(unsigned long n) const;
+  std::uint64_t evaluate(std::uint64_t n) const;
 
-  unsigned long nplurals() const { return nplurals_; }
+  std::uint64_t nplurals() const { return nplurals_; }
 
  private:
   PluralRule() = default;
 
-  unsigned long evalNode(std::size_t index, unsigned long n) const;
+  std::uint64_t evalNode(std::size_t index, std::uint64_t n) const;
 
-  unsigned long nplurals_ = 2;
+  std::uint64_t nplurals_ = 2;
   std::vector<PlNode> nodes_;
   std::size_t root_ = 0;
 };

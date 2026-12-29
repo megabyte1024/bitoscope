@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <optional>
 #include <string>
 #include <utility>
@@ -25,16 +26,12 @@ bool BlockGrid::aligned(uint64_t at) const { return samples != 0 && (at + phase)
 
 uint64_t BlockGrid::firstBlockFrom(uint64_t at) const {
   if (samples == 0) return at;
-  // WHY: Round with the phase added, then subtract it: the result lands on a real block boundary and unsigned math
-  // never wraps.
   return (at + phase + samples - 1) / samples * samples - phase;
 }
 
 uint64_t BlockGrid::lastBlockEndBy(uint64_t at) const {
   if (samples == 0) return 0;
   const uint64_t boundary = (at + phase) / samples * samples;
-  // WHY: boundary below phase means at lies in the block straddling sample 0: no whole block ends before it, and 0
-  // says so.
   return boundary < phase ? 0 : boundary - phase;
 }
 
@@ -47,58 +44,50 @@ std::optional<uint64_t> BlockGrid::blockHolding(uint64_t at) const {
 
 namespace {
 
-// WHY: Partly covered blocks are used only when flat: summary() ORs touching blocks, a superset that invents
-// transitions.
-std::optional<ColumnLevel> blockColumn(const WaveformSource& source, uint32_t channel,
-                                        const BlockGrid& grid, uint64_t begin, uint64_t end) {
-  bool hasZero = false;
-  bool hasOne = false;
-  const auto take = [&](const ColumnSummary& s) {
-    hasZero = hasZero || s.has_zero;
-    hasOne = hasOne || s.has_one;
-  };
+struct EdgeBlock {
+  std::optional<uint64_t> begin;
+  SeenLevels levels = SeenLevels::Unknown;
+};
+
+std::optional<ColumnLevel> blockColumn(const WaveformSource& source, uint32_t channel, const BlockGrid& grid,
+                                       uint64_t begin, uint64_t end, EdgeBlock& sharedWithLastColumn) {
+  SeenLevels seen = SeenLevels::Unknown;
   const uint64_t firstWhole = grid.firstBlockFrom(begin);
   const uint64_t pastWhole = grid.lastBlockEndBy(end);
   if (firstWhole < pastWhole) {
-    const auto whole = source.blockRange(channel, firstWhole, pastWhole);
-    if (!whole.has_value()) return std::nullopt;
-    take(*whole);
-    if (hasZero && hasOne) return ColumnLevel::Transition;
+    seen = source.blockRange(channel, firstWhole, pastWhole);
+    if (seen == SeenLevels::Unknown) return std::nullopt;
+    if (seen == SeenLevels::Both) return ColumnLevel::Transition;
   }
-  std::optional<uint64_t> partial[2];
-  size_t partials = 0;
-  if (!grid.aligned(begin)) partial[partials++] = grid.blockHolding(begin);
-  if (!grid.aligned(end)) {
-    const std::optional<uint64_t> at = grid.blockHolding(end);
-    if (partials == 0 || partial[0] != at) partial[partials++] = at;
+  EdgeBlock& edge = sharedWithLastColumn;
+  for (const uint64_t at : {begin, end}) {
+    if (grid.aligned(at)) continue;
+    const std::optional<uint64_t> block = grid.blockHolding(at);
+    if (!block) return std::nullopt;
+    if (edge.begin != block) edge = {block, source.blockRange(channel, *block, *block + grid.samples)};
+    if (edge.levels == SeenLevels::Unknown || edge.levels == SeenLevels::Both) return std::nullopt;
+    seen = seen | edge.levels;
+    if (seen == SeenLevels::Both) return ColumnLevel::Transition;
   }
-  for (size_t i = 0; i < partials; ++i) {
-    if (!partial[i].has_value()) return std::nullopt;
-    const auto one = source.blockRange(channel, *partial[i], *partial[i] + grid.samples);
-    if (!one.has_value()) return std::nullopt;
-    if (one->has_zero && one->has_one) return std::nullopt;
-    take(*one);
-    if (hasZero && hasOne) return ColumnLevel::Transition;
-  }
-  if (hasZero == hasOne) return std::nullopt;
-  return hasOne ? ColumnLevel::High : ColumnLevel::Low;
+  if (seen == SeenLevels::Unknown) return std::nullopt;
+  return seen == SeenLevels::One ? ColumnLevel::High : ColumnLevel::Low;
 }
 
-// WHY: grid is read once per render: asking the source per column costs two virtual calls on every column.
 ColumnLevel columnLevel(const WaveformSource& source, uint32_t channel, uint64_t total,
-                        const BlockGrid& grid, uint64_t summaryPendingBefore, uint64_t begin, uint64_t end) {
+                        const BlockGrid& grid, uint64_t summaryPendingBefore, uint64_t begin, uint64_t end,
+                        uint64_t viewEnd, EdgeBlock& sharedWithLastColumn) {
   if (begin >= total) return ColumnLevel::NoData;
   if (end > total) end = total;
   if (end <= begin) end = begin + 1;
   if (end > total) return ColumnLevel::NoData;
   if (grid.samples != 0 && end - begin >= grid.samples * kBlockColumnMinBlocks) {
-    if (const auto level = blockColumn(source, channel, grid, begin, end)) return *level;
-    // WHY: Left empty, not read sample by sample: that read stalled frames while a trigger's history was summarized.
-    if (begin < summaryPendingBefore) return ColumnLevel::NoData;
+    if (const auto level = blockColumn(source, channel, grid, begin, end, sharedWithLastColumn)) return *level;
+    const bool readingWouldStallFrame = begin < summaryPendingBefore;
+    if (readingWouldStallFrame) return ColumnLevel::NoData;
   }
   const bool startLevel = source.level(channel, begin);
   if (end - begin > 1) {
-    const auto edge = source.nextEdge(channel, begin);
+    const auto edge = source.nextEdgeBefore(channel, begin, viewEnd);
     if (edge.has_value() && *edge < end) return ColumnLevel::Transition;
   }
   return startLevel ? ColumnLevel::High : ColumnLevel::Low;
@@ -123,17 +112,19 @@ std::expected<void, std::string> renderChannelColumns(const WaveformSource& sour
   const uint32_t width = (std::min)(viewport.widthPixels(), static_cast<uint32_t>(columns.size()));
   if (firstColumn >= width) return {};
   if (channel >= source.channelCount()) {
-    return std::unexpected("channel " + std::to_string(channel) + " does not exist");
+    return std::unexpected(std::format("channel {} does not exist", channel));
   }
 
   const uint64_t total = source.sampleCount();
   const BlockGrid grid = BlockGrid::of(source);
   const uint64_t summaryPendingBefore = source.summaryPendingBefore();
 
+  const auto viewEnd = static_cast<uint64_t>((std::max)(columnBeginSample(viewport, width), int64_t{0}));
+
+  EdgeBlock sharedWithLastColumn;
   int64_t begin = columnBeginSample(viewport, firstColumn);
   for (uint32_t j = firstColumn; j < width; ++j) {
     const int64_t next = columnBeginSample(viewport, j + 1);
-    // WHY: A column wholly before sample 0 has no data: clampedColumn() alone would turn it into a read of sample 0.
     if ((std::max)(next, begin + 1) <= 0) {
       columns[j] = static_cast<uint8_t>(ColumnLevel::NoData);
     } else {
@@ -142,8 +133,8 @@ std::expected<void, std::string> renderChannelColumns(const WaveformSource& sour
         std::fill(columns.begin() + j, columns.begin() + width, static_cast<uint8_t>(ColumnLevel::NoData));
         break;
       }
-      columns[j] =
-        static_cast<uint8_t>(columnLevel(source, channel, total, grid, summaryPendingBefore, colB, colE));
+      columns[j] = static_cast<uint8_t>(
+        columnLevel(source, channel, total, grid, summaryPendingBefore, colB, colE, viewEnd, sharedWithLastColumn));
     }
     begin = next;
   }
@@ -174,8 +165,6 @@ std::vector<double> samplePointsOf(const Viewport& viewport, uint64_t total) {
   if (width == 0 || viewport.samplesPerPixel() > kSampleDotMaxSamplesPerPixel) return out;
   const auto [visB, visE] = clampedColumn(columnBeginSample(viewport, 0), columnBeginSample(viewport, width));
   const uint64_t dotsEnd = (std::min)(visE, total);
-  // WHY: Dot sits at the centre of the first column showing its sample, as samplePixelX() does, so it lies on its
-  // transition line.
   for (uint64_t s = visB; s < dotsEnd; ++s) {
     const double x = viewport.samplePixelX(static_cast<int64_t>(s));
     if (x >= static_cast<double>(width)) break;

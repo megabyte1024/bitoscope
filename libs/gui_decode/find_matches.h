@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stop_token>
@@ -29,7 +30,7 @@ struct FindMatchSource {
   std::uint32_t decoder = 0;
   std::uint32_t laneRank = 0;
   std::span<const ByteMatch> matches;
-  std::span<const std::uint32_t> rowRanks;
+  std::span<const std::uint32_t> shownRows;
 };
 
 struct FindIndexRange {
@@ -43,9 +44,10 @@ class FindMatches {
   static FindMatches build(std::span<const FindMatchSource> sources);
   static std::optional<FindMatches> build(std::span<const FindMatchSource> sources, const std::stop_token& stop);
 
-  std::size_t size() const { return matches_.size(); }
-  bool empty() const { return matches_.empty(); }
-  const FindMatch& at(std::size_t index) const { return matches_[index]; }
+  std::size_t size() const { return found().matches.size(); }
+  bool empty() const { return found().matches.empty(); }
+  std::uint64_t memoryBytes() const { return found().memoryBytes(); }
+  const FindMatch& at(std::size_t index) const { return found().matches[index]; }
 
   std::optional<std::size_t> firstFrom(std::uint64_t sample) const;
 
@@ -56,8 +58,16 @@ class FindMatches {
   static bool overlaps(const FindMatch& match, std::uint64_t begin, std::uint64_t end);
 
  private:
-  std::vector<FindMatch> matches_;
-  std::vector<std::uint64_t> runningMaxEnd_;
+  struct Found {
+    ~Found();
+    std::uint64_t memoryBytes() const;
+
+    std::vector<FindMatch> matches;
+    std::vector<std::uint64_t> runningMaxEnd;
+  };
+  const Found& found() const;
+
+  std::shared_ptr<const Found> found_;
 };
 
 }

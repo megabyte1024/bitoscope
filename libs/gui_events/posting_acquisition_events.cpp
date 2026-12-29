@@ -9,7 +9,7 @@ namespace bitoscope::gui_events {
 PostingAcquisitionEvents::PostingAcquisitionEvents(GuiEventQueue& queue, uint64_t run) : queue_(queue), run_(run) {}
 
 void PostingAcquisitionEvents::planned(uint32_t device, const bitoscope::capture::CapturePlan& plan,
-                                        const std::optional<bitoscope::trigger::TriggerSpec>& trigger) {
+                                        const std::optional<bitoscope::trigger::TriggerRequest>& trigger) {
   queue_.post([run = run_, device, plan, trigger](const GuiEventHandlers& handlers) {
     if (handlers.onPlanned) handlers.onPlanned(run, device, plan, trigger);
   });
@@ -48,6 +48,12 @@ void PostingAcquisitionEvents::progress(uint32_t device, uint64_t nowMs,
   });
 }
 
+void PostingAcquisitionEvents::stepCounts(uint32_t device, const bitoscope::trigger_row::StepCounts& counts) {
+  queue_.post([run = run_, device, counts](const GuiEventHandlers& handlers) {
+    if (handlers.onStepCounts) handlers.onStepCounts(run, device, counts);
+  });
+}
+
 void PostingAcquisitionEvents::waitEnded(uint32_t device) {
   queue_.post([run = run_, device](const GuiEventHandlers& handlers) {
     if (handlers.onWaitEnded) handlers.onWaitEnded(run, device);
@@ -67,6 +73,12 @@ void PostingAcquisitionEvents::stopped(uint32_t device) {
   });
 }
 
+void PostingAcquisitionEvents::stoppedEmpty() {
+  queue_.post([run = run_](const GuiEventHandlers& handlers) {
+    if (handlers.onStoppedEmpty) handlers.onStoppedEmpty(run);
+  });
+}
+
 void PostingAcquisitionEvents::retrying(uint32_t device,
                                          const bitoscope::acquisition::AcquireRetry& retry) {
   queue_.post([run = run_, device, retry](const GuiEventHandlers& handlers) {
@@ -77,8 +89,7 @@ void PostingAcquisitionEvents::retrying(uint32_t device,
 void PostingAcquisitionEvents::completed(
     uint32_t device, const bitoscope::capture::CaptureSummary& summary,
     const bitoscope::capture::CapturePlan& plan, const bitoscope::capture::CaptureSession& session,
-    const std::optional<bitoscope::capture::MemoryShortfall>& shortfall) {
-  // WHY: Read triggerSampleIndex during the call: the session is not safe to touch after completed() returns.
+    const std::optional<bitoscope::capture::Shortfall>& shortfall) {
   const std::optional<uint64_t> triggerSampleIndex = session.triggerSampleIndex();
   queue_.post([run = run_, device, summary, plan, triggerSampleIndex, shortfall](const GuiEventHandlers& handlers) {
     if (handlers.onCompleted) handlers.onCompleted(run, device, summary, plan, triggerSampleIndex, shortfall);

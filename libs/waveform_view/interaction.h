@@ -98,9 +98,6 @@ bool canPlaceMarkersAndCursors(uint64_t totalSamples);
 
 CursorPair defaultCursors(const Viewport& viewport, uint64_t totalSamples);
 
-std::optional<int> cursorUnderPixel(const CursorPair& cursors, const Viewport& viewport, double pixelX,
-                                    double grabPixels);
-
 std::optional<uint32_t> laneAtY(double y, double firstLaneTop, double pitch, uint32_t lanes);
 
 std::optional<uint64_t> sampleUnderPixel(const Viewport& viewport, double pixelX, uint64_t totalSamples);

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <format>
 
 #include "annotation_role.h"
 #include "display_text.h"
@@ -49,7 +50,7 @@ std::expected<AnnotationClassRequest, std::string> parseAnnotationClassRequest(s
     const std::size_t comma = rest.find(',');
     const std::string_view word = rest.substr(0, comma);
     if (word.empty()) {
-      return std::unexpected("-A '" + std::string(text) + "': empty class name");
+      return std::unexpected(std::format("-A '{}': empty class name", text));
     }
     request.words.emplace_back(word);
     if (comma == std::string_view::npos) break;
@@ -63,7 +64,7 @@ namespace {
 std::string declaredList(const std::vector<decode::AnnotationClass>& classes) {
   std::string list;
   for (const decode::AnnotationClass& cls : classes) {
-    list += (list.empty() ? "" : ", ") + annotationClassWord(cls) + " (" + std::to_string(cls.id) + ")";
+    list += std::format("{}{} ({})", list.empty() ? "" : ", ", annotationClassWord(cls), cls.id);
   }
   return list;
 }
@@ -81,8 +82,8 @@ std::expected<AnnotationFilter, std::string> resolveAnnotationFilter(
                                     [&](const decode::ChainInstance& i) { return i.id == request->id; });
     if (found == instances.end()) {
       std::string ids;
-      for (const decode::ChainInstance& i : instances) ids += (ids.empty() ? "" : ", ") + i.id;
-      return std::unexpected("-A '" + text + "': no -P has id '" + request->id + "'; ids: " + ids);
+      for (const decode::ChainInstance& i : instances) ids += std::format("{}{}", ids.empty() ? "" : ", ", i.id);
+      return std::unexpected(std::format("-A '{}': no -P has id '{}'; ids: {}", text, request->id, ids));
     }
     const std::size_t index = static_cast<std::size_t>(found - instances.begin());
     const std::vector<decode::AnnotationClass> declared = found->decoder->annotationClasses();
@@ -98,9 +99,9 @@ std::expected<AnnotationFilter, std::string> resolveAnnotationFilter(
         }
       }
       if (!matched) {
-        return std::unexpected("-A '" + text + "': " + display_text::displayName(found->decoder->name()) +
-                               " declares no annotation class '" + word + "'; it declares: " +
-                               declaredList(declared));
+        return std::unexpected(std::format("-A '{}': {} declares no annotation class '{}'; it declares: {}", text,
+                                           display_text::displayName(found->decoder->name()), word,
+                                           declaredList(declared)));
       }
     }
   }

@@ -11,21 +11,10 @@
 #include <string>
 #include <vector>
 
-#include "pack_scratch.h"
 #include "run_segment.h"
+#include "run_window.h"
 
 namespace bitoscope::capture {
-
-struct RunChannel {
-  SegmentCodec codec = SegmentCodec::Runs;
-  std::span<const uint8_t> bytes;
-};
-
-struct RunWindow {
-  uint64_t first_sample = 0;
-  uint32_t num_samples = 0;
-  std::span<const RunChannel> channels;
-};
 
 class RunWindowAssembler {
  public:
@@ -38,6 +27,8 @@ class RunWindowAssembler {
 
   std::expected<void, std::string> flush(const Emit& emit);
 
+  uint64_t windowStart() const { return window_start_; }
+
  private:
   RunWindowAssembler(uint32_t channels, uint32_t samples_per_window);
 
@@ -49,6 +40,7 @@ class RunWindowAssembler {
   uint64_t next_sample_ = 0;
   uint64_t window_start_ = 0;
   uint64_t pending_bytes_ = 0;
+  bool cut_failed_ = false;
   std::vector<std::vector<uint8_t>> pending_;
   std::vector<RunSegmentCursor> cursor_;
   std::vector<std::vector<uint8_t>> heads_;

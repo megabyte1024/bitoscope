@@ -4,8 +4,6 @@
 
 #pragma once
 
-// WHY: Owner decision: every value editor applies an edit by Enter or by leaving focus.
-
 #include <cstddef>
 
 #include <imgui.h>
@@ -18,6 +16,7 @@ enum class Commit {
   FocusLeft,
 };
 
-Commit committedInputText(const char* label, char* buffer, std::size_t size, ImGuiInputTextFlags flags = 0);
+Commit committedInputText(const char* label, char* buffer, std::size_t size, ImGuiInputTextFlags flags = 0,
+                          const char* hint = "");
 
 }

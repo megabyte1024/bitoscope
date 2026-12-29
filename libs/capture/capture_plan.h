@@ -4,54 +4,47 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <expected>
 #include <format>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
+
+#include "mul_div.h"
+#include "numbers_as_text.h"
 
 namespace bitoscope::capture {
 
 inline constexpr uint32_t kSamplesPerWindow = 1'048'576;
 inline constexpr uint32_t kMaxChannels = 32;
 
+inline constexpr uint64_t kFastestRateMilliHz = 1'000'000'000'000'000;
+inline constexpr uint64_t kLongestCaptureSeconds = 9'223'372;
+inline constexpr uint64_t kLongestCaptureDays = kLongestCaptureSeconds / 86'400;
+static_assert(kLongestCaptureSeconds == std::numeric_limits<int64_t>::max() / 1'000'000'000'000,
+              "times are held as picoseconds in 64 bits with sign");
+
+constexpr uint64_t longestCaptureSamples(uint64_t sample_rate_milli_hz) {
+  const uint64_t rate = (std::min)(sample_rate_milli_hz, kFastestRateMilliHz);
+  return rate / 1'000 * kLongestCaptureSeconds + rate % 1'000 * kLongestCaptureSeconds / 1'000;
+}
+
 namespace plan_detail {
 
 inline constexpr uint64_t kMaxU64 = std::numeric_limits<uint64_t>::max();
 
-// WHY: Apostrophe, not comma, as thousands separator: in many countries the comma is the decimal separator.
-inline std::string withThousands(uint64_t value) {
-  std::string digits = std::to_string(value);
-  std::string out;
-  for (size_t i = 0; i < digits.size(); ++i) {
-    if (i != 0 && (digits.size() - i) % 3 == 0) out += '\'';
-    out += digits[i];
-  }
-  return out;
-}
-
-inline std::string formatRate(uint64_t milli_hz) {
-  struct Unit {
-    uint64_t milli_hz;
-    std::string_view name;
-  };
-  static constexpr Unit kUnits[] = {
-      {1'000'000'000'000ULL, "GHz"}, {1'000'000'000ULL, "MHz"}, {1'000'000ULL, "kHz"},
-      {1'000ULL, "Hz"}};
-  for (const Unit& unit : kUnits) {
-    if (milli_hz % unit.milli_hz == 0) {
-      return std::format("{} {}", milli_hz / unit.milli_hz, unit.name);
-    }
-  }
-  return std::format("{} mHz", milli_hz);
-}
+using display_text::withThousands;
 
 inline std::string formatDuration(uint64_t samples, uint64_t milli_hz) {
-  const double seconds = static_cast<double>(samples) * 1000.0 / static_cast<double>(milli_hz);
-  if (seconds >= 1.0) return std::format("{:g} s", seconds);
-  if (seconds >= 1e-3) return std::format("{:g} ms", seconds * 1e3);
-  return std::format("{:g} us", seconds * 1e6);
+  constexpr uint64_t kPicosecondsPerSecondTimesMilli = 1'000'000'000'000'000;
+  constexpr uint64_t kMostSecondsInPicoseconds = kMaxU64 / 1'000'000'000'000;
+  if (const uint64_t seconds = fixed_math::mulDivFloor(samples, 1'000, milli_hz); seconds >= kMostSecondsInPicoseconds) {
+    return std::format("{} s", withThousands(seconds));
+  }
+  return display_text::formatTime(fixed_math::mulDivFloor(samples, kPicosecondsPerSecondTimesMilli, milli_hz));
 }
 
 inline std::string formatSize(uint64_t bytes) {
@@ -85,6 +78,10 @@ class CapturePlan {
   uint64_t sampleRateMilliHz() const { return sample_rate_milli_hz_; }
   uint64_t totalSamples() const { return total_samples_; }
   uint32_t samplesPerWindow() const { return samples_per_window_; }
+  uint32_t samplesPackedTogether() const { return samples_packed_together_; }
+  uint64_t packedWindows() const {
+    return total_samples_ / samples_packed_together_ + (total_samples_ % samples_packed_together_ != 0 ? 1 : 0);
+  }
 
   uint64_t bytesPerChannel() const { return bytes_per_channel_; }
   uint64_t totalBytes() const { return total_bytes_; }
@@ -102,7 +99,7 @@ class CapturePlan {
   std::string describe() const {
     return std::format("{} {}, {}, {} = {} samples, {} uncompressed", channels_,
                        channels_ == 1 ? "channel" : "channels",
-                       plan_detail::formatRate(sample_rate_milli_hz_),
+                       display_text::formatFrequency(sample_rate_milli_hz_),
                        plan_detail::formatDuration(total_samples_, sample_rate_milli_hz_),
                        plan_detail::withThousands(total_samples_),
                        plan_detail::formatSize(total_bytes_));
@@ -110,12 +107,13 @@ class CapturePlan {
 
  private:
   friend std::expected<CapturePlan, std::string> makeCapturePlan(uint32_t, uint64_t, uint64_t,
-                                                                 uint32_t);
+                                                                 uint32_t, uint32_t);
 
   uint32_t channels_ = 0;
   uint64_t sample_rate_milli_hz_ = 0;
   uint64_t total_samples_ = 0;
   uint32_t samples_per_window_ = 0;
+  uint32_t samples_packed_together_ = 0;
   uint64_t bytes_per_channel_ = 0;
   uint64_t total_bytes_ = 0;
   uint64_t slots_ = 0;
@@ -123,16 +121,32 @@ class CapturePlan {
 
 inline std::expected<CapturePlan, std::string> makeCapturePlan(
     uint32_t channels, uint64_t sample_rate_milli_hz, uint64_t total_samples,
-    uint32_t samples_per_window = kSamplesPerWindow) {
+    uint32_t samples_per_window = kSamplesPerWindow, uint32_t samples_packed_together = 0) {
   if (channels == 0 || channels > kMaxChannels) {
     return std::unexpected(std::format("channel count must be 1 to {}, got {}", kMaxChannels,
                                        channels));
   }
   if (sample_rate_milli_hz == 0) return std::unexpected("sample rate must be positive");
+  if (sample_rate_milli_hz > kFastestRateMilliHz) {
+    return std::unexpected(std::format("sample rate must be at most {}, got {}",
+                                       display_text::formatFrequency(kFastestRateMilliHz),
+                                       display_text::formatFrequency(sample_rate_milli_hz)));
+  }
   if (total_samples == 0) return std::unexpected("capture length must be at least one sample");
   if (samples_per_window == 0 || samples_per_window % 8 != 0) {
     return std::unexpected(std::format(
         "samples per window must be positive multiple of 8, got {}", samples_per_window));
+  }
+  if (samples_packed_together == 0) samples_packed_together = samples_per_window;
+  if (samples_packed_together % samples_per_window != 0) {
+    return std::unexpected(std::format("{} samples packed together are not whole windows of {} samples",
+                                       samples_packed_together, samples_per_window));
+  }
+  if (const uint64_t longest = longestCaptureSamples(sample_rate_milli_hz); total_samples > longest) {
+    return std::unexpected(std::format(
+        "capture of {} samples at {} is longer than {} days: at this sample rate it can have at most {} samples",
+        plan_detail::withThousands(total_samples), display_text::formatFrequency(sample_rate_milli_hz), kLongestCaptureDays,
+        plan_detail::withThousands(longest)));
   }
 
   CapturePlan plan;
@@ -140,6 +154,7 @@ inline std::expected<CapturePlan, std::string> makeCapturePlan(
   plan.sample_rate_milli_hz_ = sample_rate_milli_hz;
   plan.total_samples_ = total_samples;
   plan.samples_per_window_ = samples_per_window;
+  plan.samples_packed_together_ = samples_packed_together;
   plan.bytes_per_channel_ = total_samples / 8 + (total_samples % 8 != 0 ? 1 : 0);
   if (plan.bytes_per_channel_ > plan_detail::kMaxU64 / channels) {
     return std::unexpected(std::format(
@@ -152,17 +167,8 @@ inline std::expected<CapturePlan, std::string> makeCapturePlan(
   return plan;
 }
 
-inline uint64_t longestSamples(uint64_t budget_bytes, uint32_t channels) {
-  if (channels == 0) return 0;
-  const uint64_t bytes_per_channel = budget_bytes / channels;
-  if (bytes_per_channel > plan_detail::kMaxU64 / 8) return plan_detail::kMaxU64;
-  return bytes_per_channel * 8;
-}
-
 constexpr uint64_t packPoolDepth(uint32_t pack_workers) { return uint64_t{pack_workers} * 2; }
 
-// WHY: One function for both callers (CaptureSession::create and cli_acquire): they must not derive the pool
-// size independently. It lives here because capture_session.h pulls in the window assembler.
 inline uint64_t windowPoolBuffers(uint32_t pack_workers) {
   return 2 + packPoolDepth(pack_workers);
 }
@@ -180,6 +186,18 @@ inline uint64_t windowPoolBytes(uint64_t num_buffers, uint32_t channels,
   return per_buffer * num_buffers;
 }
 
+constexpr uint64_t samplesHeldFromTrigger(uint64_t post, uint64_t lag) {
+  return lag == 0 ? post : (std::max)(post, lag == plan_detail::kMaxU64 ? lag : lag + 1);
+}
+
+constexpr std::optional<uint64_t> triggeredPlanSamples(uint64_t pre, uint64_t post, uint64_t lag,
+                                                       uint64_t samples_per_window) {
+  const uint64_t from_trigger = samplesHeldFromTrigger(post, lag);
+  if (pre > plan_detail::kMaxU64 - from_trigger) return std::nullopt;
+  if (pre + from_trigger > plan_detail::kMaxU64 - samples_per_window) return std::nullopt;
+  return pre + from_trigger + samples_per_window;
+}
+
 enum class TriggeredMemoryAnswer : uint8_t { kRun, kWarn, kRefuse };
 
 struct TriggeredMemoryFit {
@@ -190,17 +208,19 @@ struct TriggeredMemoryFit {
 };
 
 constexpr TriggeredMemoryFit triggeredMemoryFit(uint64_t samples_floor, uint64_t pre,
-                                                uint64_t post, uint32_t samples_per_window) {
+                                                uint64_t post, uint32_t samples_per_window,
+                                                uint64_t lag = 0) {
   const uint64_t w = samples_per_window == 0 ? 1 : samples_per_window;
   const auto add = [](uint64_t a, uint64_t b) {
     return a > plan_detail::kMaxU64 - b ? plan_detail::kMaxU64 : a + b;
   };
-  const uint64_t plan_total = add(add(pre, post), w);
+  const uint64_t plan_total = add(add(pre, samplesHeldFromTrigger(post, lag)), w);
   const uint64_t worst_end = plan_total - 1;
   const uint64_t usable =
       samples_floor >= plan_total ? plan_total : samples_floor / w * w;
 
-  const uint64_t drain_windows = add(pre / w + (pre % w != 0 ? 1 : 0), 1);
+  const uint64_t before_known = add(pre, lag);
+  const uint64_t drain_windows = add(before_known / w + (before_known % w != 0 ? 1 : 0), 1);
   const uint64_t drain =
       drain_windows > plan_detail::kMaxU64 / w ? plan_detail::kMaxU64 : drain_windows * w;
 

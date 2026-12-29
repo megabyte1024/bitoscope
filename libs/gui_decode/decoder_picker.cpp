@@ -16,7 +16,6 @@ namespace decode = bitoscope::decode;
 
 namespace {
 
-// WHY: Lower-case ASCII only: bytes >= 0x80 (superscript digits in shown names) must stay as they are.
 char lowerAscii(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 
 bool containsNoCase(std::string_view text, std::string_view part) {

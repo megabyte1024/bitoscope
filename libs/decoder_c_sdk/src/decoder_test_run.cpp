@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include <exception>
+#include <format>
 #include <memory>
 #include <new>
 #include <optional>
@@ -56,10 +57,11 @@ class CaptureView final : public decode::SignalView {
     return channel < capture_.num_channels && index < capture_.num_samples &&
            planeBit(capture_.planes[channel], index);
   }
-  std::optional<uint64_t> nextEdge(uint32_t channel, uint64_t from, decode::EdgeKind edge) const override {
+  std::optional<uint64_t> nextEdgeBefore(uint32_t channel, uint64_t from, decode::EdgeKind edge,
+                                         uint64_t limit) const override {
     if (channel >= capture_.num_channels) return std::nullopt;
     const uint8_t* plane = capture_.planes[channel];
-    for (uint64_t i = from + 1; i < capture_.num_samples; ++i) {
+    for (uint64_t i = from + 1; i < (std::min)(limit, sampleCount()); ++i) {
       const bool now = planeBit(plane, i);
       if (now == planeBit(plane, i - 1)) continue;
       if (edge == decode::EdgeKind::Any || (edge == decode::EdgeKind::Rising) == now) return i;
@@ -124,7 +126,7 @@ std::unique_ptr<bitoscope_decode_input> inputOf(const sdk::PreparedJob& prepared
   std::unique_ptr<bitoscope_decode_input> input;
   if (prepared.channels.empty() && !prepared.declaredInputs.empty()) {
     input = bitoscope_decode_input::fromItems(capture.num_samples, std::move(specs),
-                                              sdk::memoryItems(itemsOf(prepared, job)));
+                                              sdk::memoryItems(itemsOf(prepared, job), capture.num_samples));
   } else {
     std::vector<const uint8_t*> planes;
     for (const bitoscope_job_channel& c : prepared.channels) {
@@ -136,13 +138,33 @@ std::unique_ptr<bitoscope_decode_input> inputOf(const sdk::PreparedJob& prepared
     input = bitoscope_decode_input::fromMemory(planes.data(), static_cast<uint32_t>(planes.size()),
                                                capture.num_samples, records);
     if (!input->failed() && !prepared.declaredInputs.empty()) {
-      if (auto added = input->addItems(std::move(specs), sdk::memoryItems(itemsOf(prepared, job))); !added) {
+      if (auto added = input->addItems(std::move(specs), sdk::memoryItems(itemsOf(prepared, job), capture.num_samples)); !added) {
         input->fail(added.error());
       }
     }
   }
   input->setProgressStep(job.progress_step);
   return input;
+}
+
+void showAsHost(bitoscope_test_run& run, const bitoscope_test_capture& capture,
+                const std::vector<bitoscope_annotation>& emitted, const std::vector<decode::RowSource>& requested,
+                const decode::DeclaredDecoder& declared) {
+  sdk::PreparedJob& prepared_job = *run.job;
+  std::vector<decode::Annotation> shown;
+  shown.reserve(emitted.size());
+  for (const bitoscope_annotation& a : emitted) shown.push_back({a.begin, a.end, a.row, a.cls, a.value});
+  decode::ChannelMap channels;
+  for (const bitoscope_job_channel& c : prepared_job.channels) channels[c.name] = c.capture_channel;
+  const CaptureView view(capture);
+  if (auto made = decode::insertDerivedRowsByRow(shown, requested, declared.rows(), resolvedOf(prepared_job),
+                                                 channels, view, decode::hostDerivedRows(declared.rowSources()));
+      !made) {
+    run.error = std::move(made.error());
+    return;
+  }
+  run.shown.reserve(shown.size());
+  for (const decode::Annotation& a : shown) run.shown.push_back({a.begin, a.end, a.row, a.cls, a.value});
 }
 
 void decodeAsHost(bitoscope_test_run& run, const bitoscope_test_plugin& plugin, const bitoscope_test_capture& capture,
@@ -153,7 +175,7 @@ void decodeAsHost(bitoscope_test_run& run, const bitoscope_test_plugin& plugin, 
     run.error = std::move(prepared.error());
     return;
   }
-  const sdk::DeclaredDecoder declared((*prepared)->decoder->info);
+  const decode::DeclaredDecoder declared((*prepared)->decoder->info);
   const std::vector<decode::RowSource> sources = declared.rowSources();
   std::vector<decode::RowSource> requested;
   if (job.as_emitted == 0) {
@@ -182,30 +204,23 @@ void decodeAsHost(bitoscope_test_run& run, const bitoscope_test_plugin& plugin, 
   run.out->checkBatches([check = run.check.get()](std::span<const bitoscope_annotation> batch, size_t values) {
     return check->refusal(batch, values);
   });
+  if (job.tell != 0) run.out->startTelling(prepared_job.late);
   sdk::decodePrepared(prepared_job, *run.input, *run.out, {});
   if (run.input->failed()) {
-    run.error = run.input->error().empty() ? run.check->prefix() + "job failed" : run.input->error();
+    run.error = run.input->error().empty() ? std::format("{}job failed", run.check->prefix()) : run.input->error();
     return;
   }
   std::vector<bitoscope_annotation> emitted = run.out->collected().all();
   if (job.as_emitted != 0) {
     run.shown = std::move(emitted);
-    return;
+  } else {
+    showAsHost(run, capture, emitted, requested, declared);
+    if (!run.error.empty()) return;
   }
-  std::vector<decode::Annotation> shown;
-  shown.reserve(emitted.size());
-  for (const bitoscope_annotation& a : emitted) shown.push_back({a.begin, a.end, a.row, a.cls, a.value});
-  decode::ChannelMap channels;
-  for (const bitoscope_job_channel& c : prepared_job.channels) channels[c.name] = c.capture_channel;
-  const CaptureView view(capture);
-  if (auto made = decode::insertDerivedRowsByRow(shown, requested, declared.rows(), resolvedOf(prepared_job),
-                                                 channels, view, decode::hostDerivedRows(sources));
-      !made) {
-    run.error = std::move(made.error());
-    return;
+  if (auto why = run.check->unnamedRow(run.shown)) run.error = std::move(*why);
+  if (auto why = run.check->unboundRow(run.shown, run.job->channels); why && run.error.empty()) {
+    run.error = std::move(*why);
   }
-  run.shown.reserve(shown.size());
-  for (const decode::Annotation& a : shown) run.shown.push_back({a.begin, a.end, a.row, a.cls, a.value});
 }
 
 std::optional<uint32_t> outputIndex(const bitoscope_test_run* run, const char* output) {
@@ -233,7 +248,7 @@ bitoscope_test_plugin* bitoscope_test_plugin_load(bitoscope_list_decoders_fn lis
     if (list_decoders == nullptr) {
       plugin->error = "plugin has no list function";
     } else if (listed != BITOSCOPE_OK) {
-      plugin->error = "plugin could not list its decoders (its list function returned " + std::to_string(listed) + ")";
+      plugin->error = std::format("plugin could not list its decoders (its list function returned {})", listed);
     } else if (auto version = sdk::checkPluginVersion(plugin->decoders.pluginVersion); !version) {
       plugin->error = std::move(version.error());
     } else if (!plugin->decoders.refusals.empty()) {
@@ -281,6 +296,10 @@ uint64_t bitoscope_test_look_ahead_samples(const bitoscope_test_run* run) {
   return run == nullptr || run->job == nullptr ? 0 : run->job->lookAhead;
 }
 
+uint64_t bitoscope_test_late_samples(const bitoscope_test_run* run) {
+  return run == nullptr || run->job == nullptr ? 0 : run->job->late;
+}
+
 size_t bitoscope_test_annotation_count(const bitoscope_test_run* run) {
   return run == nullptr || !run->error.empty() ? 0 : run->shown.size();
 }
@@ -326,6 +345,10 @@ std::string TestPlugin::error() const {
 }
 
 std::expected<TestDecode, std::string> TestPlugin::decode(const TestCapture& capture, const TestJob& job) const {
+  const uint64_t bytes = capture.samples / 8 + (capture.samples % 8 != 0 ? 1 : 0);
+  if (std::ranges::any_of(capture.planes, [bytes](std::span<const uint8_t> plane) { return plane.size() < bytes; })) {
+    return std::unexpected(std::string(bitoscope_decode_error(MemoryInput(capture.planes, capture.samples).get())));
+  }
   std::vector<const uint8_t*> planes;
   for (const auto& p : capture.planes) planes.push_back(p.data());
   const bitoscope_test_capture c{planes.empty() ? nullptr : planes.data(), static_cast<uint32_t>(planes.size()),
@@ -354,6 +377,7 @@ std::expected<TestDecode, std::string> TestPlugin::decode(const TestCapture& cap
   j.num_outputs = outputs.size();
   j.progress_step = job.progressStep;
   j.as_emitted = job.asEmitted ? 1 : 0;
+  j.tell = job.tell ? 1 : 0;
   const std::unique_ptr<bitoscope_test_run, void (*)(bitoscope_test_run*)> run(bitoscope_test_decode(loaded_, &c, &j),
                                                                                &bitoscope_test_free);
   if (run == nullptr) throw std::bad_alloc();
@@ -369,13 +393,15 @@ std::expected<TestDecode, std::string> TestPlugin::decode(const TestCapture& cap
   }
   const bitoscope_annotations* delivered = bitoscope_test_output(run.get());
   for (size_t i = 0; i < bitoscope_settled_count(delivered); ++i) out.settles.push_back(*bitoscope_settled_at(delivered, i));
+  for (size_t i = 0; i < bitoscope_told_count(delivered); ++i) out.tolds.push_back(*bitoscope_told_at(delivered, i));
   for (uint64_t reference = 0;; ++reference) {
     size_t length = 0;
-    const uint8_t* bytes = bitoscope_collected_bytes(delivered, reference, &length);
-    if (bytes == nullptr) break;
-    out.bytes.emplace_back(bytes, bytes + length);
+    const uint8_t* collected = bitoscope_collected_bytes(delivered, reference, &length);
+    if (collected == nullptr) break;
+    out.bytes.emplace_back(collected, collected + length);
   }
   out.lookAheadSamples = bitoscope_test_look_ahead_samples(run.get());
+  out.lateSamples = bitoscope_test_late_samples(run.get());
   return out;
 }
 

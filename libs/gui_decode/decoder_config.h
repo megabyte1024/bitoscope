@@ -19,6 +19,8 @@
 #include "decoder.h"
 #include "decoder_registry.h"
 #include "number_format.h"
+#include "setting_refusal.h"
+#include "spec_text.h"
 
 namespace bitoscope::gui_decode {
 
@@ -31,6 +33,8 @@ std::string channelFieldKey(std::string_view channelName);
 std::string inputFieldKey(std::string_view inputName);
 std::string optionFieldKey(std::string_view optionName);
 std::string idFieldKey();
+
+enum class ErrorFrom { OwnSettings, Decoder, DecoderItReads };
 
 class DecoderConfig {
  public:
@@ -81,14 +85,17 @@ class DecoderConfig {
 
   std::optional<std::string> errorFor(std::string_view fieldKey) const;
 
-  void recordError(const std::string& message, std::string_view why, const bitoscope::decode::Decoder* decoder);
+  void refuse(const bitoscope::decode::SettingRefusal& refusal, ErrorFrom from = ErrorFrom::OwnSettings);
   void clearErrors() { errors_.clear(); }
+  bool hasErrors() const { return !errors_.empty(); }
+  ErrorFrom errorFrom() const { return errorFrom_; }
 
+  bitoscope::decode::DecoderSpec toSpec(const bitoscope::decode::Decoder* decoder,
+                                        std::span<const DecoderConfig> list) const;
   std::string toSpecString(const bitoscope::decode::Decoder& decoder, std::span<const DecoderConfig> list) const;
   std::string toSpecString(const bitoscope::decode::Decoder& decoder) const;
   bool writesId(std::span<const DecoderConfig> list) const;
 
-  // WHY: Built from declarations, not from a running decoder: that one is gone once its DecoderRunner ends.
   struct AnnotationFormatContext {
     std::vector<bitoscope::decode::AnnotationClass> classes;
     bitoscope::decode::OptionMap options;
@@ -104,6 +111,7 @@ class DecoderConfig {
   std::map<std::string, std::string, std::less<>> inputBindings_;
   std::map<std::string, std::string, std::less<>> optionValues_;
   std::map<std::string, std::string, std::less<>> errors_;
+  ErrorFrom errorFrom_ = ErrorFrom::OwnSettings;
   std::optional<waveform_view::ColorChoice> color_;
   std::map<std::uint32_t, bitoscope::decode::DataFormat> rowDataFormats_;
 };

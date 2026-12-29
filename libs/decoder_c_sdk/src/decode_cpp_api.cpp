@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <charconv>
 #include <exception>
+#include <format>
 #include <new>
 #include <system_error>
 #include <utility>
@@ -18,8 +19,12 @@
 #include "bitoscope_decoder_testing.h"
 #include "bitoscope_decoder_testing_cpp.h"
 #include "c_declaration.h"
+#include "decode_input.h"
+#include "numbers_as_text.h"
 
 namespace bitoscope::plugin {
+
+using display_text::withThousands;
 
 namespace {
 
@@ -72,6 +77,7 @@ void DecodeInput::setProgress(uint64_t (*ask)(void*, uint64_t), void* user) {
   if (out_ == nullptr) return;
   ask_ = ask;
   askUser_ = user;
+  bitoscope_ask_oldest_open(out_, ask, user);
   const uint64_t step = (std::min)(bitoscope_progress_step(out_), uint64_t{1} << 62);
   viewSamples_ = (step + kViewWordSamples - 1) / kViewWordSamples * kViewWordSamples;
   nextReport_ = 0;
@@ -147,6 +153,8 @@ std::expected<void, std::string> ProtocolDecoder::check(const DecodeJob&) const 
 
 uint64_t ProtocolDecoder::lookAheadSamples(const DecodeJob&) const { return 0; }
 
+uint64_t ProtocolDecoder::lateSamples(const DecodeJob&) const { return 0; }
+
 namespace {
 
 int decodeThrough(void* user, const bitoscope_decode_job* job, bitoscope_decode_input* in, bitoscope_annotations* out) {
@@ -154,7 +162,7 @@ int decodeThrough(void* user, const bitoscope_decode_job* job, bitoscope_decode_
     const DecodeJob values(*job);
     return ProtocolDecoder::run(*static_cast<ProtocolDecoder*>(user), values, in, out);
   } catch (...) {
-    (void)bitoscope_fail_decode(in, "decode job could not be handed to decoder: out of memory");
+    in->failOutOfMemory("decode job");
     return BITOSCOPE_ERROR;
   }
 }
@@ -164,10 +172,13 @@ int checkThrough(void* user, const bitoscope_decode_job* job, bitoscope_reply* r
     const DecodeJob values(*job);
     const auto* decoder = static_cast<const ProtocolDecoder*>(user);
     auto checked = decoder->check(values);
-    if (checked) return bitoscope_reply_look_ahead_samples(reply, decoder->lookAheadSamples(values));
+    if (checked) {
+      (void)bitoscope_reply_late_samples(reply, decoder->lateSamples(values));
+      return bitoscope_reply_look_ahead_samples(reply, decoder->lookAheadSamples(values));
+    }
     (void)bitoscope_reply_message(reply, checked.error().c_str());
   } catch (const std::exception& e) {
-    (void)bitoscope_reply_message(reply, (std::string("decoder's check threw: ") + e.what()).c_str());
+    (void)bitoscope_reply_message(reply, std::format("decoder's check threw: {}", e.what()).c_str());
   } catch (...) {
     (void)bitoscope_reply_message(reply, "decoder's check threw exception that is not std::exception");
   }
@@ -231,8 +242,10 @@ int ProtocolDecoder::run(ProtocolDecoder& decoder, const DecodeJob& job, bitosco
   try {
     auto done = decoder.decode(job, input, annotations);
     if (!done) input.fail(done.error().empty() ? std::string("decoder failed") : done.error());
+  } catch (const std::bad_alloc&) {
+    in->failOutOfMemory({});
   } catch (const std::exception& e) {
-    input.fail(std::string("decoder threw: ") + e.what());
+    input.fail(std::format("decoder threw: {}", e.what()));
   } catch (...) {
     input.fail("decoder threw exception that is not std::exception");
   }
@@ -241,11 +254,23 @@ int ProtocolDecoder::run(ProtocolDecoder& decoder, const DecodeJob& job, bitosco
 
 MemoryInput::MemoryInput(std::span<const std::span<const uint8_t>> planes, uint64_t numSamples,
                          std::span<const bitoscope_memory_record> records) {
+  const uint64_t needed = numSamples / 8 + (numSamples % 8 != 0 ? 1 : 0);
+  const auto tooShort =
+      std::ranges::find_if(planes, [needed](std::span<const uint8_t> plane) { return plane.size() < needed; });
   std::vector<const uint8_t*> pointers;
   pointers.reserve(planes.size());
   for (const auto& p : planes) pointers.push_back(p.data());
-  in_ = bitoscope_memory_input(pointers.data(), static_cast<uint32_t>(pointers.size()), numSamples,
-                               records.empty() ? nullptr : records.data(), records.size());
+  if (tooShort != planes.end()) {
+    in_ = bitoscope_memory_input(pointers.data(), static_cast<uint32_t>(pointers.size()), 0, nullptr, 0);
+    const std::string refusal = std::format("in-memory input cannot be made: plane of channel {} has {} bytes, but {} "
+                                            "samples need {}", tooShort - planes.begin(),
+                                            withThousands(tooShort->size()), withThousands(numSamples),
+                                            withThousands(needed));
+    (void)bitoscope_fail_decode(in_, refusal.c_str());
+  } else {
+    in_ = bitoscope_memory_input(pointers.data(), static_cast<uint32_t>(pointers.size()), numSamples,
+                                 records.empty() ? nullptr : records.data(), records.size());
+  }
   if (in_ == nullptr) throw std::bad_alloc();
 }
 
@@ -294,7 +319,7 @@ std::expected<StreamWriter, std::string> Annotations::output(const DecodeJob& jo
     if (!job.outputs[o].wanted) return StreamWriter();
     return StreamWriter(out_, static_cast<uint32_t>(o), stop_);
   }
-  return std::unexpected("decoder '" + job.decoder + "' has no output '" + std::string(name) + "'");
+  return std::unexpected(std::format("decoder '{}' has no output '{}'", job.decoder, name));
 }
 
 std::expected<StreamReader, std::string> DecodeInput::input(const DecodeJob& job, std::string_view name) {
@@ -303,7 +328,7 @@ std::expected<StreamReader, std::string> DecodeInput::input(const DecodeJob& job
     if (!job.inputs[i].bound) return StreamReader();
     return StreamReader(in_, static_cast<uint32_t>(i), this);
   }
-  return std::unexpected("decoder '" + job.decoder + "' has no input '" + std::string(name) + "'");
+  return std::unexpected(std::format("decoder '{}' has no input '{}'", job.decoder, name));
 }
 
 MemoryItemInput::MemoryItemInput(uint64_t totalSamples, const std::vector<std::vector<StreamItem>>& inputs) {

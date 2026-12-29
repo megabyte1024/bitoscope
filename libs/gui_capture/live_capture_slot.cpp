@@ -9,13 +9,10 @@
 namespace bitoscope::gui_capture {
 
 void LiveCaptureSlot::set(std::shared_ptr<bitoscope::capture::CaptureSession> session) {
-  std::shared_ptr<bitoscope::capture::CaptureSession> previous;
-  {
-    std::lock_guard lock(mutex_);
-    previous = std::exchange(session_, std::move(session));
-    ++generation_;
-  }
-  // WHY: Destroy `previous` outside the lock: session destruction joins pack workers and must not hold up the UI's next View.
+  std::shared_ptr<bitoscope::capture::CaptureSession> destroyedAfterUnlock;
+  std::lock_guard lock(mutex_);
+  destroyedAfterUnlock = std::exchange(session_, std::move(session));
+  ++generation_;
 }
 
 LiveCaptureSlot::View LiveCaptureSlot::view() {

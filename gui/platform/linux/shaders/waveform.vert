@@ -3,7 +3,6 @@
  */
 
 #version 450
-// WHY: Vulkan clip space has y pointing down.
 #extension GL_GOOGLE_include_directive : require
 #include "waveform_lane.glsl"
 

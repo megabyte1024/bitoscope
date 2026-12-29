@@ -13,15 +13,12 @@
 
 namespace bitoscope::gui_prefs {
 
-enum class LegacyPlacementTarget {
-  Drop,
-  MapToWin32,
-};
-
-std::expected<Preferences, std::string> parsePreferences(
-  std::string_view json, std::vector<std::string>* warnings = nullptr,
-  LegacyPlacementTarget legacyPlacementTarget = LegacyPlacementTarget::Drop);
+std::expected<Preferences, std::string> parsePreferences(std::string_view json,
+                                                         std::vector<std::string>* warnings = nullptr);
 
 std::string serializePreferences(const Preferences& preferences);
+
+std::expected<std::string, std::string> withChanges(std::string_view stored, const Preferences& before,
+                                                    const Preferences& now);
 
 }

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <format>
 #include <utility>
 
 #include "spec_display.h"
@@ -14,10 +15,24 @@ namespace bitoscope::gui_decode {
 
 namespace decode = bitoscope::decode;
 
-std::string channelFieldKey(std::string_view channelName) { return "channel:" + std::string(channelName); }
-std::string inputFieldKey(std::string_view inputName) { return "input:" + std::string(inputName); }
-std::string optionFieldKey(std::string_view optionName) { return "option:" + std::string(optionName); }
+std::string channelFieldKey(std::string_view channelName) { return std::format("channel:{}", channelName); }
+std::string inputFieldKey(std::string_view inputName) { return std::format("input:{}", inputName); }
+std::string optionFieldKey(std::string_view optionName) { return std::format("option:{}", optionName); }
 std::string idFieldKey() { return "id"; }
+
+namespace {
+
+std::string fieldKey(const decode::SettingField& field) {
+  switch (field.kind) {
+    case decode::SettingKind::Channel: return channelFieldKey(field.name);
+    case decode::SettingKind::Input: return inputFieldKey(field.name);
+    case decode::SettingKind::Option: return optionFieldKey(field.name);
+    case decode::SettingKind::Id: return idFieldKey();
+  }
+  return {};
+}
+
+}
 
 DecoderConfig::DecoderConfig(std::string decoderName) : decoderName_(std::move(decoderName)), id_(decoderName_) {}
 
@@ -84,44 +99,18 @@ void DecoderConfig::setOptionValue(std::string_view optionName, std::string valu
   optionValues_[std::string(optionName)] = std::move(value);
 }
 
-void DecoderConfig::recordError(const std::string& message, std::string_view why, const decode::Decoder* decoder) {
+void DecoderConfig::refuse(const decode::SettingRefusal& refusal, ErrorFrom from) {
   errors_.clear();
-  bool attributed = false;
-  const auto names = [&](const std::string& text) { return why.find(text) != std::string_view::npos; };
-  const auto mark = [&](std::string fieldKey) {
-    errors_[std::move(fieldKey)] = message;
-    attributed = true;
-  };
-  const auto namesItem = [&](const std::string& key) { return names("'" + key + "="); };
-
-  if (why.starts_with("id '") || namesItem("id")) mark(idFieldKey());
-  if (decoder != nullptr) {
-    for (const decode::ChannelSpec& spec : decoder->channels()) {
-      if (names("channel '" + spec.name + "'") || namesItem(spec.name)) mark(channelFieldKey(spec.name));
-    }
-    for (const decode::InputSpec& spec : decoder->inputs()) {
-      bool about = names("input '" + spec.name + "'") || namesItem(spec.name);
-      const auto bound = inputBindings_.find(spec.name);
-      if (!about && bound != inputBindings_.end() && !bound->second.empty()) {
-        const std::string& value = bound->second;
-        const std::size_t dot = value.find('.');
-        about = names(value) || names("'" + value.substr(0, dot) + "'") ||
-                (dot != std::string::npos && names("output '" + value.substr(dot + 1) + "'"));
-      }
-      if (about) mark(inputFieldKey(spec.name));
-    }
-    for (const decode::OptionSpec& spec : decoder->options()) {
-      if (names("option '" + spec.name + "'") || namesItem(spec.name)) mark(optionFieldKey(spec.name));
-    }
-  }
-  if (!attributed) errors_[""] = message;
+  errorFrom_ = from;
+  for (const decode::SettingField& field : refusal.fields) errors_[fieldKey(field)] = refusal.why;
+  if (refusal.fields.empty()) errors_[""] = refusal.why;
 }
 
 std::expected<std::unique_ptr<decode::Decoder>, std::string> DecoderConfig::validate(
     const decode::DecoderRegistry& registry, std::span<const CapturedChannel> captured) {
   auto decoder = registry.create(decoderName_);
   if (!decoder) {
-    recordError(decoder.error(), decoder.error(), nullptr);
+    refuse({decoder.error()});
     return std::unexpected(decoder.error());
   }
 
@@ -129,21 +118,10 @@ std::expected<std::unique_ptr<decode::Decoder>, std::string> DecoderConfig::vali
   capturedForSpec.reserve(captured.size());
   for (const CapturedChannel& c : captured) capturedForSpec.push_back({c.deviceChannel, c.name});
 
-  decode::DecoderSpec spec;
-  spec.name = decoderName_;
-  for (const decode::ChannelSpec& channelSpec : (*decoder)->channels()) {
-    const auto it = channelBindings_.find(channelSpec.name);
-    if (it != channelBindings_.end()) spec.settings.emplace_back(channelSpec.name, std::to_string(it->second));
-  }
-  for (const decode::OptionSpec& optionSpec : (*decoder)->options()) {
-    const auto it = optionValues_.find(optionSpec.name);
-    if (it != optionValues_.end()) spec.settings.emplace_back(optionSpec.name, it->second);
-  }
-
-  auto configured = decode::configureFromSpec(**decoder, spec, capturedForSpec);
+  auto configured = decode::configureFromSpec(**decoder, toSpec(decoder->get(), {}), capturedForSpec);
   if (!configured) {
-    recordError(configured.error(), configured.error(), decoder->get());
-    return std::unexpected(configured.error());
+    refuse(configured.error());
+    return std::unexpected(configured.error().why);
   }
   errors_.clear();
   return std::move(*decoder);
@@ -166,7 +144,7 @@ std::string uniqueDecoderId(std::string_view decoderName, std::span<const Decode
     return false;
   };
   std::string id(decoderName);
-  for (unsigned n = 2; taken(id); ++n) id = std::string(decoderName) + "-" + std::to_string(n);
+  for (unsigned n = 2; taken(id); ++n) id = std::format("{}-{}", decoderName, n);
   return id;
 }
 
@@ -181,7 +159,7 @@ std::expected<DecoderConfig, std::string> decoderConfigFromSetup(const decode::D
   DecoderConfig config(name);
   bool hasId = false;
   if (!specRest.empty()) {
-    auto spec = decode::parseDecoderSpec(name + ":" + specRest);
+    auto spec = decode::parseDecoderSpec(std::format("{}:{}", name, specRest));
     if (!spec) return std::unexpected(spec.error());
 
     const std::vector<decode::ChannelSpec> channelSpecs = (*decoder)->channels();
@@ -217,7 +195,6 @@ std::expected<DecoderConfig, std::string> decoderConfigFromSetup(const decode::D
       const bool isOption = std::any_of(optionSpecs.begin(), optionSpecs.end(),
                                         [&](const decode::OptionSpec& o) { return o.name == key; });
       if (isOption) config.setOptionValue(key, value);
-      // WHY: A newer file's field this build does not know is skipped, not failed.
     }
   }
   const auto namesId = [&](const std::string& id) {
@@ -253,25 +230,24 @@ bool DecoderConfig::writesId(std::span<const DecoderConfig> list) const {
 std::string DecoderConfig::toSpecString(const decode::Decoder& decoder) const { return toSpecString(decoder, {}); }
 
 std::string DecoderConfig::toSpecString(const decode::Decoder& decoder, std::span<const DecoderConfig> list) const {
-  std::string out;
-  const auto append = [&](std::string_view key, std::string_view value) {
-    if (!out.empty()) out += ':';
-    out += key;
-    out += '=';
-    out += value;
-  };
-  if (writesId(list)) append("id", id_);
-  for (const decode::ChannelSpec& spec : decoder.channels()) {
+  return decode::settingsText(toSpec(&decoder, list));
+}
+
+decode::DecoderSpec DecoderConfig::toSpec(const decode::Decoder* decoder, std::span<const DecoderConfig> list) const {
+  decode::DecoderSpec out{decoderName_, {}};
+  if (writesId(list)) out.settings.emplace_back("id", id_);
+  if (decoder == nullptr) return out;
+  for (const decode::ChannelSpec& spec : decoder->channels()) {
     const auto it = channelBindings_.find(spec.name);
-    if (it != channelBindings_.end()) append(spec.name, std::to_string(it->second));
+    if (it != channelBindings_.end()) out.settings.emplace_back(spec.name, std::to_string(it->second));
   }
-  for (const decode::InputSpec& spec : decoder.inputs()) {
+  for (const decode::InputSpec& spec : decoder->inputs()) {
     const auto it = inputBindings_.find(spec.name);
-    if (it != inputBindings_.end()) append(spec.name, it->second);
+    if (it != inputBindings_.end()) out.settings.emplace_back(spec.name, it->second);
   }
-  for (const decode::OptionSpec& spec : decoder.options()) {
+  for (const decode::OptionSpec& spec : decoder->options()) {
     const auto it = optionValues_.find(spec.name);
-    if (it != optionValues_.end()) append(spec.name, it->second);
+    if (it != optionValues_.end()) out.settings.emplace_back(spec.name, it->second);
   }
   return out;
 }

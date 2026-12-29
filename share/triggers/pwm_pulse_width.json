@@ -1,0 +1,9 @@
+{
+  "bitoscope_trigger": 1,
+  "name": "PWM pulse of about 64 us",
+  "note": "Demo driver at 1 MHz: finds end of high pulse on PWM that lasts from 60 us to 70 us",
+  "lines": {"PWM": 25},
+  "steps": [
+    {"pulse": "PWM", "level": "high", "between": ["60 us", "70 us"]}
+  ]
+}

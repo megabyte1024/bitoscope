@@ -6,13 +6,13 @@
 
 #include <atomic>
 #include <exception>
+#include <format>
 #include <utility>
 
 namespace bitoscope::gui_task_pool {
 
 namespace {
 
-// WHY: Exits are counted by the thread itself, not at join: a detached worker must still count while it runs.
 std::atomic<std::uint32_t> gWorkersStarted{0};
 std::atomic<std::uint32_t> gWorkersExited{0};
 
@@ -40,8 +40,7 @@ std::expected<std::unique_ptr<TaskPool>, std::string> TaskPool::create(std::uint
   for (std::uint32_t w = 0; w < workers; ++w) {
     if (w >= failAfter) {
       pool->stopAndJoin();
-      return std::unexpected("only " + std::to_string(w) + " of " + std::to_string(workers) +
-                             " threads could be started");
+      return std::unexpected(std::format("only {} of {} threads could be started", w, workers));
     }
     try {
       pool->threads_.emplace_back([p = pool.get(), w] {
@@ -50,11 +49,10 @@ std::expected<std::unique_ptr<TaskPool>, std::string> TaskPool::create(std::uint
         if (delay > 0) std::this_thread::sleep_for(std::chrono::milliseconds(delay));
         gWorkersExited.fetch_add(1, std::memory_order_relaxed);
       });
-      // WHY: Count the start here, not inside the thread: a thread that has not run yet is still a thread.
       gWorkersStarted.fetch_add(1, std::memory_order_relaxed);
     } catch (const std::exception& e) {
       pool->stopAndJoin();
-      return std::unexpected(std::string("worker thread could not be started: ") + e.what());
+      return std::unexpected(std::format("worker thread could not be started: {}", e.what()));
     }
   }
   return pool;
@@ -127,7 +125,6 @@ void TaskPool::loop(std::uint32_t worker) {
       if (stopping_) return;
       mine = lane < activeLanes_;
     }
-    // WHY: A worker above the batch's lane count must NOT count itself down: outstanding_ counts only lanes that run.
     if (mine) runOneLane(lane);
   }
 }

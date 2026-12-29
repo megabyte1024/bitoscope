@@ -25,7 +25,6 @@ class WaveformRenderer {
     std::array<float, 4> edgeColor{};
     bool needsOutline = false;
     std::array<float, 4> outlineColor{};
-    // WHY: Alpha 0 means no fill: the struct stays plain, so no std::optional.
     std::array<float, 4> fillColor{};
   };
 

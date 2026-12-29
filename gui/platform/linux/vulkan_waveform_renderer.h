@@ -34,6 +34,8 @@ class VulkanWaveformRenderer final : public WaveformRenderer {
   void release(std::uint64_t view) override;
   std::vector<std::string> takeProblems() override;
 
+  void forgetDevice();
+
  private:
   struct SlotBuffer {
     VkBuffer buffer = VK_NULL_HANDLE;

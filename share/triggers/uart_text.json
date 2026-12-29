@@ -1,0 +1,10 @@
+{
+  "bitoscope_trigger": 1,
+  "name": "UART text bitoscope",
+  "note": "Demo driver, UART 115200 8N1 line. Fires when last letter of text has been received.",
+  "lines": {"RX": 0},
+  "decoders": {"uart": {"decoder": "uart", "rx": "RX"}},
+  "steps": [
+    {"decoded": "uart", "row": "RX", "items": ["\"bitoscope\""]}
+  ]
+}

@@ -7,7 +7,6 @@
 namespace bitoscope::trigger {
 
 uint64_t preTriggerSamplesForRatio(uint64_t length_samples, uint32_t percent) {
-  // WHY: Compute floor(L * ratio / 100) as L = 100 q + r so that L * ratio cannot overflow.
   return length_samples / 100 * percent + length_samples % 100 * percent / 100;
 }
 

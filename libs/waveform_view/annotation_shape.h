@@ -28,8 +28,6 @@ struct ShapePoint {
 
 inline constexpr double kMinHexagonWidth = 4.0;
 
-// WHY: Each hexagon point takes at most a quarter of the width: flat top and bottom keep half, so it never
-// closes into a diamond.
 inline constexpr double kHexagonMaxPointFraction = 0.25;
 
 inline constexpr double kHexagonMaxPointEm = 0.35;
@@ -55,8 +53,6 @@ AnnotationSpan annotationSpanColumns(const Viewport& columns, std::uint64_t begi
 std::optional<double> annotationTextLeft(double x0, double x1, double depth, double textWidth, double viewLeft,
                                          double viewRight);
 
-// WHY: A span cut at the view edge keeps its point 64 columns outside: a cut span must not show a point inside
-// as if it ended there.
 inline constexpr double kRowMarkOverhangColumns = 64.0;
 
 struct RowMark {
@@ -88,7 +84,7 @@ struct ClassFill {
 };
 
 std::vector<ClassFill> annotationClassFills(std::span<const decode::AnnotationRow> rows,
-                                            std::span<const RowClass> rowClasses,
+                                            std::span<const annotation_groups::RowClass> rowClasses,
                                             std::span<const decode::AnnotationClass> classes,
                                             bool dark, Rgb8 neutral);
 

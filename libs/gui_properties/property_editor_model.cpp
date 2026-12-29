@@ -6,11 +6,13 @@
 
 #include "display_text.h"
 
+#include <format>
 #include <type_traits>
 #include <utility>
 #include <variant>
 
 #include "device_properties.h"
+#include "generator_facet.h"
 
 namespace bitoscope::gui_properties {
 
@@ -33,8 +35,6 @@ std::optional<std::string> boundText(const props::Property& property, const prop
 PropertyDisplay describeProperty(const props::Property& property) {
   PropertyDisplay d;
   d.id = property.id;
-  // WHY: Name and help are converted here: a driver's own text arrives unconverted. Ids and enumeration values
-  // stay exactly as typed.
   d.label = display_text::displayText(property.name);
   d.help = display_text::displayText(property.help);
   d.changeableDuringCapture = property.changeableDuringCapture;
@@ -94,28 +94,12 @@ PropertyTreeNode describeNode(const props::PropertyNode& node) {
   return PropertyTreeNode{unknownNodePlaceholder()};
 }
 
-void collectFlat(const std::vector<PropertyTreeNode>& tree, std::vector<const PropertyDisplay*>& out) {
-  for (const PropertyTreeNode& n : tree) {
-    if (const auto* p = std::get_if<PropertyDisplay>(&n.node)) {
-      out.push_back(p);
-    } else if (const auto* g = std::get_if<PropertyGroupDisplay>(&n.node)) {
-      collectFlat(g->children, out);
-    }
-  }
-}
-
 }
 
 std::vector<PropertyTreeNode> buildPropertyTree(const std::vector<props::PropertyNode>& nodes) {
   std::vector<PropertyTreeNode> out;
   out.reserve(nodes.size());
   for (const props::PropertyNode& n : nodes) out.push_back(describeNode(n));
-  return out;
-}
-
-std::vector<const PropertyDisplay*> flattenProperties(const std::vector<PropertyTreeNode>& tree) {
-  std::vector<const PropertyDisplay*> out;
-  collectFlat(tree, out);
   return out;
 }
 
@@ -145,7 +129,7 @@ std::expected<void, std::string> FacetPropertiesModel::applyChecked(std::string_
                                                                      bool capturing) {
   const props::Property* property = dp::findProperty(tree_, id);
   if (property == nullptr) {
-    return std::unexpected(std::string("no property has id '") + std::string(id) + "'");
+    return std::unexpected(std::format("no property has id '{}'", id));
   }
   auto checked = dp::checkValue(*property, value, capturing);
   if (!checked.has_value()) {
@@ -162,7 +146,7 @@ std::expected<void, std::string> FacetPropertiesModel::setText(std::string_view 
                                                                 bool capturing) {
   const props::Property* property = dp::findProperty(tree_, id);
   if (property == nullptr) {
-    return std::unexpected(std::string("no property has id '") + std::string(id) + "'");
+    return std::unexpected(std::format("no property has id '{}'", id));
   }
   auto parsed = dp::parseValue(*property, text);
   if (!parsed.has_value()) {
@@ -218,6 +202,40 @@ void FacetPropertiesModel::resetAllToDefault() {
   }
 }
 
+void FacetPropertiesModel::putBack(const PropertyValue& value) { currentValues_.insert_or_assign(value.id, value); }
+
+namespace {
+
+bool valueMeansTheSame(const props::Property& now, const props::Property& then) {
+  if (now.unit != then.unit || now.type.index() != then.type.index()) return false;
+  if (const auto* decimal = std::get_if<props::DecimalSpec>(&now.type)) {
+    return decimal->digits == std::get<props::DecimalSpec>(then.type).digits;
+  }
+  if (const auto* list = std::get_if<props::EnumerationSpec>(&now.type)) {
+    const auto& listThen = std::get<props::EnumerationSpec>(then.type);
+    return list->items == listThen.items && list->digits == listThen.digits;
+  }
+  return true;
+}
+
+}
+
+void FacetPropertiesModel::keepValuesOf(const FacetPropertiesModel& before) {
+  constexpr bool kCapturing = false;
+  for (const auto& [id, value] : before.currentValues_) {
+    const props::Property* now = dp::findProperty(tree_, id);
+    const props::Property* then = dp::findProperty(before.tree_, id);
+    if (now == nullptr || then == nullptr || !before.isChangedFromDefault(id)) continue;
+    if (valueMeansTheSame(*now, *then) && dp::checkValue(*now, value, kCapturing)) putBack(value);
+  }
+}
+
+void FacetPropertiesModel::resetBooleansToDefault() {
+  for (const dp::PropertyListing& listing : dp::listProperties(tree_)) {
+    if (std::holds_alternative<props::BooleanSpec>(listing.property->type)) resetToDefault(listing.property->id);
+  }
+}
+
 void FacetPropertiesModel::markBooleansUnknown() {
   for (const dp::PropertyListing& listing : dp::listProperties(tree_)) {
     if (std::holds_alternative<props::BooleanSpec>(listing.property->type)) {
@@ -226,7 +244,15 @@ void FacetPropertiesModel::markBooleansUnknown() {
   }
 }
 
-void FacetPropertiesModel::endUnknownState() { unknownState_.clear(); }
+void FacetPropertiesModel::markUnknown(const std::vector<std::string>& ids) {
+  unknownState_.insert(ids.begin(), ids.end());
+}
+
+std::vector<std::string> FacetPropertiesModel::takeUnknownState() {
+  std::vector<std::string> ids(unknownState_.begin(), unknownState_.end());
+  unknownState_.clear();
+  return ids;
+}
 
 bool FacetPropertiesModel::isStateUnknown(std::string_view id) const { return unknownState_.contains(id); }
 
@@ -265,6 +291,16 @@ FacetPropertiesModel* DevicePropertiesModel::facet(std::string_view name) {
 const FacetPropertiesModel* DevicePropertiesModel::facet(std::string_view name) const {
   const auto it = facets_.find(name);
   return it == facets_.end() ? nullptr : &it->second;
+}
+
+void DevicePropertiesModel::keepValuesOf(const DevicePropertiesModel& before) {
+  for (auto& [name, model] : facets_) {
+    const FacetPropertiesModel* earlier = before.facet(name);
+    if (earlier == nullptr) continue;
+    model.keepValuesOf(*earlier);
+    const bool booleansAreOutputs = isGeneratorFacet(name);
+    if (booleansAreOutputs) model.resetBooleansToDefault();
+  }
 }
 
 std::map<std::string, std::vector<PropertyValue>> DevicePropertiesModel::valuesToSend() const {

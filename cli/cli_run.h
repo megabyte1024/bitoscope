@@ -5,6 +5,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -13,6 +14,7 @@
 #include <span>
 #include <string_view>
 
+#include "program_config.h"
 #include "ring_config.h"
 
 namespace bitoscope::capture {
@@ -30,6 +32,7 @@ struct CliEnvironment {
   std::ostream* out = nullptr;
   std::ostream* err = nullptr;
   std::filesystem::path executable;
+  uint64_t decoder_memory_limit_mib = program_config::kDefaultDecoderMemoryLimitMib;
   std::function<bool()> interrupted;
   std::function<void()> clear_interrupt;
   std::function<std::optional<uint32_t>()> stderr_columns;
@@ -43,6 +46,7 @@ struct CliEnvironment {
   std::optional<uint64_t> decode_ring_limit_for_test;
   std::function<void(uint64_t collected)> before_annotation_collect_for_test;
   std::optional<uint64_t> list_again_interval_ms_for_test;
+  std::optional<std::chrono::milliseconds> look_for_stop_every_for_test;
 };
 
 int runCli(std::span<const std::string_view> args, const CliEnvironment& environment);

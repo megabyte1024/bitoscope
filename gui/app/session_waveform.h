@@ -20,12 +20,14 @@
 #include <pointer_grab.h>
 #include <pass_uploads.h>
 #include <source_chain.h>
-#include <trigger_spec.h>
+#include <row_spec.h>
+#include <trigger_request.h>
 #include <viewport.h>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <memory>
 #include <optional>
 #include <string>
@@ -40,13 +42,16 @@ struct SessionWaveform {
   std::uint64_t view = 0;
 
   gui_waveform_frame::WaveformSourceChain sources;
-  std::uint64_t lastTotal = 0;
+  std::optional<std::vector<std::uint32_t>> channelsWithPulses;
   std::string note;
+  bool noteIsProblem = false;
 
   std::optional<waveform_view::Viewport> viewport;
   bool fitted = false;
   bool viewOfCapture = false;
-  std::optional<waveform_view::CarriedZoom> carriedZoom;
+  std::uint64_t fittedRequestedSamples = 0;
+  std::optional<waveform_view::CarriedView> carriedView;
+  waveform_view::LiveEdge liveEdge;
   bool showCursors = false;
   std::optional<waveform_view::CursorPair> cursors;
   waveform_view::PointerGrab grab;
@@ -79,6 +84,13 @@ struct SessionWaveform {
   std::optional<DecoderNameRefusal> decoderNameRefusal;
   std::optional<std::pair<std::string, std::uint32_t>> rowFormatTarget;
   std::optional<std::uint64_t> trimPoint;
+  struct ItemTake {
+    std::expected<trigger_row::RowSpec, std::string> row;
+    std::string sentence;
+  };
+  std::optional<ItemTake> itemTake;
+  bool menuOpenedByKey = false;
+  double menuOpenedAt = 0.0;
   std::optional<gui_capture::TrimSide> trimHovered;
 
   gui_lane_header::DragState laneDrag;
@@ -88,6 +100,7 @@ struct SessionWaveform {
   gui_lane_header::NameEdit nameEdit;
 
   FindBox find;
+  std::optional<std::uint64_t> matchReveal;
 
   gui_waveform_frame::ColumnCache columns;
   waveform_view::PassUploads passUploads;

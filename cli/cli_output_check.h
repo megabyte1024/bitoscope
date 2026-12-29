@@ -6,17 +6,19 @@
 
 #include <expected>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <string>
 #include <system_error>
 
 #include "cli_args.h"
+#include "path_text.h"
 
 namespace bitoscope::cli {
 
 namespace output_detail {
 
-inline bool present(const std::filesystem::path& p) {
+inline bool isThereEvenAsDanglingSymlink(const std::filesystem::path& p) {
   std::error_code ec;
   const auto status = std::filesystem::symlink_status(p, ec);
   if (status.type() == std::filesystem::file_type::not_found) return false;
@@ -29,40 +31,32 @@ inline std::expected<void, std::string> checkOutputTarget(const CliOptions& opts
   namespace fs = std::filesystem;
   if (opts.output_file.empty()) return {};
 
-  const fs::path target = fs::path(opts.output_file);
-  const std::string shown = "'" + opts.output_file + "'";
+  const fs::path target = display_text::pathOf(opts.output_file);
+  const std::string shown = std::format("'{}'", opts.output_file);
   std::error_code ec;
 
-  // WHY: symlink_status: a dangling symlink is still something the writer must not replace.
-  if (output_detail::present(target)) {
-    return std::unexpected("output file " + shown +
-                           " already exists (or cannot be inspected); there is no overwrite, "
-                           "remove it or choose another name");
-  }
-  fs::path temp = target;
-  temp += ".tmp";
-  if (output_detail::present(temp)) {
-    return std::unexpected("temporary file '" + temp.string() +
-                           "' already exists (failed earlier save?); remove it first");
+  if (output_detail::isThereEvenAsDanglingSymlink(target)) {
+    return std::unexpected(std::format("output file {} already exists (or cannot be inspected); there is no "
+                                       "overwrite, remove it or choose another name", shown));
   }
 
   fs::path dir = target.parent_path();
   if (dir.empty()) dir = ".";
   if (!fs::is_directory(dir, ec)) {
-    return std::unexpected("output directory '" + dir.string() +
-                           "' does not exist or is not directory");
+    return std::unexpected(std::format("output directory '{}' does not exist or is not directory",
+                                       display_text::pathText(dir)));
   }
 
   fs::path probe = target;
   probe += ".probe";
-  if (output_detail::present(probe)) {
-    return std::unexpected("probe file '" + probe.string() +
-                           "' already exists; remove it first");
+  if (output_detail::isThereEvenAsDanglingSymlink(probe)) {
+    return std::unexpected(std::format("probe file '{}' already exists; remove it first",
+                                       display_text::pathText(probe)));
   }
   {
     std::ofstream file(probe, std::ios::binary);
     if (!file) {
-      return std::unexpected("cannot create files in output directory '" + dir.string() + "'");
+      return std::unexpected(std::format("cannot create files in output directory '{}'", display_text::pathText(dir)));
     }
   }
   fs::remove(probe, ec);

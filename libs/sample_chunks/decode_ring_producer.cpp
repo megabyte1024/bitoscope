@@ -6,12 +6,16 @@
 
 #include <algorithm>
 #include <cstring>
+#include <format>
 #include <limits>
 #include <utility>
 
+#include "numbers_as_text.h"
 #include "sample_encoding.h"
 
 namespace bitoscope::host {
+
+using display_text::withThousands;
 
 namespace br = bitoscope::bulk_ring;
 
@@ -108,10 +112,9 @@ std::expected<DecodeRingProducer, std::string> DecodeRingProducer::create(std::s
   }
   const uint64_t words = spec.slot_payload_bytes / (uint64_t{spec.num_channels} * 8);
   if (words == 0) {
-    return std::unexpected("cannot create decode ring \"" + std::string(name) + "\": slot of " +
-                           std::to_string(spec.slot_payload_bytes) + " bytes cannot hold one 64-bit word of " +
-                           std::to_string(spec.num_channels) + " channels (" +
-                           std::to_string(uint64_t{spec.num_channels} * 8) + " bytes)");
+    return std::unexpected(std::format("cannot create decode ring \"{}\": slot of {} bytes cannot hold one 64-bit "
+                                       "word of {} channels ({} bytes)", name, withThousands(spec.slot_payload_bytes),
+                                       spec.num_channels, withThousands(uint64_t{spec.num_channels} * 8)));
   }
   auto ring = br::BulkRing::create(name, spec.slot_count, spec.slot_payload_bytes, job_id, std::move(timing),
                                    spec.flush_after_ms, br::CreatorRole::Producer);
@@ -171,20 +174,20 @@ std::expected<std::span<uint8_t>, DecodeRingError> DecodeRingProducer::room(uint
   const br::AcquireError& e = slot.error();
   switch (e.kind) {
     case br::AcquireErrorKind::Timeout:
-      return error(DecodeRingErrorKind::Timeout, e.message + "; samples before " + std::to_string(next_sample_) +
-                                                     " were delivered, rest was not written");
+      return error(DecodeRingErrorKind::Timeout, std::format("{}; samples before {} were delivered, rest was not "
+                                                             "written", e.message, withThousands(next_sample_)));
     case br::AcquireErrorKind::ConsumerClosed:
       return error(DecodeRingErrorKind::ConsumerClosed,
-                   e.message + "; nothing from sample " + std::to_string(next_sample_) + " on is delivered");
+                   std::format("{}; nothing from sample {} on is delivered", e.message, withThousands(next_sample_)));
     case br::AcquireErrorKind::ConsumerStale:
       (void)ring_.markFailed(next_sample_, pending, "decoder plugin stopped reading (its heartbeat went stale)");
       return error(DecodeRingErrorKind::ConsumerStale,
-                   e.message + "; nothing from sample " + std::to_string(next_sample_) + " on is delivered");
+                   std::format("{}; nothing from sample {} on is delivered", e.message, withThousands(next_sample_)));
     case br::AcquireErrorKind::ConsumerInvalid:
       (void)ring_.markFailed(next_sample_, pending, "decoder plugin broke its ring (read count no reader can have)");
       return error(DecodeRingErrorKind::ConsumerInvalid,
-                   "decoder plugin went wrong: " + e.message + "; nothing from sample " +
-                       std::to_string(next_sample_) + " on is delivered");
+                   std::format("decoder plugin went wrong: {}; nothing from sample {} on is delivered", e.message,
+                               withThousands(next_sample_)));
     case br::AcquireErrorKind::ProducerFinished:
       return error(DecodeRingErrorKind::Finished, e.message);
     case br::AcquireErrorKind::Full:
@@ -209,8 +212,8 @@ std::expected<void, DecodeRingError> DecodeRingProducer::writePlanes(std::span<c
                                                                      uint64_t first_bit, uint64_t num_samples,
                                                                      uint64_t deadline_ms) {
   if (planes.size() != num_channels_) {
-    return error(DecodeRingErrorKind::BadInput, std::to_string(planes.size()) + " planes were given for job of " +
-                                                    std::to_string(num_channels_) + " channels");
+    return error(DecodeRingErrorKind::BadInput, std::format("{} planes were given for job of {} channels",
+                                                            withThousands(planes.size()), num_channels_));
   }
   if (num_samples == 0) {
     return {};
@@ -222,9 +225,9 @@ std::expected<void, DecodeRingError> DecodeRingProducer::writePlanes(std::span<c
   for (uint32_t c = 0; c < num_channels_; ++c) {
     if (planes[c].size() < needed) {
       return error(DecodeRingErrorKind::BadInput,
-                   "channel " + std::to_string(c) + "'s plane holds " + std::to_string(planes[c].size()) +
-                       " bytes; samples from bit " + std::to_string(first_bit) + " for " +
-                       std::to_string(num_samples) + " samples need " + std::to_string(needed));
+                   std::format("channel {}'s plane holds {} bytes; samples from bit {} for {} samples need {}", c,
+                               withThousands(planes[c].size()), withThousands(first_bit), withThousands(num_samples),
+                               withThousands(needed)));
     }
   }
   if (fill_slots_) {
@@ -255,10 +258,9 @@ std::expected<void, DecodeRingError> DecodeRingProducer::writeSkip(std::span<con
                                                                    uint64_t num_samples, uint64_t deadline_ms) {
   const uint64_t bytes = (uint64_t{num_channels_} + 7) / 8;
   if (levels.size() < bytes) {
-    return error(DecodeRingErrorKind::BadInput, "skip record of " + std::to_string(num_channels_) +
-                                                    " channels needs " + std::to_string(bytes) +
-                                                    " bytes of levels; " + std::to_string(levels.size()) +
-                                                    " were given");
+    return error(DecodeRingErrorKind::BadInput, std::format("skip record of {} channels needs {} bytes of levels; {} "
+                                                            "were given", num_channels_, withThousands(bytes),
+                                                            withThousands(levels.size())));
   }
   if (num_samples == 0) {
     return {};
@@ -370,7 +372,6 @@ std::expected<void, DecodeRingError> DecodeRingProducer::writeSkipWhole(std::spa
   if (left == 0) {
     return {};
   }
-  // WHY: A skip record shorter than a slot's planes would leave its slot holding less than they do.
   if (left < max_chunk_samples_) {
     if (auto held = gather(left, deadline_ms); !held) {
       return held;

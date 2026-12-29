@@ -31,7 +31,8 @@ class ColumnCache {
   void forget();
 
   ColumnUpdate update(const waveform_view::WaveformSource& source, std::span<const std::uint32_t> wanted,
-                      const waveform_view::Viewport& columns, gui_task_pool::TaskPool* pool);
+                      const waveform_view::Viewport& columns, gui_task_pool::TaskPool* pool,
+                      std::uint32_t edgeColumns = 1);
 
   std::uint32_t channels() const { return channels_; }
   std::uint32_t width() const { return width_; }
@@ -57,6 +58,7 @@ class ColumnCache {
   double samplesPerPixel_ = 0.0;
   std::uint32_t width_ = 0;
   std::uint32_t channels_ = 0;
+  std::uint32_t edgeColumns_ = 1;
   std::uint64_t total_ = 0;
   std::uint64_t summaryPendingBefore_ = 0;
   std::vector<std::uint8_t> raw_;

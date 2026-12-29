@@ -44,14 +44,13 @@ uint64_t contribution(uint64_t step, uint64_t sample_before) {
 
 template <StepTest kTest, StepCombine kCombine>
 uint64_t fold(const uint8_t* bytes, uint64_t sample_before, uint64_t* combined, size_t steps) {
-  uint64_t any = 0;
-  for (size_t k = 0; k < steps; ++k) {
-    const uint64_t step = loadStep(bytes + k * kStepBytes);
-    const uint64_t c = contribution<kTest>(step, sample_before);
+  const auto fold_one = [&](size_t k, uint64_t before) {
+    const uint64_t c = contribution<kTest>(loadStep(bytes + k * kStepBytes), before);
     combined[k] = (kCombine == StepCombine::kAnd) ? (combined[k] & c) : (combined[k] | c);
-    any |= combined[k];
-    sample_before = step >> 63;
-  }
+    return combined[k];
+  };
+  uint64_t any = steps == 0 ? 0 : fold_one(0, sample_before);
+  for (size_t k = 1; k < steps; ++k) any |= fold_one(k, loadStep(bytes + (k - 1) * kStepBytes) >> 63);
   return any;
 }
 

@@ -9,7 +9,6 @@
 namespace bitoscope::gui_session {
 
 std::vector<PropertiesColumn> propertiesLayout(bool onLeft, bool open) {
-  // WHY: Activity bar sits on the OUTER side of the pane it controls: owner decision, never between pane and waveform.
   if (onLeft) {
     if (open) {
       return {PropertiesColumn::Bar, PropertiesColumn::Pane, PropertiesColumn::Splitter,
@@ -29,6 +28,15 @@ float propertiesWidthAtPointer(const SplitterDrag& drag, float pointerX) {
   const float width = drag.onLeft ? pointerX - (drag.bodyLeft + drag.barWidth) - drag.splitterWidth * 0.5f
                                   : (drag.bodyRight - drag.barWidth) - pointerX - drag.splitterWidth * 0.5f;
   return (std::max)(drag.narrowest, (std::min)(width, drag.widest));
+}
+
+float paneBelowHeight(float wanted, float available, float least) {
+  const float most = (std::max)(0.0f, available / 2);
+  return std::clamp(wanted, (std::min)(least, most), most);
+}
+
+float paneBelowHeightAtPointer(float bodyBottom, float splitterHeight, float grabOffset, float pointerY) {
+  return bodyBottom - (pointerY - grabOffset) - splitterHeight * 0.5f;
 }
 
 float centredOffset(float columnWidth, float itemWidth) { return (std::max)(0.0f, (columnWidth - itemWidth) * 0.5f); }

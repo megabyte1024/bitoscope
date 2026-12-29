@@ -15,15 +15,15 @@ void CaptureEndRecorder::onFacetEvent(std::string_view driverDeviceId, const bit
   const auto* ended = std::get_if<bitoscope::ipc::la::CaptureEnded>(&*decoded);
   if (ended == nullptr) return;
   std::lock_guard lock(mutex_);
-  ended_[{std::string(driverDeviceId), ended->captureId}] = *ended;
+  last_end_of_.insert_or_assign(std::string(driverDeviceId), *ended);
 }
 
 std::optional<bitoscope::ipc::la::CaptureEnded> CaptureEndRecorder::ended(std::string_view driverDeviceId,
                                                                           uint64_t captureId) const {
   std::lock_guard lock(mutex_);
-  const auto it = ended_.find({std::string(driverDeviceId), captureId});
-  if (it == ended_.end()) return std::nullopt;
-  return it->second;
+  const auto last = last_end_of_.find(driverDeviceId);
+  if (last == last_end_of_.end() || last->second.captureId != captureId) return std::nullopt;
+  return last->second;
 }
 
 }

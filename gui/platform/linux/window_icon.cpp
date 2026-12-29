@@ -47,7 +47,6 @@ std::vector<std::string> setX11WindowIcon(GLFWwindow* window, const std::filesys
   std::vector<GLFWimage> images;
   images.reserve(set.images.size());
   for (svg_raster::RgbaImage& image : set.images) {
-    // WHY: GLFW copies the pixels before glfwSetWindowIcon returns.
     images.push_back(GLFWimage{static_cast<int>(image.width), static_cast<int>(image.height),
                                image.pixels.data()});
   }

@@ -38,7 +38,7 @@ bool holdsBytes(const bitoscope::decode::AnnotationClass& cls, const bitoscope::
 std::vector<ByteRow> byteRows(const ShownResult& shown);
 
 std::expected<std::vector<ByteMatch>, ByteSearchFailure> findByteMatches(
-    const bitoscope::waveform_view::AnnotationGroups& groups, std::span<const ByteRow> rows,
+    const bitoscope::annotation_groups::AnnotationGroups& groups, std::span<const ByteRow> rows,
     std::span<const std::uint8_t> pattern, bool caseSensitive, std::stop_token stop);
 
 }

@@ -24,7 +24,7 @@ decode::NumberFormat AnnotationTextSource::formatOf(const decode::Annotation& an
 }
 
 std::string AnnotationTextSource::text(const decode::Annotation& annotation) const {
-  static const bitoscope::waveform_view::AnnotationGroups kNoGroups;
+  static const bitoscope::annotation_groups::AnnotationGroups kNoGroups;
   static const DecoderConfig::AnnotationFormatContext kNoFormat;
   const bool held = shown_ != nullptr && shown_->annotations != nullptr;
   const DecoderConfig::AnnotationFormatContext& format = shown_ != nullptr ? shown_->format : kNoFormat;

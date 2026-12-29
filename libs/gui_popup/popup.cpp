@@ -10,8 +10,6 @@ namespace bitoscope::gui_popup {
 
 namespace {
 
-// WHY: Seed is not 0 and no window's ID: GetID hashes with the window's ID as seed, so ids here cannot
-// collide with it.
 constexpr ImGuiID kPopupIdSeed = 0x504F5055u;
 
 }
@@ -50,6 +48,12 @@ bool begin(std::string_view name, Owner owner, ImGuiWindowFlags flags) {
   return beginId(popupId(name, owner), flags);
 }
 
+ImGuiID popupOverCaller() {
+  const ImGuiContext& g = *ImGui::GetCurrentContext();
+  const int level = g.BeginPopupStack.Size;
+  return g.OpenPopupStack.Size > level ? g.OpenPopupStack[level].PopupId : 0;
+}
+
 bool beginModal(std::string_view name, const char* title, bool* openFlag, ImGuiWindowFlags flags) {
   ImGuiContext& g = *ImGui::GetCurrentContext();
   if (!ImGui::IsPopupOpen(popupId(name), ImGuiPopupFlags_None)) {
@@ -71,8 +75,7 @@ bool beginModal(std::string_view name, const char* title, bool* openFlag, ImGuiW
     }
     return false;
   }
-  // WHY: Dear ImGui does not close a modal on Escape, so it is handled here.
-  if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+  if (onTop() && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
     ImGui::CloseCurrentPopup();
   }
   return true;
@@ -85,21 +88,6 @@ bool rightAlignedButton(const char* label) {
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + free);
   }
   return ImGui::Button(label);
-}
-
-bool combo(const char* id, const char* preview, const ImVec4* previewTextColor, const std::function<void()>& items) {
-  const ImVec4 itemTextColor = ImGui::GetStyleColorVec4(ImGuiCol_Text);
-  if (previewTextColor != nullptr) ImGui::PushStyleColor(ImGuiCol_Text, *previewTextColor);
-  const bool opened = ImGui::BeginCombo(id, preview);
-  if (opened) {
-    // WHY: Restored inside the popup, not popped there: Dear ImGui checks push/pop balance per window.
-    if (previewTextColor != nullptr) ImGui::PushStyleColor(ImGuiCol_Text, itemTextColor);
-    items();
-    if (previewTextColor != nullptr) ImGui::PopStyleColor();
-    ImGui::EndCombo();
-  }
-  if (previewTextColor != nullptr) ImGui::PopStyleColor();
-  return opened;
 }
 
 }

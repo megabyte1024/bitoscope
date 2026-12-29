@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <translator.h>
 
 #include <string>
@@ -15,7 +16,6 @@ const i18n::Translator& currentTranslator();
 
 const char* tr(const char* text);
 const char* trc(const char* context, const char* text);
-const char* trn(const char* one, const char* many, unsigned long n);
 
 template <typename... Args>
 std::string trf(const char* format, const Args&... args) {
@@ -23,7 +23,7 @@ std::string trf(const char* format, const Args&... args) {
 }
 
 template <typename... Args>
-std::string trfn(const char* one, const char* many, unsigned long n, const Args&... args) {
+std::string trfn(const char* one, const char* many, std::uint64_t n, const Args&... args) {
   return currentTranslator().formatN(one, many, n, args...);
 }
 

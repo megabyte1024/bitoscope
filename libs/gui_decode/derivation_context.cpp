@@ -79,13 +79,6 @@ decode::OptionMap runOptions(const DecoderConfig& config, const decode::Decoder&
   return decode::withDerivedRowsOff(decoder.rowSources(), resolvedOptions(config, decoder));
 }
 
-const DerivedRow* derivedRow(const DerivationContext& context, std::uint32_t row) {
-  for (const DerivedRow& d : context.derived) {
-    if (d.source.row == row) return &d;
-  }
-  return nullptr;
-}
-
 DerivationContext runDerivationContext(const DecoderConfig& config, const decode::DecoderRegistry& registry,
                                        std::span<const CapturedChannel> captured, std::uint64_t sampleRateMilliHz) {
   auto decoder = registry.create(config.decoderName());

@@ -1,15 +1,6 @@
-cmake_minimum_required(VERSION 3.30...4.4)
+# SPDX-License-Identifier: MIT
 
-# Run at install time by third_party/CMakeLists.txt (install(CODE)): writes deps/bitoscope_deps.cmake,
-# the marker the project build looks for and the record of which submodule commit each installed
-# library came from. Inputs: BITOSCOPE_DEPS_SOURCE_DIRS (the directories holding the submodules,
-# third_party/ first; the first one that has a submodule's directory is read), BITOSCOPE_DEPS_BUILT_SUBMODULES
-# (the submodules this deps build built: the list depends on the system, GLFW being Linux only) and
-# BITOSCOPE_DEPS_GUI_BUILT (ON or OFF: whether the libraries only the GUI needs were built, so the
-# project build can say why they are missing) and BITOSCOPE_DEPS_MANIFEST (the file to write). The root CMakeLists.txt reads it (cmake/BitoscopeDeps.cmake).
-#
-# A commit that cannot be read (no git, or a source tree that is not a git checkout) is written as
-# an empty string, and the project build then skips the comparison for that library.
+cmake_minimum_required(VERSION 3.30...4.4)
 
 set(_submodules ${BITOSCOPE_DEPS_BUILT_SUBMODULES})
 

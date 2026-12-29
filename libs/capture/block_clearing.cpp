@@ -50,7 +50,10 @@ uint64_t piecesOf(std::span<uint8_t> block) {
 
 class PieceQueue {
  public:
-  PieceQueue(std::span<const std::span<uint8_t>> blocks, PieceWork work) : blocks_(blocks), work_(work) {}
+  PieceQueue(std::span<const std::span<uint8_t>> blocks, PieceWork work, const EndAskedFn& end_asked)
+      : blocks_(blocks), work_(work), end_asked_(end_asked) {}
+
+  bool cutShort() const { return cut_short_.load(std::memory_order_relaxed); }
 
   void workUntilEmpty() {
     size_t block = 0;
@@ -62,6 +65,10 @@ class PieceQueue {
         ++block;
       }
       if (block == blocks_.size()) return;
+      if (end_asked_ && end_asked_()) {
+        cut_short_.store(true, std::memory_order_relaxed);
+        return;
+      }
       const uint64_t offset = (piece - first_piece_of_block) * kClearingPieceBytes;
       const uint64_t bytes = (std::min)(kClearingPieceBytes, uint64_t{blocks_[block].size()} - offset);
       const std::span<uint8_t> part = blocks_[block].subspan(static_cast<size_t>(offset), static_cast<size_t>(bytes));
@@ -76,7 +83,9 @@ class PieceQueue {
  private:
   std::span<const std::span<uint8_t>> blocks_;
   PieceWork work_ = PieceWork::Clear;
+  const EndAskedFn& end_asked_;
   std::atomic<uint64_t> next_piece_{0};
+  std::atomic<bool> cut_short_{false};
 };
 
 class JoinedThreads {
@@ -97,15 +106,7 @@ class JoinedThreads {
   std::vector<std::thread> threads_;
 };
 
-void workBlocks(std::span<const std::span<uint8_t>> blocks, uint32_t workers, ClearingThreads& threads,
-                PieceWork work) {
-  uint64_t pieces = 0;
-  for (std::span<uint8_t> block : blocks) pieces += piecesOf(block);
-  if (pieces == 0) return;
-  const uint64_t wanted = (std::min)(uint64_t{workers}, pieces);
-
-  PieceQueue queue(blocks, work);
-  // WHY: Declared after queue, which the threads read: its destructor joins them before queue is destroyed.
+void workOnThreadsUntilAllHaveEnded(PieceQueue& queue, uint64_t wanted, ClearingThreads& threads) {
   JoinedThreads started;
   try {
     started.reserve(static_cast<size_t>(wanted));
@@ -115,21 +116,30 @@ void workBlocks(std::span<const std::span<uint8_t>> blocks, uint32_t workers, Cl
   queue.workUntilEmpty();
 }
 
+bool workBlocks(std::span<const std::span<uint8_t>> blocks, uint32_t workers, ClearingThreads& threads,
+                PieceWork work, const EndAskedFn& end_asked) {
+  uint64_t pieces = 0;
+  for (std::span<uint8_t> block : blocks) pieces += piecesOf(block);
+  if (pieces == 0) return true;
+  const uint64_t wanted = (std::min)(uint64_t{workers}, pieces);
+
+  PieceQueue queue(blocks, work, end_asked);
+  workOnThreadsUntilAllHaveEnded(queue, wanted, threads);
+  return !queue.cutShort();
+}
+
 }
 
 std::thread SystemClearingThreads::start(std::function<void()> work) { return std::thread(std::move(work)); }
 
-void clearBlocks(std::span<const std::span<uint8_t>> blocks, uint32_t workers, ClearingThreads& threads) {
-  workBlocks(blocks, workers, threads, PieceWork::Clear);
+bool clearBlocks(std::span<const std::span<uint8_t>> blocks, uint32_t workers, ClearingThreads& threads,
+                 const EndAskedFn& end_asked) {
+  return workBlocks(blocks, workers, threads, PieceWork::Clear, end_asked);
 }
 
-void clearBlocks(std::span<const std::span<uint8_t>> blocks, uint32_t workers) {
-  SystemClearingThreads threads;
-  clearBlocks(blocks, workers, threads);
-}
-
-void commitBlocks(std::span<const std::span<uint8_t>> blocks, uint32_t workers, ClearingThreads& threads) {
-  workBlocks(blocks, workers, threads, PieceWork::Commit);
+bool commitBlocks(std::span<const std::span<uint8_t>> blocks, uint32_t workers, ClearingThreads& threads,
+                  const EndAskedFn& end_asked) {
+  return workBlocks(blocks, workers, threads, PieceWork::Commit, end_asked);
 }
 
 }

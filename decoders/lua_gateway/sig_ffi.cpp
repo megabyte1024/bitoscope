@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <string>
 
 extern "C" {
@@ -42,14 +43,29 @@ struct LuaApi {
   int (*settle)(bitoscope_annotations*, uint64_t);
   uint64_t (*settle_due)(const bitoscope_annotations*);
   int (*emit_bytes)(bitoscope_annotations*, uint64_t, uint64_t, uint32_t, uint32_t, const uint8_t*, size_t);
-  int (*changes)(bitoscope_decode_input*, const bitoscope_watched_line*, uint32_t, const uint32_t*, uint32_t, uint64_t,
-                 uint32_t, bitoscope_line_change*, uint32_t, uint32_t*);
+  int (*changes)(bitoscope_decode_input*, const bitoscope_watched_line*, uint32_t, const uint32_t*, uint32_t, uint64_t*,
+                 uint32_t*, bitoscope_line_change*, uint32_t, uint32_t*);
 };
 
 constexpr uint32_t kMostLines = 32;
 
+struct BatchWalk : plugin::detail::CApiWalk {
+  BatchWalk(bitoscope_decode_input* input, const uint32_t* changes) : CApiWalk(input), held(changes) {}
+  bool goesOn(uint64_t end, uint32_t levels) {
+    if (*held == 0) return CApiWalk::goesOn(end, levels);
+    if (bitoscope_would_wait(in, end) == 0) return true;
+    stopped_at = end;
+    stopped_levels = levels;
+    return false;
+  }
+  int release(uint64_t end) const { return *held == 0 ? CApiWalk::release(end) : BITOSCOPE_OK; }
+  const uint32_t* held;
+  std::optional<uint64_t> stopped_at;
+  uint32_t stopped_levels = 0;
+};
+
 int changeBatch(bitoscope_decode_input* in, const bitoscope_watched_line* watched, uint32_t watchedCount,
-                const uint32_t* sampled, uint32_t sampledCount, uint64_t from, uint32_t previous,
+                const uint32_t* sampled, uint32_t sampledCount, uint64_t* from, uint32_t* previous,
                 bitoscope_line_change* out, uint32_t capacity, uint32_t* count) {
   *count = 0;
   if (watchedCount < 1 || watchedCount > kMostLines || sampledCount > kMostLines || capacity == 0) {
@@ -61,9 +77,10 @@ int changeBatch(bitoscope_decode_input* in, const bitoscope_watched_line* watche
     std::array<uint32_t, kMostLines> data{};
     for (uint32_t i = 0; i < watchedCount; ++i) lines[i] = {watched[i].channel, static_cast<plugin::Edge>(watched[i].edge)};
     std::copy_n(sampled, sampledCount, data.begin());
-    plugin::detail::CApiWalk env{in};
-    (void)plugin::detail::walkChanges<kMostLines, kMostLines, true>(
-        env, lines, watchedCount, data, sampledCount, from, previous, [](uint32_t) { return true; },
+    BatchWalk env(in, count);
+    bitoscope_reached(in, *from);
+    const auto end = plugin::detail::walkChanges<kMostLines, kMostLines, true>(
+        env, lines, watchedCount, data, sampledCount, *from, *previous, [](uint32_t) { return true; },
         [&](const plugin::LineChange<kMostLines, kMostLines>& c) {
           bitoscope_line_change& change = out[(*count)++];
           change = bitoscope_line_change{c.at(), 0, 0, 0, 0};
@@ -75,7 +92,12 @@ int changeBatch(bitoscope_decode_input* in, const bitoscope_watched_line* watche
           for (uint32_t m = 0; m < sampledCount; ++m) change.sampled |= (c.sampled(m) ? 1u : 0u) << m;
           return *count < capacity;
         });
-    return bitoscope_decode_error(in) != nullptr ? BITOSCOPE_ERROR : BITOSCOPE_OK;
+    if (bitoscope_decode_error(in) != nullptr) return BITOSCOPE_ERROR;
+    if (end || *count == 0) return BITOSCOPE_NONE;
+    const bitoscope_line_change& last = out[*count - 1];
+    *from = env.stopped_at.value_or(last.at + 1);
+    *previous = env.stopped_at ? env.stopped_levels : last.after;
+    return BITOSCOPE_OK;
   } catch (...) {
     (void)bitoscope_fail_decode(in, "sig.changes: out of memory");
     return BITOSCOPE_ERROR;

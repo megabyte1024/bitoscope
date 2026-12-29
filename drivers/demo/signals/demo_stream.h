@@ -9,6 +9,7 @@
 #include <cstring>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <span>
 #include <string>
 #include <vector>
@@ -54,8 +55,7 @@ class DemoStream {
       return std::unexpected("channel mask selects no channels");
     }
     if (chunk_samples == 0 || chunk_samples % 8 != 0) {
-      return std::unexpected("chunk size must be nonzero multiple of 8 samples, got " +
-                              std::to_string(chunk_samples));
+      return std::unexpected(std::format("chunk size must be nonzero multiple of 8 samples, got {}", chunk_samples));
     }
     auto frame = renderDemoFrame(sample_rate_hz);
     if (!frame.has_value()) {
@@ -103,13 +103,11 @@ class DemoStream {
 
   std::expected<void, std::string> writeNext(uint64_t num_samples, std::span<uint8_t> out) {
     if (num_samples == 0 || num_samples % 8 != 0) {
-      return std::unexpected("chunk is nonzero multiple of 8 samples, got " +
-                             std::to_string(num_samples));
+      return std::unexpected(std::format("chunk is nonzero multiple of 8 samples, got {}", num_samples));
     }
     if (out.size() != payloadBytes(num_samples)) {
-      return std::unexpected(std::to_string(num_samples) + " samples take " +
-                             std::to_string(payloadBytes(num_samples)) + " bytes, but span holds " +
-                             std::to_string(out.size()));
+      return std::unexpected(std::format("{} samples take {} bytes, but span holds {}", num_samples,
+                                         payloadBytes(num_samples), out.size()));
     }
     copyOut(num_samples, out);
     return {};

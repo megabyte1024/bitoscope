@@ -23,7 +23,7 @@ std::expected<void, std::string> inflateChunk(std::span<const uint8_t> stored, b
   }
   if (stored.empty() || stored.size() > (std::numeric_limits<uLong>::max)() ||
       out.size() > (std::numeric_limits<uLongf>::max)()) {
-    return std::unexpected("deflated chunk has an unusable size");
+    return std::unexpected("deflated chunk has unusable size");
   }
   uLongf produced = static_cast<uLongf>(out.size());
   const int status = uncompress(out.data(), &produced, stored.data(), static_cast<uLong>(stored.size()));

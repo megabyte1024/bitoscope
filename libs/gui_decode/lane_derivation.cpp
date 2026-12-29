@@ -10,6 +10,7 @@
 namespace bitoscope::gui_decode {
 
 namespace decode = bitoscope::decode;
+namespace ag = bitoscope::annotation_groups;
 namespace wv = bitoscope::waveform_view;
 
 LaneDerivation laneDerivation(const ShownResult& shown, const decode::SignalView* capture, bool showDerived) {
@@ -25,7 +26,7 @@ LaneDerivation laneDerivation(const ShownResult& shown, const decode::SignalView
     return out;
   }
   if (shown.annotations == nullptr) return out;
-  const wv::AnnotationGroups& groups = shown.annotations->groups();
+  const ag::AnnotationGroups& groups = shown.annotations->groups();
   for (const DerivedRow& row : shown.derivation.derived) {
     if (!row.rule) {
       out.notes.emplace_back(row.source.row, row.rule.error());
@@ -58,7 +59,7 @@ LaneDerivation laneDerivation(const ShownResult& shown, const decode::SignalView
 
 wv::DecoderVisibility laneVisibility(const LaneDerivation& lane) {
   wv::DecoderVisibility out;
-  for (const wv::RowClass& rowClass : lane.switchedOff) out.hiddenClasses.insert(rowClass);
+  for (const ag::RowClass& rowClass : lane.switchedOff) out.hiddenClasses.insert(rowClass);
   return out;
 }
 

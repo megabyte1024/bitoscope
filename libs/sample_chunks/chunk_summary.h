@@ -50,25 +50,9 @@ inline uint64_t ChunkGapTracker::observe(uint64_t first_sample_index, uint64_t n
   }
   total_missing_ = missing > kMax - total_missing_ ? kMax : total_missing_ + missing;
 
-  // WHY: Saturating, so a chunk claiming to run past the top of the range cannot wrap and fake a huge gap.
   expected_next_index_ = num_samples > kMax - first_sample_index ? kMax : first_sample_index + num_samples;
   have_expected_ = true;
   return missing;
-}
-
-inline std::string formatChunkSummary(std::string_view driver_device_id, const ChunkSummary& summary) {
-  const std::string rate = summary.sample_rate_milli_hz % 1000 == 0
-                               ? std::to_string(summary.sample_rate_milli_hz / 1000) + " Hz"
-                               : std::to_string(summary.sample_rate_milli_hz) + " mHz";
-  std::string line = "[" + std::string(driver_device_id) + "] la.acquisition: " +
-                     std::to_string(summary.chunks) + " chunk(s), " +
-                     std::to_string(summary.samples) + " samples @ " + rate + " (last index " +
-                     std::to_string(summary.last_first_sample_index) + ")";
-  if (summary.missing_samples > 0) {
-    line += ", " + std::to_string(summary.missing_samples) + " samples MISSING (" +
-            std::to_string(summary.total_missing_samples) + " in total)";
-  }
-  return line;
 }
 
 }

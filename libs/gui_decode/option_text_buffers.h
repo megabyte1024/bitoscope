@@ -22,6 +22,13 @@ using OptionTextBuffers = std::map<std::string, OptionTextBuffer, std::less<>>;
 OptionTextBuffer& optionTextBuffer(OptionTextBuffers& buffers, std::span<const DecoderConfig> configs,
                                    std::size_t index, std::string_view option, std::string_view value);
 
-void pruneOptionTextBuffers(OptionTextBuffers& buffers, std::span<const DecoderConfig> configs);
+std::string optionFieldName(const DecoderConfig& config, std::string_view option);
+
+bool ofDecoderInUse(std::string_view fieldName, std::span<const DecoderConfig> configs);
+
+template <typename Text>
+void pruneOptionTexts(std::map<std::string, Text, std::less<>>& texts, std::span<const DecoderConfig> configs) {
+  std::erase_if(texts, [&](const auto& entry) { return !ofDecoderInUse(entry.first, configs); });
+}
 
 }

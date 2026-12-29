@@ -4,19 +4,16 @@
 
 #include "decoder_plugin_set.h"
 
+#include <format>
 #include <system_error>
 
-#include "cli_decoder_plugins.h"
+#include "decoder_launch.h"
+#include "path_text.h"
 #include "plugin_process.h"
 
 namespace bitoscope::gui_decode {
 
 namespace {
-
-std::string pathText(const std::filesystem::path& path) {
-  const std::u8string text = path.u8string();
-  return std::string(reinterpret_cast<const char*>(text.data()), text.size());
-}
 
 std::string joined(const std::vector<std::string>& names) {
   std::string out;
@@ -30,7 +27,7 @@ std::string joined(const std::vector<std::string>& names) {
 }
 
 std::filesystem::path guiDecoderDirectory(const std::filesystem::path& gui_executable) {
-  return cli::defaultDecoderDirectory(gui_executable);
+  return decoder_host::defaultDecoderDirectory(gui_executable);
 }
 
 DecoderDirectory readDecoderDirectory(const std::filesystem::path& directory) {
@@ -44,26 +41,28 @@ DecoderDirectory readDecoderDirectory(const std::filesystem::path& directory) {
 
 DecoderPluginSelection selectDecoderPlugins(const DecoderDirectory& directory, std::span<const std::string> names) {
   DecoderPluginSelection selection;
-  const std::string where = pathText(directory.path);
+  const std::string where = display_text::pathText(directory.path);
   if (!directory.exists) {
-    selection.problems.push_back("decoder directory " + where + " does not exist; no decoders are available");
+    selection.problems.push_back(std::format("decoder directory {} does not exist; no decoders are available", where));
     return selection;
   }
   if (directory.executables.empty()) {
-    selection.problems.push_back("no decoder plugins in " + where + "; no decoders are available");
+    selection.problems.push_back(std::format("no decoder plugins in {}; no decoders are available", where));
     return selection;
   }
   std::vector<std::string> there;
   there.reserve(directory.executables.size());
-  for (const std::filesystem::path& executable : directory.executables) there.push_back(pathText(executable.stem()));
+  for (const std::filesystem::path& executable : directory.executables) {
+    there.push_back(display_text::pathText(executable.stem()));
+  }
   for (const std::string& name : names) {
     size_t found = there.size();
     for (size_t i = 0; i < there.size(); ++i) {
       if (there[i] == name) found = i;
     }
     if (found == there.size()) {
-      selection.problems.push_back("decoder plugin '" + name + "' is not in " + where +
-                                   "; its decoders are not available (there: " + joined(there) + ")");
+      selection.problems.push_back(std::format("decoder plugin '{}' is not in {}; its decoders are not available "
+                                               "(there: {})", name, where, joined(there)));
     } else {
       selection.executables.push_back(directory.executables[found]);
     }
@@ -72,13 +71,12 @@ DecoderPluginSelection selectDecoderPlugins(const DecoderDirectory& directory, s
 }
 
 std::string pluginNotStartedText(std::string_view plugin, std::string_view reason) {
-  return "decoder plugin '" + std::string(plugin) + "' did not start: " + std::string(reason) +
-         "; its decoders are not available";
+  return std::format("decoder plugin '{}' did not start: {}; its decoders are not available", plugin, reason);
 }
 
 std::string decoderIgnoredText(std::string_view decoder, std::string_view plugin, std::string_view kept_plugin) {
-  return "decoder '" + std::string(decoder) + "' of plugin '" + std::string(plugin) + "' is ignored: plugin '" +
-         std::string(kept_plugin) + "' declares it already";
+  return std::format("decoder '{}' of plugin '{}' is ignored: plugin '{}' declares it already", decoder, plugin,
+                     kept_plugin);
 }
 
 }

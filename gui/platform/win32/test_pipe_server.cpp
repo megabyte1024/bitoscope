@@ -42,7 +42,7 @@ std::wstring currentUserOnlySddl(std::string& error) {
     if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid, &sidText)) {
       error = std::format("ConvertSidToStringSid failed ({})", GetLastError());
     } else {
-      sddl = std::wstring(L"D:P(A;;GA;;;") + sidText + L")";
+      sddl = std::format(L"D:P(A;;GA;;;{})", sidText);
       LocalFree(sidText);
     }
   }
@@ -72,7 +72,7 @@ bool TestPipeServer::start(std::string& error) {
   attributes.lpSecurityDescriptor = descriptor;
   attributes.bInheritHandle = FALSE;
 
-  const std::wstring path = L"\\\\.\\pipe\\" + std::wstring(pipeName_.begin(), pipeName_.end());
+  const std::wstring path = std::format(L"\\\\.\\pipe\\{}", std::wstring(pipeName_.begin(), pipeName_.end()));
   pipe_ = CreateNamedPipeW(path.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
                            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536,
                            65536, 0, &attributes);
@@ -94,7 +94,6 @@ void TestPipeServer::stop() {
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
   stopping_ = true;
-  // WHY: Cancel I/O in a loop: the thread may be blocked in ConnectNamedPipe or ReadFile, or about to be.
   while (!finished_) {
     CancelSynchronousIo(thread_.native_handle());
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -124,7 +123,7 @@ void TestPipeServer::run() {
 }
 
 bool TestPipeServer::writeLine(const std::string& line) {
-  const std::string bytes = line + "\n";
+  const std::string bytes = std::format("{}\n", line);
   DWORD written = 0;
   return WriteFile(pipe_, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) &&
          written == bytes.size();

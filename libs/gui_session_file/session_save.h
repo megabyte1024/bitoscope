@@ -19,10 +19,10 @@
 #include <capture_writer.h>
 #include <color_choice.h>
 #include <cursors.h>
-#include <ipc_messages.h>
-#include <ipc_properties.h>
+#include <edits_in_file.h>
 #include <lane_order.h>
 #include <marker_list.h>
+#include <whole_file.h>
 
 namespace bitoscope::gui_session_file {
 
@@ -77,21 +77,46 @@ DecoderUpdate decoderSetupForUpdate(std::span<const std::pair<std::string, std::
                                     std::span<const std::string> loadedPresentation = {},
                                     std::span<const capture::DecoderVersions> loadedVersions = {});
 
-std::expected<void, std::string> updateSessionDecoders(const std::filesystem::path& path,
-                                                        std::uint32_t deviceIndex, const DecoderUpdate& update);
+struct InPlaceResult {
+  enum class End { Saved, FileGone, HoldsOther, ChangedMeanwhile, Failed };
+  End end = End::Saved;
+  std::string why{};
+  capture::EditsInFile edits{};
+};
+
+InPlaceResult saveInPlace(const gui_capture::KnownFile& file, const gui_capture::CaptureOutcome& kept,
+                          const SaveView& view, const std::optional<DecoderUpdate>& decoders,
+                          whole_file::Existing existingEdits = whole_file::Existing::Keep);
+
+capture::ViewState viewStateOf(const SaveView& view);
 
 std::expected<capture::CaptureMetadata, std::string> captureMetadataFor(const gui_capture::CaptureOutcome& kept,
                                                                         const SaveView& view);
 
-std::vector<capture::SavedProperty> savedDeviceProperties(std::span<const ipc::props::PropertyValue> sent,
-                                                          const ipc::DeviceInfo& device);
+std::expected<capture::EditsInFile, whole_file::NotWritten> writeSessionFile(
+  const std::filesystem::path& path, const gui_capture::CaptureOutcome& kept, const capture::CaptureMetadata& metadata,
+  whole_file::Existing existing = whole_file::Existing::Keep);
 
-std::expected<void, std::string> writeSessionFile(const std::filesystem::path& path,
-                                                  const gui_capture::CaptureOutcome& kept,
-                                                  const capture::CaptureMetadata& metadata, std::uint32_t gzipLevel = 6);
+struct SaveTarget {
+  std::filesystem::path path;
+  std::optional<std::uint64_t> numberedAfter{};
+  whole_file::Existing existing = whole_file::Existing::Keep;
+  std::string newFolder{};
+};
 
-std::expected<void, std::string> updateSessionView(const std::filesystem::path& path,
-                                                    std::uint32_t deviceIndex, const SaveView& view);
+struct SavedFile {
+  std::filesystem::path path;
+  std::uint64_t number = 0;
+  capture::EditsInFile edits{};
+};
+
+std::expected<SavedFile, whole_file::NotWritten> writeSession(const SaveTarget& target,
+                                                              const gui_capture::CaptureOutcome& kept,
+                                                              const capture::CaptureMetadata& metadata);
+
+SaveTarget nextOfRow(const SaveTarget& last, const SavedFile& saved);
+
+std::filesystem::path dialogFolderAfter(const SavedFile& saved, const std::filesystem::path& chosenBefore);
 
 struct CivilTime {
   int year = 1970;
@@ -99,11 +124,16 @@ struct CivilTime {
   int day = 1;
   int hour = 0;
   int minute = 0;
+  int second = 0;
   bool operator==(const CivilTime&) const = default;
 };
 
 CivilTime localCivilTime(std::chrono::system_clock::time_point when);
 
 std::string suggestedFileName(std::string_view sessionName, const CivilTime& when);
+
+std::string suggestedRunFileName(std::string_view sessionName);
+
+std::string folderOfRun(std::string_view chosenName, const CivilTime& when);
 
 }

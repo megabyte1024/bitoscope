@@ -39,7 +39,8 @@ bitoscope_property usbIntegerProperty(const char* id, const char* name, const ch
 const std::array<bitoscope_property, 2>& usbStreamPropertyList() {
   static const std::array<bitoscope_property, 2> list{
       usbIntegerProperty(BITOSCOPE_USB_TRANSFERS_PROPERTY, "USB transfers (0: automatic)",
-                         "USB transfers kept in flight while streaming; 0: automatic, about 0.5 s of data, 8 to 64; "
+                         "USB transfers kept in flight while streaming; 0: automatic, about 0.5 s of data (0.13 s if "
+                         "device has memory to send lost data again), 8 to 64, fewer if Linux limits USB memory; "
                          "diagnostic setting.",
                          0, kMaxUsbTransfers, 0),
       usbIntegerProperty(BITOSCOPE_USB_TRANSFER_KIB_PROPERTY, "USB transfer size (KiB, 0: automatic)",

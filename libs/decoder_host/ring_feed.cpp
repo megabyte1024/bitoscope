@@ -6,15 +6,20 @@
 
 #include <algorithm>
 #include <array>
+#include <format>
 #include <new>
 #include <optional>
 #include <span>
 #include <utility>
 
+#include "numbers_as_text.h"
 #include "pyramid.h"
 #include "raw_buffer_signal_view.h"
+#include "triggered_window.h"
 
 namespace bitoscope::decoder_host {
+
+using display_text::withThousands;
 
 namespace {
 
@@ -25,12 +30,6 @@ std::unexpected<FeedError> feedError(FeedFailure kind, std::string message) {
   return std::unexpected(FeedError{kind, std::move(message)});
 }
 
-std::unexpected<FeedError> fromRing(const host::DecodeRingError& e) {
-  return feedError(e.kind == host::DecodeRingErrorKind::ConsumerClosed ? FeedFailure::ConsumerClosed : FeedFailure::Failed,
-                   e.message);
-}
-
-// WHY: A timed-out slice has delivered what it could (nextSample() says how much); the rest is written again.
 std::expected<void, FeedError> writePlanes(host::DecodeRingProducer& ring, std::span<const std::span<const uint8_t>> planes,
                                            uint64_t first_bit, uint64_t n, const StopFlag& stop) {
   uint64_t done = 0;
@@ -39,7 +38,9 @@ std::expected<void, FeedError> writePlanes(host::DecodeRingProducer& ring, std::
     const uint64_t before = ring.nextSample();
     auto written = ring.writePlanes(planes, first_bit + done, n - done, ring.ring().nowMs() + kFeedSliceMs);
     done += ring.nextSample() - before;
-    if (!written && written.error().kind != host::DecodeRingErrorKind::Timeout) return fromRing(written.error());
+    if (!written && written.error().kind != host::DecodeRingErrorKind::Timeout) {
+      return std::unexpected(feedErrorOf(written.error()));
+    }
   }
   return {};
 }
@@ -52,7 +53,9 @@ std::expected<void, FeedError> writeSkip(host::DecodeRingProducer& ring, uint32_
     const uint64_t before = ring.nextSample();
     auto written = ring.writeSkip(bytes, n, ring.ring().nowMs() + kFeedSliceMs);
     if (written) return {};
-    if (written.error().kind != host::DecodeRingErrorKind::Timeout) return fromRing(written.error());
+    if (written.error().kind != host::DecodeRingErrorKind::Timeout) {
+      return std::unexpected(feedErrorOf(written.error()));
+    }
     n -= ring.nextSample() - before;
   }
 }
@@ -65,9 +68,7 @@ class StoredCapture final : public GrowingCapture {
   const capture::CapturePlan& plan() const override { return buffer_.plan(); }
   bool hasPyramid() const override { return buffer_.hasPyramid(); }
   capture::CaptureExtent publishedExtent() const override { return extent_; }
-  std::span<const capture::IndexRecord> indexRange(uint64_t first, uint64_t end) const override {
-    return buffer_.indexRange(first, end);
-  }
+  std::optional<capture::IndexRecord> windowAt(uint64_t sample) const override { return buffer_.windowAt(sample); }
   std::expected<void, std::string> read(uint32_t channel, uint64_t first_byte, std::span<uint8_t> out) const override {
     return buffer_.read(channel, first_byte, out);
   }
@@ -181,16 +182,16 @@ class WindowFeed {
 
   std::expected<void, FeedError> allocate() {
     const auto bound = static_cast<uint32_t>(channels_.size());
-    const uint64_t window_bytes = (uint64_t{capture_.plan().samplesPerWindow()} + 7) / 8;
+    const uint64_t window_bytes = (uint64_t{capture_.plan().samplesPackedTogether()} + 7) / 8;
     try {
       if (options_.before_allocate) options_.before_allocate(AllocationSite::FeedPlanes, window_bytes * bound);
       planes_.assign(bound, std::vector<uint8_t>(static_cast<size_t>(window_bytes)));
       for (const auto& p : planes_) spans_.emplace_back(p);
       flats_.allocate();
     } catch (const std::bad_alloc&) {
-      return feedError(FeedFailure::OutOfMemory, "out of memory for samples of " + std::to_string(bound) +
-                                                     " bound channels (" + std::to_string(window_bytes * bound) +
-                                                     " bytes window)");
+      return feedError(FeedFailure::OutOfMemory, std::format("out of memory for samples of {} bound channels ({} "
+                                                             "bytes window)", bound,
+                                                             withThousands(window_bytes * bound)));
     }
     return {};
   }
@@ -210,28 +211,19 @@ class WindowFeed {
           continue;
         }
       }
-      const std::span<const capture::IndexRecord> records = capture_.indexRange(pos_, pos_ + 1);
-      if (records.empty()) {
-        return feedError(FeedFailure::Failed, "sample " + std::to_string(pos_) + " of capture is not stored");
+      const std::optional<capture::IndexRecord> window = capture_.windowAt(pos_);
+      if (!window) {
+        return feedError(FeedFailure::Failed, std::format("sample {} of capture is not stored", withThousands(pos_)));
       }
-      const capture::IndexRecord& window = records.front();
-      uint64_t piece_end = (std::min)(window.endSample(), end);
+      uint64_t piece_end = (std::min)(window->endSample(), end);
       if (flats_.usable()) {
         if (const auto next =
                 flats_.nextRunStart((pos_ + kBucket - 1) / kBucket, (piece_end + kBucket - 1) / kBucket)) {
           piece_end = (std::min)(piece_end, *next * kBucket);
         }
       }
-      if (loaded_ != window.first_sample_index) {
-        const uint64_t bytes = (uint64_t{window.num_samples} + 7) / 8;
-        for (uint32_t c = 0; c < channels_.size(); ++c) {
-          auto read = capture_.read(channels_[c], window.first_sample_index / 8,
-                                    std::span<uint8_t>(planes_[c]).first(static_cast<size_t>(bytes)));
-          if (!read) return feedError(FeedFailure::Failed, "capture could not be read: " + read.error());
-        }
-        loaded_ = window.first_sample_index;
-      }
-      if (auto written = writePlanes(ring, spans_, pos_ - window.first_sample_index, piece_end - pos_, stop);
+      if (auto loaded = load(*window); !loaded) return loaded;
+      if (auto written = writePlanes(ring, spans_, pos_ - window->first_sample_index, piece_end - pos_, stop);
           !written) {
         return written;
       }
@@ -241,13 +233,29 @@ class WindowFeed {
   }
 
  private:
+  std::expected<void, FeedError> load(const capture::IndexRecord& window) {
+    const uint32_t have = loaded_first_ == window.first_sample_index ? loaded_samples_ : 0;
+    if (have == window.num_samples) return {};
+    const size_t from = have / 8;
+    const size_t bytes = (size_t{window.num_samples} + 7) / 8 - from;
+    for (size_t c = 0; c < channels_.size(); ++c) {
+      auto read = capture_.read(channels_[c], window.first_sample_index / 8 + from,
+                                std::span<uint8_t>(planes_[c]).subspan(from, bytes));
+      if (!read) return feedError(FeedFailure::Failed, std::format("capture could not be read: {}", read.error()));
+    }
+    loaded_first_ = window.first_sample_index;
+    loaded_samples_ = window.num_samples;
+    return {};
+  }
+
   const GrowingCapture& capture_;
   const std::vector<uint32_t>& channels_;
   const CaptureFeedOptions& options_;
   FlatBuckets flats_;
   std::vector<std::vector<uint8_t>> planes_;
   std::vector<std::span<const uint8_t>> spans_;
-  uint64_t loaded_ = UINT64_MAX;
+  uint64_t loaded_first_ = UINT64_MAX;
+  uint32_t loaded_samples_ = 0;
   uint64_t pos_ = 0;
 };
 
@@ -272,14 +280,14 @@ std::expected<void, FeedError> feedGrowing(const GrowingCapture& capture, const 
     if (!stored) stored = end.stored();
     if (stored) {
       if (stored->first_sample != first) {
-        return feedError(FeedFailure::Failed, "capture's stored samples begin at sample " +
-                                                  std::to_string(stored->first_sample) +
-                                                  ", but its decode stream began at sample " + std::to_string(first));
+        return feedError(FeedFailure::Failed, std::format("capture's stored samples begin at sample {}, but its "
+                                                          "decode stream began at sample {}",
+                                                          withThousands(stored->first_sample), withThousands(first)));
       }
       if (first + stored->count < feed.position()) {
-        return feedError(FeedFailure::Failed, "decode stream holds " + std::to_string(feed.position() - first) +
-                                                  " samples of capture, but capture stored only " +
-                                                  std::to_string(stored->count));
+        return feedError(FeedFailure::Failed, std::format("decode stream holds {} samples of capture, but capture "
+                                                          "stored only {}", withThousands(feed.position() - first),
+                                                          withThousands(stored->count)));
       }
       return feed.feedTo(first + stored->count, ring, stop);
     }
@@ -293,13 +301,12 @@ std::expected<void, FeedError> feedGrowing(const GrowingCapture& capture, const 
 std::expected<void, std::string> checkChannels(const capture::CapturePlan& plan, const std::vector<uint32_t>& channels) {
   if (channels.empty()) return std::unexpected(std::string("decode job needs at least one bound channel"));
   if (channels.size() > decode::kMaxChannels) {
-    return std::unexpected("decode job binds at most " + std::to_string(decode::kMaxChannels) + " channels; " +
-                           std::to_string(channels.size()) + " were bound");
+    return std::unexpected(std::format("decode job binds at most {} channels; {} were bound", decode::kMaxChannels,
+                                       channels.size()));
   }
   for (const uint32_t c : channels) {
     if (c >= plan.channels()) {
-      return std::unexpected("channel " + std::to_string(c) + " is bound, but capture has " +
-                             std::to_string(plan.channels()) + " channels");
+      return std::unexpected(std::format("channel {} is bound, but capture has {} channels", c, plan.channels()));
     }
   }
   return {};
@@ -318,6 +325,31 @@ void setBits(std::vector<uint8_t>& plane, uint64_t from, uint64_t to) {
   }
 }
 
+}
+
+FeedError feedErrorOf(const host::DecodeRingError& error) {
+  const bool closed = error.kind == host::DecodeRingErrorKind::ConsumerClosed;
+  return {closed ? FeedFailure::ConsumerClosed : FeedFailure::Failed, error.message};
+}
+
+DecodeJobOptions withSlotsOfWindows(const DecodeJobOptions& usual, uint64_t samples_per_window) {
+  constexpr uint64_t kShortestSlotBytes = capture::kTriggeredWindowMinSamples / 8;
+  DecodeJobOptions job = usual;
+  job.slot_bytes_per_channel =
+      (std::min)(usual.slot_bytes_per_channel, (std::max)(samples_per_window / 64 * 8, kShortestSlotBytes));
+  job.slot_count =
+      static_cast<uint32_t>(usual.slot_count * usual.slot_bytes_per_channel / job.slot_bytes_per_channel);
+  return job;
+}
+
+SizedJob runningCaptureJob(const DecodeJobOptions& usual, uint64_t look_ahead_samples, uint64_t samples_per_window,
+                           uint32_t lines) {
+  if (look_ahead_samples != 0) return sizedFor(usual, look_ahead_samples);
+  DecodeJobOptions job = withSlotsOfWindows(usual, samples_per_window);
+  const uint64_t usual_memory = usual.slot_count * bulk_ring::layout::slotStride(usual.slot_bytes_per_channel * lines);
+  const uint64_t slots_in_it = usual_memory / bulk_ring::layout::slotStride(job.slot_bytes_per_channel * lines);
+  job.slot_count = static_cast<uint32_t>((std::min)(uint64_t{job.slot_count}, slots_in_it));
+  return {std::move(job), std::nullopt};
 }
 
 std::expected<FeedFunction, std::string> captureFeed(const capture::RawCaptureBuffer& buffer, capture::CaptureExtent extent,
@@ -361,9 +393,8 @@ FeedFunction viewFeed(const decode::SignalView& view, std::vector<uint32_t> chan
       planes.assign(bound, std::vector<uint8_t>(static_cast<size_t>(kChunk / 8)));
       for (const auto& p : planes) spans.emplace_back(p);
     } catch (const std::bad_alloc&) {
-      return feedError(FeedFailure::OutOfMemory, "out of memory for samples of " + std::to_string(bound) +
-                                                     " bound channels (" + std::to_string(kChunk / 8 * bound) +
-                                                     " bytes piece)");
+      return feedError(FeedFailure::OutOfMemory, std::format("out of memory for samples of {} bound channels ({} "
+                                                             "bytes piece)", bound, withThousands(kChunk / 8 * bound)));
     }
     for (uint32_t i = 0; i < bound; ++i) next_edge[i] = view.nextEdge(channels[i], 0, decode::EdgeKind::Any).value_or(count);
     for (uint64_t pos = 0; pos < count;) {
@@ -378,7 +409,6 @@ FeedFunction viewFeed(const decode::SignalView& view, std::vector<uint32_t> chan
           s = to;
         }
       }
-      // WHY: A view that could not read part of its capture answered none there: those planes are not samples; never feed.
       if (const std::string unread = view.readError(); !unread.empty()) return feedError(FeedFailure::Failed, unread);
       if (auto written = writePlanes(ring, spans, 0, n, stop); !written) return written;
       pos += n;

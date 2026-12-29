@@ -7,10 +7,16 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <climits>
 #include <cstdint>
 #include <format>
 #include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "open_session_files.h"
 #include "recent_files.h"
@@ -22,691 +28,407 @@ namespace bitoscope::gui_prefs {
 
 namespace {
 
-bool isJsonInteger(const nlohmann::json& value) {
-  return value.is_number_integer() || value.is_number_unsigned();
-}
+using nlohmann::json;
 
-std::string_view themeModeName(ThemeMode mode) {
-  switch (mode) {
-    case ThemeMode::System:
-      return "System";
-    case ThemeMode::Light:
-      return "Light";
-    case ThemeMode::Dark:
-      return "Dark";
-  }
-  return "System";
-}
+constexpr const char* kPercentEncoded = "percentEncoded";
 
-std::string_view propertiesSideName(PropertiesSide side) {
-  switch (side) {
-    case PropertiesSide::Left:
-      return "Left";
-    case PropertiesSide::Right:
-      return "Right";
-  }
-  return "Left";
-}
+bool isPlain(char c) { return c >= ' ' && c <= '~' && c != '%'; }
 
-std::string_view signalStyleName(SignalStyle style) {
-  switch (style) {
-    case SignalStyle::LevelColors:
-      return "levelColors";
-    case SignalStyle::ChannelColors:
-      return "channelColors";
-  }
-  return "levelColors";
-}
-
-std::string_view hexStyleName(decode::HexStyle style) {
-  switch (style) {
-    case decode::HexStyle::Bare:
-      return "bare";
-    case decode::HexStyle::Prefixed:
-      return "prefixed";
-    case decode::HexStyle::Suffixed:
-      return "suffixed";
-  }
-  return "suffixed";
-}
-
-std::string_view pinSideName(waveform_view::PinSide side) {
-  return side == waveform_view::PinSide::Top ? "top" : "bottom";
-}
-
-std::string_view fontChoiceName(FontChoice choice) {
-  switch (choice) {
-    case FontChoice::System:
-      return "System";
-    case FontChoice::GoogleSansFlex:
-      return "GoogleSansFlex";
-  }
-  return "System";
-}
-
-std::expected<WindowPlacement, std::string> parseWindowPlacement(const std::string& key,
-                                                                 const nlohmann::json& wp,
-                                                                 bool positionAllowed) {
-  if (!wp.is_object()) {
-    return std::unexpected(std::format("{}: must be object", key));
-  }
-  WindowPlacement placement;
-  const auto integer = [&wp, &key](const char* name, int32_t& out) -> std::optional<std::string> {
-    if (!wp.contains(name) || !isJsonInteger(wp.at(name))) {
-      return std::format("{}.{}: must be integer", key, name);
+std::string percentEncoded(std::string_view text) {
+  std::string out;
+  for (const char c : text) {
+    if (isPlain(c)) {
+      out.push_back(c);
+    } else {
+      out += std::format("%{:02X}", static_cast<unsigned char>(c));
     }
-    out = wp.at(name).get<int32_t>();
+  }
+  return out;
+}
+
+std::optional<std::string> percentDecoded(std::string_view text) {
+  std::string out;
+  while (!text.empty()) {
+    if (text.front() != '%') {
+      out.push_back(text.front());
+      text.remove_prefix(1);
+      continue;
+    }
+    unsigned byte = 0;
+    if (text.size() < 3 || std::from_chars(text.data() + 1, text.data() + 3, byte, 16).ptr != text.data() + 3) {
+      return std::nullopt;
+    }
+    out.push_back(static_cast<char>(byte));
+    text.remove_prefix(3);
+  }
+  return out;
+}
+
+json textJson(const std::string& text) {
+  const std::string stored = json(text).dump(-1, ' ', false, json::error_handler_t::replace);
+  if (json::parse(stored).get<std::string>() == text) return text;
+  return json::object({{kPercentEncoded, percentEncoded(text)}});
+}
+
+json textsJson(const std::vector<std::string>& texts) {
+  json out = json::array();
+  for (const std::string& text : texts) out.push_back(textJson(text));
+  return out;
+}
+
+std::optional<std::string> textOf(const json& value) {
+  if (value.is_string()) return value.get<std::string>();
+  if (!value.is_object() || value.size() != 1 || !value.contains(kPercentEncoded)) return std::nullopt;
+  const json& encoded = value.at(kPercentEncoded);
+  return encoded.is_string() ? percentDecoded(encoded.get_ref<const std::string&>()) : std::nullopt;
+}
+
+template <typename Value, std::size_t count>
+using Words = std::array<std::pair<Value, std::string_view>, count>;
+
+constexpr Words<ThemeMode, 3> kThemeModes{
+    {{ThemeMode::System, "System"}, {ThemeMode::Light, "Light"}, {ThemeMode::Dark, "Dark"}}};
+constexpr Words<PropertiesSide, 2> kPropertiesSides{{{PropertiesSide::Left, "Left"}, {PropertiesSide::Right, "Right"}}};
+constexpr Words<FontChoice, 2> kFontChoices{
+    {{FontChoice::System, "System"}, {FontChoice::GoogleSansFlex, "GoogleSansFlex"}}};
+constexpr Words<SignalStyle, 2> kSignalStyles{
+    {{SignalStyle::LevelColors, "levelColors"}, {SignalStyle::ChannelColors, "channelColors"}}};
+constexpr Words<decode::HexStyle, 3> kHexStyles{{{decode::HexStyle::Bare, "bare"},
+                                                 {decode::HexStyle::Prefixed, "prefixed"},
+                                                 {decode::HexStyle::Suffixed, "suffixed"}}};
+constexpr Words<waveform_view::PinSide, 2> kPinSides{
+    {{waveform_view::PinSide::Top, "top"}, {waveform_view::PinSide::Bottom, "bottom"}}};
+constexpr Words<UnsavedCapturePolicy, 2> kUnsavedPolicies{
+    {{UnsavedCapturePolicy::Ask, "ask"}, {UnsavedCapturePolicy::DontSave, "dontSave"}}};
+constexpr Words<gui_session::PropertiesView, 3> kPropertiesViews{{{gui_session::PropertiesView::Device, "device"},
+                                                                  {gui_session::PropertiesView::Decoders, "decoders"},
+                                                                  {gui_session::PropertiesView::Trigger, "trigger"}}};
+constexpr Words<WindowSystem, 4> kWindowSystems{{{WindowSystem::Win32, "win32"},
+                                                 {WindowSystem::X11, "x11"},
+                                                 {WindowSystem::Wayland, "wayland"},
+                                                 {WindowSystem::Cocoa, "cocoa"}}};
+
+template <typename Value, std::size_t count>
+std::string wordOf(const Words<Value, count>& words, Value value) {
+  return std::string(std::ranges::find(words, value, &std::pair<Value, std::string_view>::first)->second);
+}
+
+template <typename Value, std::size_t count>
+std::optional<Value> valueOf(const Words<Value, count>& words, std::string_view word) {
+  const auto found = std::ranges::find(words, word, &std::pair<Value, std::string_view>::second);
+  return found == words.end() ? std::nullopt : std::optional(found->first);
+}
+
+class Fields {
+ public:
+  Fields(const json& object, std::string path, std::vector<std::string>* warnings)
+      : object_(object), path_(std::move(path)), warnings_(warnings) {}
+
+  void warn(std::string_view key, std::string_view text) const {
+    if (warnings_ != nullptr) warnings_->push_back(std::format("{}{}: {}", path_, key, text));
+  }
+  bool unreadable(std::string_view key, std::string_view why) const {
+    warn(key, std::format("{}, using default instead", why));
+    return false;
+  }
+
+  const json* find(std::string_view key) const {
+    const auto found = object_.find(key);
+    return found == object_.end() ? nullptr : &*found;
+  }
+
+  bool read(std::string_view key, bool& value) const {
+    const json* const stored = find(key);
+    if (stored == nullptr) return true;
+    if (!stored->is_boolean()) return unreadable(key, "must be boolean");
+    value = stored->get<bool>();
+    return true;
+  }
+  bool read(std::string_view key, std::string& value) const {
+    const json* const stored = find(key);
+    if (stored == nullptr) return true;
+    auto text = textOf(*stored);
+    if (!text) return unreadable(key, "must be string");
+    value = std::move(*text);
+    return true;
+  }
+  template <typename Value, std::size_t count, typename Target>
+  bool read(std::string_view key, const Words<Value, count>& words, Target& value) const {
+    const json* const stored = find(key);
+    if (stored == nullptr) return true;
+    if (!stored->is_string()) return unreadable(key, "must be string");
+    const auto known = valueOf(words, stored->get_ref<const std::string&>());
+    if (!known) return unreadable(key, std::format("unknown value '{}'", stored->get_ref<const std::string&>()));
+    value = *known;
+    return true;
+  }
+  std::optional<int64_t> integer(std::string_view key, int64_t least, int64_t most) const {
+    const json* const stored = find(key);
+    if (stored == nullptr) return std::nullopt;
+    const std::optional<int64_t> number = integerOf(*stored);
+    if (number && *number >= least && *number <= most) return number;
+    unreadable(key, least > 0 ? "must be positive integer in range" : "must be integer in range");
     return std::nullopt;
+  }
+  template <typename Clamp>
+  void readClamped(std::string_view key, int32_t& value, const Clamp& clamp) const {
+    const json* const stored = find(key);
+    if (stored == nullptr) return;
+    const std::optional<int64_t> number = integerOf(*stored);
+    if (!number) {
+      unreadable(key, "must be integer");
+      return;
+    }
+    value = clamp(*number);
+    if (value != *number) warn(key, std::format("{} is out of range or between two steps, using {} instead", *number, value));
+  }
+
+  bool needs(std::string_view key) const { return find(key) != nullptr || unreadable(key, "is missing"); }
+
+  std::optional<Fields> table(std::string_view key) const {
+    const json* const stored = find(key);
+    if (stored == nullptr) return std::nullopt;
+    if (!stored->is_object()) {
+      unreadable(key, "must be object");
+      return std::nullopt;
+    }
+    return Fields(*stored, std::format("{}{}.", path_, key), warnings_);
+  }
+
+  std::optional<std::vector<std::optional<std::string>>> list(std::string_view key) const {
+    const json* const stored = find(key);
+    if (stored == nullptr) return std::nullopt;
+    if (!stored->is_array()) {
+      unreadable(key, "must be array of strings");
+      return std::nullopt;
+    }
+    std::vector<std::optional<std::string>> texts;
+    for (const json& entry : *stored) texts.push_back(textOf(entry));
+    if (!std::ranges::all_of(texts, [](const auto& text) { return text.has_value(); })) {
+      warn(key, "entry that is not string is left out");
+    }
+    return texts;
+  }
+
+  const json& object() const { return object_; }
+
+ private:
+  static std::optional<int64_t> integerOf(const json& value) {
+    if (value.is_number_unsigned()) {
+      return static_cast<int64_t>((std::min)(value.get<uint64_t>(), static_cast<uint64_t>(INT64_MAX)));
+    }
+    return value.is_number_integer() ? std::optional(value.get<int64_t>()) : std::nullopt;
+  }
+
+  const json& object_;
+  std::string path_;
+  std::vector<std::string>* warnings_;
+};
+
+void dropWhatNamesNoFile(const Fields& fields, std::string_view key, std::string& path) {
+  if (path.empty() || canNameFile(path)) return;
+  fields.unreadable(key, "names no file on this system");
+  path.clear();
+}
+
+std::optional<WindowPlacement> placementOf(const Fields& fields, WindowSystem system) {
+  const auto needed = [&fields](std::string_view key, int32_t least) {
+    return fields.needs(key) ? fields.integer(key, least, INT32_MAX) : std::nullopt;
   };
-
-  const bool hasX = wp.contains("x");
-  const bool hasY = wp.contains("y");
-  if (hasX || hasY) {
-    if (!positionAllowed) {
-      return std::unexpected(
-        std::format("{}: must not have position (this window system never reports one)", key));
+  WindowPlacement placement;
+  if (fields.find("x") != nullptr || fields.find("y") != nullptr) {
+    if (system != WindowSystem::Win32 && system != WindowSystem::X11) {
+      fields.unreadable("x", "this window system never reports position");
+      return std::nullopt;
     }
-    if (!hasX || !hasY) {
-      return std::unexpected(std::format("{}: must have both x and y or neither", key));
-    }
-    WindowPosition position;
-    if (auto problem = integer("x", position.x)) {
-      return std::unexpected(*problem);
-    }
-    if (auto problem = integer("y", position.y)) {
-      return std::unexpected(*problem);
-    }
-    placement.position = position;
+    const auto x = needed("x", INT32_MIN);
+    const auto y = x ? needed("y", INT32_MIN) : std::nullopt;
+    if (!y) return std::nullopt;
+    placement.position = WindowPosition{static_cast<int32_t>(*x), static_cast<int32_t>(*y)};
   }
-
-  if (auto problem = integer("width", placement.width)) {
-    return std::unexpected(*problem);
-  }
-  if (placement.width <= 0) {
-    return std::unexpected(std::format("{}.width: must be positive", key));
-  }
-  if (auto problem = integer("height", placement.height)) {
-    return std::unexpected(*problem);
-  }
-  if (placement.height <= 0) {
-    return std::unexpected(std::format("{}.height: must be positive", key));
-  }
-  if (!wp.contains("maximized") || !wp.at("maximized").is_boolean()) {
-    return std::unexpected(std::format("{}.maximized: must be boolean", key));
-  }
-  placement.maximized = wp.at("maximized").get<bool>();
+  const auto width = needed("width", 1);
+  const auto height = width ? needed("height", 1) : std::nullopt;
+  if (!height || !fields.needs("maximized") || !fields.read("maximized", placement.maximized)) return std::nullopt;
+  placement.width = static_cast<int32_t>(*width);
+  placement.height = static_cast<int32_t>(*height);
   return placement;
 }
 
-std::optional<WindowSystem> parseWindowSystemKey(const std::string& key) {
-  if (key == "win32") return WindowSystem::Win32;
-  if (key == "x11") return WindowSystem::X11;
-  if (key == "wayland") return WindowSystem::Wayland;
-  if (key == "cocoa") return WindowSystem::Cocoa;
-  return std::nullopt;
-}
-
-std::string_view windowSystemKey(WindowSystem system) {
-  switch (system) {
-    case WindowSystem::Win32:
-      return "win32";
-    case WindowSystem::X11:
-      return "x11";
-    case WindowSystem::Wayland:
-      return "wayland";
-    case WindowSystem::Cocoa:
-      return "cocoa";
+std::optional<gui_session::DeviceIdentity> deviceIdentityOf(const Fields& fields) {
+  gui_session::DeviceIdentity device;
+  for (const auto& [key, text] : {std::pair{"driver", &device.driver}, std::pair{"id", &device.id}}) {
+    if (!fields.needs(key) || !fields.read(key, *text)) return std::nullopt;
+    if (text->empty()) {
+      fields.unreadable(key, "must be non-empty string");
+      return std::nullopt;
+    }
   }
-  return "win32";
+  if (!fields.read("serialNumber", device.serialNumber)) return std::nullopt;
+  return device;
 }
 
-bool windowSystemPositionAllowed(WindowSystem system) {
-  return system == WindowSystem::Win32 || system == WindowSystem::X11;
-}
-
-std::expected<SessionPanelState, std::string> parseSessionPanelState(
-  const std::string& name, const nlohmann::json& entry, std::vector<std::string>* warnings) {
-  const std::string field = "sessionPanelStates." + name;
-  if (!entry.is_object()) {
-    return std::unexpected(std::format("{}: must be object", field));
-  }
+SessionPanelState sessionPanelStateOf(const Fields& fields) {
   SessionPanelState state;
-  if (entry.contains("propertiesOpen")) {
-    if (!entry.at("propertiesOpen").is_boolean()) {
-      return std::unexpected(std::format("{}.propertiesOpen: must be boolean", field));
-    }
-    state.propertiesOpen = entry.at("propertiesOpen").get<bool>();
+  for (const auto& [key, flag] : {std::pair{"propertiesOpen", &state.propertiesOpen},
+                                  std::pair{"triggerFromFile", &state.triggerFromFile},
+                                  std::pair{"timingOpen", &state.timingOpen},
+                                  std::pair{"patternGraph", &state.patternGraph}}) {
+    fields.read(key, *flag);
   }
-  // WHY: Saved "generator" is a view once written by this GUI and since removed: it loads silently as Device,
-  // no warning.
-  if (entry.contains("propertiesView")) {
-    const auto& v = entry.at("propertiesView");
-    if (!v.is_string()) {
-      return std::unexpected(std::format("{}.propertiesView: must be string", field));
-    }
-    const std::string s = v.get<std::string>();
-    if (s == "device") {
-      state.propertiesView = gui_session::PropertiesView::Device;
-    } else if (s == "decoders") {
-      state.propertiesView = gui_session::PropertiesView::Decoders;
-    } else if (s == "generator") {
-      state.propertiesView = gui_session::PropertiesView::Device;
-    } else if (warnings != nullptr) {
-      warnings->push_back(
-        std::format("{}.propertiesView: unknown value '{}', using device instead", field, s));
-    }
+  fields.read("propertiesView", kPropertiesViews, state.propertiesView);
+  fields.read("lanePinSide", kPinSides, state.lanePinSide);
+  for (const auto& [key, size] : {std::pair{"propertiesWidth", &state.propertiesWidth},
+                                  std::pair{"timingHeight", &state.timingHeight}}) {
+    if (const auto stored = fields.integer(key, 1, INT32_MAX)) *size = static_cast<int32_t>(*stored);
   }
-  if (entry.contains("lanePinSide")) {
-    const auto& v = entry.at("lanePinSide");
-    if (!v.is_string()) {
-      return std::unexpected(std::format("{}.lanePinSide: must be string", field));
-    }
-    const std::string s = v.get<std::string>();
-    if (s == "top") {
-      state.lanePinSide = waveform_view::PinSide::Top;
-    } else if (s == "bottom") {
-      state.lanePinSide = waveform_view::PinSide::Bottom;
-    } else if (warnings != nullptr) {
-      warnings->push_back(std::format(
-        "{}.lanePinSide: unknown value '{}', following GUI-wide side instead", field, s));
-    }
+  for (const auto& [key, text] : {std::pair{"device", &state.device},
+                                  std::pair{"trigger", &state.trigger},
+                                  std::pair{"triggerPath", &state.triggerPath},
+                                  std::pair{"triggerFile", &state.triggerFile},
+                                  std::pair{"triggerLoaded", &state.triggerLoaded}}) {
+    fields.read(key, *text);
   }
-  if (entry.contains("propertiesWidth")) {
-    const auto& width = entry.at("propertiesWidth");
-    if (!isJsonInteger(width)) {
-      return std::unexpected(std::format("{}.propertiesWidth: must be integer", field));
-    }
-    const bool tooLarge = width.is_number_unsigned() &&
-                          width.get<std::uint64_t>() > static_cast<std::uint64_t>(INT32_MAX);
-    if (tooLarge || width.get<int64_t>() <= 0 || width.get<int64_t>() > INT32_MAX) {
-      return std::unexpected(
-        std::format("{}.propertiesWidth: must be positive 32-bit integer", field));
-    }
-    state.propertiesWidth = static_cast<int32_t>(width.get<int64_t>());
-  }
-  if (entry.contains("device")) {
-    if (!entry.at("device").is_string()) {
-      return std::unexpected(std::format("{}.device: must be string", field));
-    }
-    state.device = entry.at("device").get<std::string>();
-  }
-  if (entry.contains("deviceIdentity")) {
-    const std::string idField = field + ".deviceIdentity";
-    const auto& identity = entry.at("deviceIdentity");
-    if (!identity.is_object()) {
-      return std::unexpected(std::format("{}: must be object", idField));
-    }
-    gui_session::DeviceIdentity device;
-    for (auto [key, target] : {std::pair<const char*, std::string*>{"driver", &device.driver},
-                               std::pair<const char*, std::string*>{"id", &device.id}}) {
-      if (!identity.contains(key) || !identity.at(key).is_string() ||
-          identity.at(key).get<std::string>().empty()) {
-        return std::unexpected(std::format("{}.{}: must be non-empty string", idField, key));
-      }
-      *target = identity.at(key).get<std::string>();
-    }
-    if (identity.contains("serialNumber")) {
-      if (!identity.at("serialNumber").is_string()) {
-        return std::unexpected(std::format("{}.serialNumber: must be string", idField));
-      }
-      device.serialNumber = identity.at("serialNumber").get<std::string>();
-    }
-    state.deviceIdentity = std::move(device);
-  }
+  dropWhatNamesNoFile(fields, "triggerPath", state.triggerPath);
+  if (const auto identity = fields.table("deviceIdentity")) state.deviceIdentity = deviceIdentityOf(*identity);
   return state;
 }
 
+std::vector<std::string> onlyTexts(std::vector<std::optional<std::string>> list) {
+  std::vector<std::string> texts;
+  for (std::optional<std::string>& entry : list) {
+    if (entry) texts.push_back(std::move(*entry));
+  }
+  return texts;
 }
 
-std::expected<Preferences, std::string> parsePreferences(std::string_view json,
-                                                         std::vector<std::string>* warnings,
-                                                         LegacyPlacementTarget legacyPlacementTarget) {
-  if (json.empty()) {
-    return std::unexpected(std::string("JSON: empty document"));
+std::optional<std::size_t> selectedPlace(const Fields& fields, const std::vector<std::string>& files) {
+  const json* const stored = fields.find("selectedSessionFile");
+  if (stored == nullptr) return std::nullopt;
+  if (const auto selected = textOf(*stored)) {
+    const auto place = std::ranges::find(files, *selected);
+    if (place != files.end()) return static_cast<std::size_t>(place - files.begin());
+    fields.unreadable("selectedSessionFile", std::format("{} is not among openSessionFiles", *selected));
+    return std::nullopt;
   }
+  if (files.empty()) {
+    fields.unreadable("selectedSessionFile", "must be one of openSessionFiles");
+    return std::nullopt;
+  }
+  const auto place = fields.integer("selectedSessionFile", 0, static_cast<int64_t>(files.size()) - 1);
+  return place ? std::optional(static_cast<std::size_t>(*place)) : std::nullopt;
+}
 
-  const nlohmann::json::parser_callback_t noCallback = nullptr;
+std::expected<json, std::string> documentOf(std::string_view text) {
+  if (text.empty()) return std::unexpected(std::string("JSON: empty document"));
+  const json::parser_callback_t noCallback = nullptr;
   constexpr bool allowExceptions = false;
-  const nlohmann::json root = nlohmann::json::parse(json, noCallback, allowExceptions);
-  if (root.is_discarded()) {
-    return std::unexpected(std::string("JSON: malformed document"));
-  }
-  if (!root.is_object()) {
-    return std::unexpected(std::string("JSON: top level is not object"));
-  }
+  json root = json::parse(text, noCallback, allowExceptions);
+  if (root.is_discarded()) return std::unexpected(std::string("JSON: malformed document"));
+  if (!root.is_object()) return std::unexpected(std::string("JSON: top level is not object"));
+  return root;
+}
 
+}
+
+std::expected<Preferences, std::string> parsePreferences(std::string_view json, std::vector<std::string>* warnings) {
+  const auto document = documentOf(json);
+  if (!document) return std::unexpected(document.error());
+  const Fields root(*document, "", warnings);
   Preferences prefs;
 
-  if (root.contains("formatVersion")) {
-    const auto& v = root.at("formatVersion");
-    if (!isJsonInteger(v)) {
-      return std::unexpected(std::string("formatVersion: must be integer"));
-    }
-    const int64_t version = v.get<int64_t>();
-    if (version < 0) {
-      return std::unexpected(std::string("formatVersion: must not be negative"));
-    }
-    prefs.formatVersion = static_cast<int32_t>(version);
+  if (const auto version = root.integer("formatVersion", 0, INT32_MAX)) {
+    prefs.formatVersion = static_cast<int32_t>(*version);
   }
+  root.read("themeMode", kThemeModes, prefs.themeMode);
+  root.read("propertiesSide", kPropertiesSides, prefs.propertiesSide);
+  root.read("fontChoice", kFontChoices, prefs.fontChoice);
+  root.read("signalStyle", kSignalStyles, prefs.signalStyle);
+  root.read("hexStyle", kHexStyles, prefs.hexStyle);
+  root.read("lanePinSide", kPinSides, prefs.lanePinSide);
+  root.read("unsavedCapture", kUnsavedPolicies, prefs.unsavedCapture);
+  for (const auto& [key, flag] : {std::pair{"fullScreen", &prefs.fullScreen},
+                                  std::pair{"reduceIdleFrameRate", &prefs.reduceIdleFrameRate},
+                                  std::pair{"systemThemeDark", &prefs.systemThemeDark},
+                                  std::pair{"showBits", &prefs.showBits},
+                                  std::pair{"showByteValues", &prefs.showByteValues},
+                                  std::pair{"showPointerLine", &prefs.showPointerLine},
+                                  std::pair{"swapWheelZoomAndScroll", &prefs.swapWheelZoomAndScroll}}) {
+    root.read(key, *flag);
+  }
+  for (const auto& [key, text] : {std::pair{"systemCursorTheme", &prefs.systemCursorTheme},
+                                  std::pair{"lastFileFolder", &prefs.lastFileFolder},
+                                  std::pair{"language", &prefs.language},
+                                  std::pair{"dockingLayout", &prefs.dockingLayout}}) {
+    root.read(key, *text);
+  }
+  dropWhatNamesNoFile(root, "lastFileFolder", prefs.lastFileFolder);
+  if (const auto size = root.integer("systemCursorSize", 0, INT64_MAX)) {
+    prefs.systemCursorSize = static_cast<uint32_t>((std::min)(*size, int64_t{kSystemCursorSizeMax}));
+  }
+  if (const auto budget = root.integer("decoderMemoryBudgetMib", 0, INT64_MAX)) {
+    prefs.decoderMemoryBudgetMib = static_cast<uint64_t>(*budget);
+  }
+  root.readClamped("zoomPercent", prefs.zoomPercent, [](int64_t percent) {
+    return clampZoomPercent(static_cast<int32_t>(std::clamp(percent, int64_t{INT32_MIN}, int64_t{INT32_MAX})));
+  });
+  root.readClamped("laneNameWidthCentiEm", prefs.laneNameWidthCentiEm, clampLaneNameWidth);
+  root.readClamped("decoderPickerHeightCentiEm", prefs.decoderPickerHeightCentiEm, clampPickerHeightCentiEm);
 
-  if (root.contains("themeMode")) {
-    const auto& v = root.at("themeMode");
-    if (!v.is_string()) {
-      return std::unexpected(std::string("themeMode: must be string"));
-    }
-    const std::string s = v.get<std::string>();
-    if (s == "System") {
-      prefs.themeMode = ThemeMode::System;
-    } else if (s == "Light") {
-      prefs.themeMode = ThemeMode::Light;
-    } else if (s == "Dark") {
-      prefs.themeMode = ThemeMode::Dark;
-    } else {
-      return std::unexpected(std::format("themeMode: unknown value '{}'", s));
-    }
+  if (auto files = root.list("recentFiles")) prefs.recentFiles = normalizedRecentFiles(onlyTexts(std::move(*files)));
+  if (const auto files = root.list("openSessionFiles")) {
+    OpenSessionFiles read;
+    for (const std::optional<std::string>& file : *files) read.files.push_back(file.value_or(""));
+    read.selected = selectedPlace(root, read.files);
+    prefs.openSessionFiles = normalizedOpenSessionFiles(std::move(read));
   }
+  if (auto names = root.list("sessionPanels")) prefs.sessionPanels = onlyTexts(std::move(*names));
 
-  if (root.contains("propertiesSide")) {
-    const auto& v = root.at("propertiesSide");
-    if (!v.is_string()) {
-      return std::unexpected(std::string("propertiesSide: must be string"));
-    }
-    const std::string s = v.get<std::string>();
-    if (s == "Left") {
-      prefs.propertiesSide = PropertiesSide::Left;
-    } else if (s == "Right") {
-      prefs.propertiesSide = PropertiesSide::Right;
-    } else {
-      return std::unexpected(std::format("propertiesSide: unknown value '{}'", s));
+  if (const auto placements = root.table("windowPlacements")) {
+    for (const auto& [system, key] : kWindowSystems) {
+      const auto fields = placements->table(key);
+      const auto placement = fields ? placementOf(*fields, system) : std::nullopt;
+      if (placement) prefs.windowPlacements[system] = *placement;
     }
   }
-
-  if (root.contains("fullScreen")) {
-    const auto& v = root.at("fullScreen");
-    if (!v.is_boolean()) {
-      return std::unexpected(std::string("fullScreen: must be boolean"));
-    }
-    prefs.fullScreen = v.get<bool>();
-  }
-
-  if (root.contains("reduceIdleFrameRate")) {
-    const auto& v = root.at("reduceIdleFrameRate");
-    if (!v.is_boolean()) {
-      return std::unexpected(std::string("reduceIdleFrameRate: must be boolean"));
-    }
-    prefs.reduceIdleFrameRate = v.get<bool>();
-  }
-
-  if (root.contains("fontChoice")) {
-    const auto& v = root.at("fontChoice");
-    if (!v.is_string()) {
-      return std::unexpected(std::string("fontChoice: must be string"));
-    }
-    const std::string s = v.get<std::string>();
-    if (s == "System") {
-      prefs.fontChoice = FontChoice::System;
-    } else if (s == "GoogleSansFlex") {
-      prefs.fontChoice = FontChoice::GoogleSansFlex;
-    } else {
-      return std::unexpected(std::format("fontChoice: unknown value '{}'", s));
+  if (const auto panels = root.table("toolPanels")) panels->read("logOpen", prefs.toolPanels.logOpen);
+  if (const auto states = root.table("sessionPanelStates")) {
+    for (const auto& entry : states->object().items()) {
+      const auto fields = states->table(entry.key());
+      prefs.sessionPanelStates.emplace(entry.key(), fields ? sessionPanelStateOf(*fields) : SessionPanelState{});
     }
   }
-
-  if (root.contains("signalStyle")) {
-    const auto& v = root.at("signalStyle");
-    if (!v.is_string()) {
-      return std::unexpected(std::string("signalStyle: must be string"));
-    }
-    const std::string s = v.get<std::string>();
-    if (s == "levelColors") {
-      prefs.signalStyle = SignalStyle::LevelColors;
-    } else if (s == "channelColors") {
-      prefs.signalStyle = SignalStyle::ChannelColors;
-    } else if (warnings != nullptr) {
-      warnings->push_back(
-        std::format("signalStyle: unknown value '{}', using levelColors instead", s));
-    }
-  }
-
-  if (root.contains("hexStyle")) {
-    const auto& v = root.at("hexStyle");
-    const std::string s = v.is_string() ? v.get<std::string>() : v.dump();
-    if (s == "bare") {
-      prefs.hexStyle = decode::HexStyle::Bare;
-    } else if (s == "prefixed") {
-      prefs.hexStyle = decode::HexStyle::Prefixed;
-    } else if (s == "suffixed") {
-      prefs.hexStyle = decode::HexStyle::Suffixed;
-    } else if (warnings != nullptr) {
-      warnings->push_back(std::format("hexStyle: unknown value '{}', using suffixed instead", s));
-    }
-  }
-  if (root.contains("showBits")) {
-    const auto& v = root.at("showBits");
-    if (v.is_boolean()) {
-      prefs.showBits = v.get<bool>();
-    } else if (warnings != nullptr) {
-      warnings->push_back(std::format("showBits: must be boolean, got {}, using true instead", v.dump()));
-    }
-  }
-  if (root.contains("showByteValues")) {
-    const auto& v = root.at("showByteValues");
-    if (v.is_boolean()) {
-      prefs.showByteValues = v.get<bool>();
-    } else if (warnings != nullptr) {
-      warnings->push_back(std::format("showByteValues: must be boolean, got {}, using true instead", v.dump()));
-    }
-  }
-  if (root.contains("showPointerLine")) {
-    const auto& v = root.at("showPointerLine");
-    if (v.is_boolean()) {
-      prefs.showPointerLine = v.get<bool>();
-    } else if (warnings != nullptr) {
-      warnings->push_back(std::format("showPointerLine: must be boolean, got {}, using true instead", v.dump()));
-    }
-  }
-  if (root.contains("swapWheelZoomAndScroll")) {
-    const auto& v = root.at("swapWheelZoomAndScroll");
-    if (v.is_boolean()) {
-      prefs.swapWheelZoomAndScroll = v.get<bool>();
-    } else if (warnings != nullptr) {
-      warnings->push_back(
-        std::format("swapWheelZoomAndScroll: must be boolean, got {}, using false instead", v.dump()));
-    }
-  }
-
-  if (root.contains("lanePinSide")) {
-    const auto& v = root.at("lanePinSide");
-    if (!v.is_string()) {
-      return std::unexpected(std::string("lanePinSide: must be string"));
-    }
-    const std::string s = v.get<std::string>();
-    if (s == "top") {
-      prefs.lanePinSide = waveform_view::PinSide::Top;
-    } else if (s == "bottom") {
-      prefs.lanePinSide = waveform_view::PinSide::Bottom;
-    } else if (warnings != nullptr) {
-      warnings->push_back(std::format("lanePinSide: unknown value '{}', using bottom instead", s));
-    }
-  }
-
-  if (root.contains("unsavedCapture")) {
-    const auto& v = root.at("unsavedCapture");
-    if (!v.is_string()) {
-      return std::unexpected(std::string("unsavedCapture: must be string"));
-    }
-    const std::string s = v.get<std::string>();
-    if (s == "ask") {
-      prefs.unsavedCapture = UnsavedCapturePolicy::Ask;
-    } else if (s == "dontSave") {
-      prefs.unsavedCapture = UnsavedCapturePolicy::DontSave;
-    } else if (warnings != nullptr) {
-      warnings->push_back(std::format("unsavedCapture: unknown value '{}', asking instead", s));
-    }
-  }
-
-  if (root.contains("recentFiles")) {
-    const auto& v = root.at("recentFiles");
-    if (!v.is_array()) {
-      if (warnings != nullptr) {
-        warnings->push_back("recentFiles: must be array of strings; recent files list starts empty");
-      }
-    } else {
-      std::vector<std::string> files;
-      bool dropped = false;
-      for (const auto& item : v) {
-        if (item.is_string()) {
-          files.push_back(item.get<std::string>());
-        } else {
-          dropped = true;
-        }
-      }
-      if (dropped && warnings != nullptr) {
-        warnings->push_back("recentFiles: entry that is not string was dropped");
-      }
-      prefs.recentFiles = normalizedRecentFiles(std::move(files));
-    }
-  }
-
-  // WHY: An entry that is not a string is dropped but still counts for the index, so the selection stays on its file.
-  if (root.contains("openSessionFiles")) {
-    const auto& v = root.at("openSessionFiles");
-    if (!v.is_array()) {
-      if (warnings != nullptr) {
-        warnings->push_back("openSessionFiles: must be array of strings; no session files are reopened");
-      }
-    } else {
-      OpenSessionFiles read;
-      bool dropped = false;
-      for (const auto& item : v) {
-        if (item.is_string()) {
-          read.files.push_back(item.get<std::string>());
-        } else {
-          read.files.emplace_back();
-          dropped = true;
-        }
-      }
-      if (dropped && warnings != nullptr) {
-        warnings->push_back("openSessionFiles: entry that is not string was dropped");
-      }
-      if (root.contains("selectedSessionFile")) {
-        const auto& s = root.at("selectedSessionFile");
-        if (!isJsonInteger(s)) {
-          if (warnings != nullptr) {
-            warnings->push_back("selectedSessionFile: must be integer; no session file is selected");
-          }
-        } else if (s.get<int64_t>() < 0 || s.get<int64_t>() >= static_cast<int64_t>(read.files.size())) {
-          if (warnings != nullptr) {
-            warnings->push_back(std::format("selectedSessionFile: {} is out of range; no session file is selected",
-                                            s.get<int64_t>()));
-          }
-        } else {
-          read.selected = static_cast<std::size_t>(s.get<int64_t>());
-        }
-      }
-      prefs.openSessionFiles = normalizedOpenSessionFiles(std::move(read));
-    }
-  }
-
-  if (root.contains("lastFileFolder")) {
-    const auto& v = root.at("lastFileFolder");
-    if (v.is_string()) {
-      prefs.lastFileFolder = v.get<std::string>();
-    } else if (warnings != nullptr) {
-      warnings->push_back("lastFileFolder: must be string; file dialogs start in their own default folder");
-    }
-  }
-
-  if (root.contains("language")) {
-    const auto& v = root.at("language");
-    if (!v.is_string()) {
-      return std::unexpected(std::string("language: must be string"));
-    }
-    prefs.language = v.get<std::string>();
-  }
-
-  // WHY: Process the legacy record before windowPlacements so an explicit entry there for the same key wins.
-  if (root.contains("windowPlacement")) {
-    constexpr bool positionAllowed = true;
-    auto placement = parseWindowPlacement("windowPlacement", root.at("windowPlacement"), positionAllowed);
-    if (!placement) {
-      if (warnings != nullptr) {
-        warnings->push_back(
-          std::format("{}; window opens at its default size and place", placement.error()));
-      }
-    } else if (legacyPlacementTarget == LegacyPlacementTarget::MapToWin32) {
-      prefs.windowPlacements[WindowSystem::Win32] = *placement;
-    } else if (warnings != nullptr) {
-      warnings->push_back(
-        "windowPlacement: dropped (older file's window placement does not say which window "
-        "system it belongs to); window opens at its default size and place");
-    }
-  }
-
-  if (root.contains("windowPlacements")) {
-    const auto& wps = root.at("windowPlacements");
-    if (!wps.is_object()) {
-      if (warnings != nullptr) {
-        warnings->push_back(std::string(
-          "windowPlacements: must be object; every window system's saved placement is "
-          "dropped"));
-      }
-    } else {
-      for (const auto& [key, entry] : wps.items()) {
-        const std::optional<WindowSystem> system = parseWindowSystemKey(key);
-        if (!system.has_value()) {
-          continue;
-        }
-        const std::string field = "windowPlacements." + key;
-        auto placement =
-          parseWindowPlacement(field, entry, windowSystemPositionAllowed(*system));
-        if (placement) {
-          prefs.windowPlacements[*system] = *placement;
-        } else if (warnings != nullptr) {
-          warnings->push_back(
-            std::format("{}; that window system's saved placement is dropped", placement.error()));
-        }
-      }
-    }
-  }
-
-  if (root.contains("toolPanels")) {
-    const auto& tp = root.at("toolPanels");
-    if (!tp.is_object()) {
-      return std::unexpected(std::string("toolPanels: must be object"));
-    }
-    if (tp.contains("logOpen")) {
-      if (!tp.at("logOpen").is_boolean()) {
-        return std::unexpected(std::string("toolPanels.logOpen: must be boolean"));
-      }
-      prefs.toolPanels.logOpen = tp.at("logOpen").get<bool>();
-    }
-  }
-
-  if (root.contains("sessionPanels")) {
-    const auto& sp = root.at("sessionPanels");
-    if (!sp.is_array()) {
-      return std::unexpected(std::string("sessionPanels: must be array of strings"));
-    }
-    std::vector<std::string> panels;
-    panels.reserve(sp.size());
-    for (const auto& item : sp) {
-      if (!item.is_string()) {
-        return std::unexpected(std::string("sessionPanels: must be array of strings"));
-      }
-      panels.push_back(item.get<std::string>());
-    }
-    prefs.sessionPanels = std::move(panels);
-  }
-
-  if (root.contains("sessionPanelStates")) {
-    const auto& states = root.at("sessionPanelStates");
-    if (!states.is_object()) {
-      return std::unexpected(std::string("sessionPanelStates: must be object"));
-    }
-    for (const auto& [name, entry] : states.items()) {
-      auto state = parseSessionPanelState(name, entry, warnings);
-      if (!state) {
-        return std::unexpected(state.error());
-      }
-      prefs.sessionPanelStates.emplace(name, std::move(*state));
-    }
-  }
-
-  if (root.contains("zoomPercent")) {
-    const auto& v = root.at("zoomPercent");
-    if (!isJsonInteger(v)) {
-      return std::unexpected(std::string("zoomPercent: must be integer"));
-    }
-    const int64_t raw = v.get<int64_t>();
-    const int32_t clampedRaw =
-        static_cast<int32_t>((std::min)(int64_t{INT32_MAX}, (std::max)(int64_t{INT32_MIN}, raw)));
-    const int32_t snapped = clampZoomPercent(clampedRaw);
-    if (snapped != raw && warnings != nullptr) {
-      warnings->push_back(std::format(
-        "zoomPercent: {} is out of range or not on 10% step, using {} instead", raw, snapped));
-    }
-    prefs.zoomPercent = snapped;
-  }
-
-  if (root.contains("laneNameWidthCentiEm")) {
-    const auto& v = root.at("laneNameWidthCentiEm");
-    if (!isJsonInteger(v)) {
-      if (warnings != nullptr) {
-        warnings->push_back("laneNameWidthCentiEm: must be integer; lane names take default width");
-      }
-    } else {
-      const int64_t raw = v.get<int64_t>();
-      prefs.laneNameWidthCentiEm = clampLaneNameWidth(raw);
-      if (prefs.laneNameWidthCentiEm != raw && warnings != nullptr) {
-        warnings->push_back(std::format("laneNameWidthCentiEm: {} is out of range, using {} instead", raw,
-                                        prefs.laneNameWidthCentiEm));
-      }
-    }
-  }
-
-  if (root.contains("decoderPickerHeightCentiEm")) {
-    const auto& v = root.at("decoderPickerHeightCentiEm");
-    if (!isJsonInteger(v)) {
-      if (warnings != nullptr) {
-        warnings->push_back("decoderPickerHeightCentiEm: must be integer; decoder list takes default height");
-      }
-    } else {
-      const int64_t raw = v.get<int64_t>();
-      prefs.decoderPickerHeightCentiEm = clampPickerHeightCentiEm(raw);
-      if (prefs.decoderPickerHeightCentiEm != raw && warnings != nullptr) {
-        warnings->push_back(std::format("decoderPickerHeightCentiEm: {} is out of range, using {} instead", raw,
-                                        prefs.decoderPickerHeightCentiEm));
-      }
-    }
-  }
-
-  if (root.contains("decoderMemoryBudgetMib")) {
-    const auto& v = root.at("decoderMemoryBudgetMib");
-    if (!isJsonInteger(v) || v.get<int64_t>() < 0) {
-      if (warnings != nullptr) {
-        warnings->push_back("decoderMemoryBudgetMib: must be whole number of MiB, 0 or more; budget stays automatic");
-      }
-    } else {
-      prefs.decoderMemoryBudgetMib = static_cast<uint64_t>(v.get<int64_t>());
-    }
-  }
-
-  if (root.contains("dockingLayout")) {
-    const auto& v = root.at("dockingLayout");
-    if (!v.is_string()) {
-      return std::unexpected(std::string("dockingLayout: must be string"));
-    }
-    prefs.dockingLayout = v.get<std::string>();
-  }
-
   return prefs;
 }
 
-std::string serializePreferences(const Preferences& preferences) {
-  nlohmann::json root;
+namespace {
+
+json jsonOf(const Preferences& preferences) {
+  json root;
 
   root["formatVersion"] = preferences.formatVersion;
-  root["themeMode"] = std::string(themeModeName(preferences.themeMode));
-  root["propertiesSide"] = std::string(propertiesSideName(preferences.propertiesSide));
+  root["themeMode"] = wordOf(kThemeModes, preferences.themeMode);
+  root["propertiesSide"] = wordOf(kPropertiesSides, preferences.propertiesSide);
   root["fullScreen"] = preferences.fullScreen;
   root["reduceIdleFrameRate"] = preferences.reduceIdleFrameRate;
-  root["fontChoice"] = std::string(fontChoiceName(preferences.fontChoice));
-  root["signalStyle"] = std::string(signalStyleName(preferences.signalStyle));
-  root["hexStyle"] = std::string(hexStyleName(preferences.hexStyle));
+  root["systemThemeDark"] = preferences.systemThemeDark;
+  root["systemCursorTheme"] = textJson(preferences.systemCursorTheme);
+  root["systemCursorSize"] = preferences.systemCursorSize;
+  root["fontChoice"] = wordOf(kFontChoices, preferences.fontChoice);
+  root["signalStyle"] = wordOf(kSignalStyles, preferences.signalStyle);
+  root["hexStyle"] = wordOf(kHexStyles, preferences.hexStyle);
   root["showBits"] = preferences.showBits;
   root["showByteValues"] = preferences.showByteValues;
   root["showPointerLine"] = preferences.showPointerLine;
   root["swapWheelZoomAndScroll"] = preferences.swapWheelZoomAndScroll;
-  root["lanePinSide"] = std::string(pinSideName(preferences.lanePinSide));
-  root["unsavedCapture"] = preferences.unsavedCapture == UnsavedCapturePolicy::DontSave ? "dontSave" : "ask";
-  root["recentFiles"] = preferences.recentFiles;
-  root["openSessionFiles"] = preferences.openSessionFiles.files;
-  if (preferences.openSessionFiles.selected.has_value()) {
-    root["selectedSessionFile"] = *preferences.openSessionFiles.selected;
+  root["lanePinSide"] = wordOf(kPinSides, preferences.lanePinSide);
+  root["unsavedCapture"] = wordOf(kUnsavedPolicies, preferences.unsavedCapture);
+  root["recentFiles"] = textsJson(preferences.recentFiles);
+  root["openSessionFiles"] = textsJson(preferences.openSessionFiles.files);
+  if (const auto selected = selectedOpenSessionFile(preferences.openSessionFiles)) {
+    root["selectedSessionFile"] = textJson(*selected);
   }
-  root["lastFileFolder"] = preferences.lastFileFolder;
-  root["language"] = preferences.language;
+  root["lastFileFolder"] = textJson(preferences.lastFileFolder);
+  root["language"] = textJson(preferences.language);
 
   if (!preferences.windowPlacements.empty()) {
     nlohmann::json placements = nlohmann::json::object();
@@ -716,7 +438,7 @@ std::string serializePreferences(const Preferences& preferences) {
         entry["x"] = p.position->x;
         entry["y"] = p.position->y;
       }
-      placements[std::string(windowSystemKey(system))] = std::move(entry);
+      placements[wordOf(kWindowSystems, system)] = std::move(entry);
     }
     root["windowPlacements"] = std::move(placements);
   }
@@ -725,38 +447,134 @@ std::string serializePreferences(const Preferences& preferences) {
       {"logOpen", preferences.toolPanels.logOpen},
   };
 
-  root["sessionPanels"] = preferences.sessionPanels;
+  root["sessionPanels"] = textsJson(preferences.sessionPanels);
   nlohmann::json states = nlohmann::json::object();
   for (const auto& [name, state] : preferences.sessionPanelStates) {
-    std::string propertiesView = "device";
-    if (state.propertiesView == gui_session::PropertiesView::Decoders) {
-      propertiesView = "decoders";
-    }
     nlohmann::json entry = {
         {"propertiesOpen", state.propertiesOpen},
-        {"propertiesView", propertiesView},
-        {"device", state.device}};
-    if (state.propertiesWidth.has_value()) {
-      entry["propertiesWidth"] = *state.propertiesWidth;
+        {"propertiesView", wordOf(kPropertiesViews, state.propertiesView)},
+        {"device", textJson(state.device)}};
+    for (const auto& [key, text] : {std::pair{"trigger", &state.trigger},
+                                    std::pair{"triggerPath", &state.triggerPath},
+                                    std::pair{"triggerFile", &state.triggerFile},
+                                    std::pair{"triggerLoaded", &state.triggerLoaded}}) {
+      if (!text->empty()) entry[key] = textJson(*text);
+    }
+    for (const auto& [key, flag] : {std::pair{"triggerFromFile", state.triggerFromFile},
+                                    std::pair{"timingOpen", state.timingOpen},
+                                    std::pair{"patternGraph", state.patternGraph}}) {
+      if (flag) entry[key] = true;
+    }
+    for (const auto& [key, size] : {std::pair{"propertiesWidth", state.propertiesWidth},
+                                    std::pair{"timingHeight", state.timingHeight}}) {
+      if (size) entry[key] = *size;
     }
     if (state.lanePinSide.has_value()) {
-      entry["lanePinSide"] = std::string(pinSideName(*state.lanePinSide));
+      entry["lanePinSide"] = wordOf(kPinSides, *state.lanePinSide);
     }
     if (state.deviceIdentity.has_value()) {
-      entry["deviceIdentity"] = {{"driver", state.deviceIdentity->driver},
-                                 {"id", state.deviceIdentity->id},
-                                 {"serialNumber", state.deviceIdentity->serialNumber}};
+      entry["deviceIdentity"] = {{"driver", textJson(state.deviceIdentity->driver)},
+                                 {"id", textJson(state.deviceIdentity->id)},
+                                 {"serialNumber", textJson(state.deviceIdentity->serialNumber)}};
     }
     states[name] = std::move(entry);
   }
   root["sessionPanelStates"] = std::move(states);
-  root["dockingLayout"] = preferences.dockingLayout;
+  root["dockingLayout"] = textJson(preferences.dockingLayout);
   root["zoomPercent"] = preferences.zoomPercent;
   root["laneNameWidthCentiEm"] = preferences.laneNameWidthCentiEm;
   root["decoderPickerHeightCentiEm"] = preferences.decoderPickerHeightCentiEm;
   root["decoderMemoryBudgetMib"] = preferences.decoderMemoryBudgetMib;
 
-  return root.dump();
+  return root;
+}
+
+std::string textOfDocument(const json& root) { return root.dump(-1, ' ', false, json::error_handler_t::replace); }
+
+json mergedList(const json& before, const json& now, const json& stored) {
+  const auto holds = [](const json& list, const json& entry) { return std::ranges::find(list, entry) != list.end(); };
+  std::vector<json> merged;
+  for (const json& entry : now) {
+    const bool takenOutByOther = holds(before, entry) && !holds(stored, entry);
+    if (!takenOutByOther) merged.push_back(entry);
+  }
+  auto place = merged.begin();
+  for (const json& entry : stored) {
+    const auto known = std::ranges::find(merged, entry);
+    if (known != merged.end()) {
+      place = known + 1;
+    } else if (!holds(before, entry)) {
+      place = merged.insert(place, entry) + 1;
+    }
+  }
+  return merged;
+}
+
+using Keys = std::vector<std::string_view>;
+
+const std::vector<Keys>& keysOfOneValue() {
+  static const std::vector<Keys> together{
+      {"trigger", "triggerPath", "triggerFromFile", "triggerFile", "triggerLoaded"},
+      {"device", "deviceIdentity"},
+      {"x", "y", "width", "height", "maximized"},
+  };
+  return together;
+}
+
+void take(const json& now, json& stored, std::string_view key) {
+  if (const auto value = now.find(key); value != now.end()) {
+    stored[key] = *value;
+  } else {
+    stored.erase(key);
+  }
+}
+
+bool isTable(const json& value) { return value.is_object() && !textOf(value); }
+
+void takeChange(const json& was, const json& value, json& kept);
+
+void takeChanges(const json& before, const json& now, json& stored) {
+  std::set<std::string> keys;
+  for (const json* side : {&before, &now}) {
+    for (const auto& entry : side->items()) keys.insert(entry.key());
+  }
+  for (const std::string& key : keys) {
+    const auto was = before.find(key);
+    const auto value = now.find(key);
+    if (was != before.end() && value != now.end() && *was == *value) continue;
+    const auto together = std::ranges::find_if(keysOfOneValue(), [&key](const Keys& one) { return std::ranges::contains(one, key); });
+    if (together != keysOfOneValue().end()) {
+      for (const std::string_view one : *together) take(now, stored, one);
+    } else if (value == now.end()) {
+      stored.erase(key);
+    } else {
+      takeChange(was == before.end() ? json() : *was, *value, stored[key]);
+    }
+  }
+}
+
+void takeChange(const json& was, const json& value, json& kept) {
+  if (value.is_array() && was.is_array() && kept.is_array()) {
+    kept = mergedList(was, value, kept);
+  } else if (isTable(value) && isTable(kept)) {
+    takeChanges(isTable(was) ? was : json::object(), value, kept);
+  } else {
+    kept = value;
+  }
+}
+
+}
+
+std::string serializePreferences(const Preferences& preferences) { return textOfDocument(jsonOf(preferences)); }
+
+std::expected<std::string, std::string> withChanges(std::string_view stored, const Preferences& before,
+                                                    const Preferences& now) {
+  auto document = documentOf(stored);
+  if (!document) return std::unexpected(document.error());
+  Preferences known = before;
+  for (const auto& [name, state] : now.sessionPanelStates) known.sessionPanelStates.try_emplace(name);
+  takeChanges(jsonOf(known), jsonOf(now), *document);
+  return textOfDocument(*document);
 }
 
 }

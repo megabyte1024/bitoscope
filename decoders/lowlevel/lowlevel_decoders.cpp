@@ -4,6 +4,8 @@
 
 #include "lowlevel_decoders.h"
 
+#include <format>
+
 #include "native_i2c.h"
 #include "native_spi.h"
 #include "native_uart.h"
@@ -12,7 +14,7 @@ namespace bitoscope::decoders_lowlevel {
 
 namespace {
 
-constexpr std::string_view kPluginVersion = "0.5.0";
+constexpr std::string_view kPluginVersion = "0.6.0";
 
 }
 
@@ -28,7 +30,7 @@ std::expected<void, std::string> addLowLevelDecoders(plugin::Decoders& decoders)
   decoders.setRunsScripts(false);
   for (const char* name : {"uart", "spi", "i2c"}) {
     if (!decoders.add(makeLowLevelDecoder(name))) {
-      return std::unexpected(std::string("SDK refused decoder '") + name + "'");
+      return std::unexpected(std::format("SDK refused decoder '{}'", name));
     }
   }
   return {};

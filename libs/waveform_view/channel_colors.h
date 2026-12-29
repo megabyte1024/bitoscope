@@ -22,8 +22,6 @@ inline constexpr uint32_t kChannelPaletteSize = 32;
 
 inline constexpr double kMinTraceContrast = 3.0;
 
-// WHY: kMinCableContrast is below kMinTraceContrast: saturated cable colours are told by hue, and a 3:1 floor
-// forced tones too dark.
 inline constexpr double kMinCableContrast = 2.0;
 
 inline constexpr double kMinTextContrast = 4.5;
@@ -47,8 +45,6 @@ bool channelNeedsOutline(uint32_t channel, bool dark);
 Rgb8 outlineColor(uint32_t channel, bool dark);
 
 Rgb8 textColorOn(Rgb8 fill);
-
-Rgb8 unselectedMarkColor(uint32_t channel, bool dark);
 
 Rgb8 laneBackground(uint32_t channel, bool dark);
 

@@ -47,6 +47,8 @@ void PanelDecodes::run(DecodeRun run) {
 
 void PanelDecodes::cancel() {
   run_ = DecodeRun{};
+  refused_.clear();
+  overBudget_.clear();
   live_.reset();
   tried_.reset();
 }
@@ -63,39 +65,53 @@ LiveStep PanelDecodes::follow(const LiveAttempt& attempt, bool allowed, const St
   tried_ = attempt.generation;
   auto capture = std::make_shared<LiveRunCapture>(decoder_host::sessionCapture(attempt.session), attempt.boundSamples);
   DecodeRun started = start(capture);
-  if (!started.runner) return step;
+  if (!started) return step;
   run_ = std::move(started);
   live_ = Live{attempt.generation, attempt.session, std::move(capture)};
   return LiveStep::Started;
 }
 
+bool PanelDecodes::nothingAccepted() const { return !refused_.empty() && refused_.size() == run_.decoders(); }
+
 bool PanelDecodes::captureEnded(const gc::CaptureOutcome& outcome) {
   if (!live_) return false;
-  if (liveJobAtEnd(outcome.kind) == LiveJobAtEnd::Cancel || outcome.session != live_->session) {
+  if (liveJobAtEnd(outcome.kind) == LiveJobAtEnd::Cancel || outcome.session != live_->session || nothingAccepted()) {
     cancel();
     return false;
   }
-  auto finished = runCaptureForOutcome(outcome);
   auto views = signalViewSourceForOutcome(outcome);
-  if (!finished || !views) {
+  if (!views) {
     cancel();
     return false;
   }
-  live_->endedShort = finished->extent.count < live_->capture->boundSamples();
-  live_->capture->keep(std::move(*finished), std::move(*views));
+  live_->ended = true;
+  live_->endedShort = outcome.extent.count < live_->capture->boundSamples();
+  live_->capture->keep(outcome.extent, std::move(*views));
   return true;
 }
 
+bool PanelDecodes::refused(std::uint64_t run, std::size_t position) {
+  if (run != run_.id()) return false;
+  refused_.insert(position);
+  return live_ && live_->ended && nothingAccepted();
+}
+
+void PanelDecodes::overBudget(std::uint64_t run, std::size_t position) {
+  if (run == run_.id()) overBudget_.insert(position);
+}
+
 bool PanelDecodes::decodeAgainAfterCapture(std::uint64_t run, std::size_t position) const {
-  if (!live_ || run != run_.id) return false;
-  return (live_->endedShort && run_.runner->readsGrowingCapture(position)) || run_.runner->ranOutOfBudget(position);
+  if (!live_ || run != run_.id()) return false;
+  return (live_->endedShort && run_.readsGrowingCapture(position)) || overBudget_.contains(position);
 }
 
 bitoscope::waveform_view::LaneCaptureMode PanelDecodes::laneCaptureMode(bool captureRunning, bool gateAllowed,
                                                                         std::optional<std::size_t> runPosition) const {
   using bitoscope::waveform_view::LaneCaptureMode;
   if (!captureRunning) return LaneCaptureMode::Ended;
-  if (live_ && runPosition && run_.runner->readsGrowingCapture(*runPosition)) return LaneCaptureMode::Live;
+  if (live_ && runPosition && run_.readsGrowingCapture(*runPosition) && !refused_.contains(*runPosition)) {
+    return LaneCaptureMode::Live;
+  }
   if (!gateAllowed || tried_) return LaneCaptureMode::StartsAtEnd;
   return LaneCaptureMode::Ended;
 }

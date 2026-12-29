@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <optional>
 #include <string>
 
@@ -37,16 +38,15 @@ struct DemoFacetConfig {
 
 inline std::expected<void, std::string> checkDemoConfig(const DemoFacetConfig& config) {
   if (config.chunk_samples != 0 && (config.chunk_samples % 8 != 0 || config.chunk_samples > kDemoMaxChunkSamples)) {
-    return std::unexpected("chunk_samples must be 0 (ring slot's worth) or multiple of 8 from 8 to " +
-                           std::to_string(kDemoMaxChunkSamples) + ", got " + std::to_string(config.chunk_samples));
+    return std::unexpected(std::format("chunk_samples must be 0 (ring slot's worth) or multiple of 8 from 8 to {}, "
+                                       "got {}", kDemoMaxChunkSamples, config.chunk_samples));
   }
   if (config.marker_at == 0 || config.marker_at > kMaxMarkerSample) {
-    return std::unexpected("marker_at must be sample from 1 to " + std::to_string(kMaxMarkerSample) + ", got " +
-                           std::to_string(config.marker_at));
+    return std::unexpected(std::format("marker_at must be sample from 1 to {}, got {}", kMaxMarkerSample,
+                                       config.marker_at));
   }
   if (config.marker_channel > 31) {
-    return std::unexpected("marker_channel must be channel from 0 to 31, got " +
-                           std::to_string(config.marker_channel));
+    return std::unexpected(std::format("marker_channel must be channel from 0 to 31, got {}", config.marker_channel));
   }
   return {};
 }
@@ -60,13 +60,6 @@ inline std::expected<std::optional<PatternMarker>, std::string> markerForCapture
   return std::optional<PatternMarker>{PatternMarker{config.marker_channel, config.marker_at}};
 }
 
-inline uint32_t resolveChunkSamples(const DemoFacetConfig& config, uint64_t sample_rate_hz,
-                                    uint32_t num_channels) {
-  return config.chunk_samples != 0
-             ? config.chunk_samples
-             : demoChunkSamples(sample_rate_hz, num_channels, config.encoding);
-}
-
 inline std::expected<uint32_t, std::string> ringChunkSamples(const DemoFacetConfig& config,
                                                              uint64_t sample_rate_hz,
                                                              uint64_t slot_payload_bytes,
@@ -76,9 +69,8 @@ inline std::expected<uint32_t, std::string> ringChunkSamples(const DemoFacetConf
                            ? slot_payload_bytes / channels * 8
                            : slot_payload_bytes / ((channels + 7) / 8) / 8 * 8;
   if (fit < 8) {
-    return std::unexpected("ring's slots of " + std::to_string(slot_payload_bytes) +
-                           " bytes cannot hold 8 samples of " + std::to_string(num_channels) +
-                           " channels");
+    return std::unexpected(std::format("ring's slots of {} bytes cannot hold 8 samples of {} channels",
+                                       slot_payload_bytes, num_channels));
   }
   uint64_t capped = fit < 0xFFFFFFF8ull ? fit : 0xFFFFFFF8ull;
   if (config.chunk_samples != 0) {

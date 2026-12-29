@@ -21,6 +21,13 @@ namespace bitoscope::decoder_host {
 
 inline constexpr uint64_t kFeedSliceMs = 50;
 
+FeedError feedErrorOf(const host::DecodeRingError& error);
+
+DecodeJobOptions withSlotsOfWindows(const DecodeJobOptions& usual, uint64_t samples_per_window);
+
+SizedJob runningCaptureJob(const DecodeJobOptions& usual, uint64_t look_ahead_samples, uint64_t samples_per_window,
+                           uint32_t lines);
+
 struct CaptureFeedOptions {
   uint64_t min_skip_samples = 4096;
   std::function<void(AllocationSite site, uint64_t bytes)> before_allocate;

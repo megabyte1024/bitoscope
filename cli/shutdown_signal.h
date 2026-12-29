@@ -37,8 +37,7 @@ class ShutdownSignal {
 
   static void request() { requested_.store(true, std::memory_order_release); }
 
-  // WHY: Hook runs inside signal handler before repeat signal ends process: must be async-signal-safe.
-  static void onGiveUp(void (*hook)()) { give_up_hook_.store(hook, std::memory_order_release); }
+  static void onGiveUp(void (*async_signal_safe_hook)()) { give_up_hook_.store(async_signal_safe_hook, std::memory_order_release); }
 
   static void reset() {
     requested_.store(false, std::memory_order_release);
@@ -55,14 +54,15 @@ class ShutdownSignal {
   }
 
  private:
+  static void rearmWhereRuntimeHasResetIt(int signal_number) { std::signal(signal_number, &ShutdownSignal::handler); }
+
   static void handler(int signal_number) {
     if (onSignal()) {
       std::signal(signal_number, SIG_DFL);
       std::raise(signal_number);
       return;
     }
-    // WHY: Some C runtimes reset disposition to default when handler runs: re-arm so second signal is recognized.
-    std::signal(signal_number, &ShutdownSignal::handler);
+    rearmWhereRuntimeHasResetIt(signal_number);
   }
 
   static_assert(std::atomic<bool>::is_always_lock_free && std::atomic<int>::is_always_lock_free &&

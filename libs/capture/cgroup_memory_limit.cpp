@@ -44,11 +44,22 @@ struct Controller {
   std::string_view base;
   std::array<std::string_view, 2> limits;
   std::string_view current;
+  std::string_view idle_file_cache;
   bool v1;
 };
 
-constexpr Controller kV2{"sys/fs/cgroup", {"memory.max", "memory.high"}, "memory.current", false};
-constexpr Controller kV1{"sys/fs/cgroup/memory", {"memory.limit_in_bytes", ""}, "memory.usage_in_bytes", true};
+constexpr Controller kV2{"sys/fs/cgroup", {"memory.max", "memory.high"}, "memory.current", "inactive_file", false};
+constexpr Controller kV1{"sys/fs/cgroup/memory", {"memory.limit_in_bytes", ""}, "memory.usage_in_bytes",
+                         "total_inactive_file", true};
+
+uint64_t idleFileCache(const fs::path& dir, const Controller& controller) {
+  std::ifstream in(dir / "memory.stat");
+  std::string name;
+  for (uint64_t bytes = 0; in >> name >> bytes;) {
+    if (name == controller.idle_file_cache) return bytes;
+  }
+  return 0;
+}
 
 std::optional<uint64_t> levelAvailable(const fs::path& dir, const Controller& controller) {
   std::optional<uint64_t> limit;
@@ -60,7 +71,8 @@ std::optional<uint64_t> levelAvailable(const fs::path& dir, const Controller& co
   if (!limit) return std::nullopt;
   const Reading current = readNumber(dir / std::string(controller.current), controller.v1);
   if (current.kind != Reading::Kind::Bytes) return std::nullopt;
-  return *limit > current.bytes ? *limit - current.bytes : 0;
+  const uint64_t used = current.bytes - (std::min)(current.bytes, idleFileCache(dir, controller));
+  return *limit > used ? *limit - used : 0;
 }
 
 std::optional<uint64_t> walkAncestors(const fs::path& root, const Controller& controller, std::string_view cgroup) {

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <format>
 #include <limits>
 
 #include "decoder_chain_config.h"
@@ -57,9 +58,9 @@ std::expected<bool, std::string> commitDecoderName(std::span<DecoderConfig> conf
   const std::string stored = storedInstanceId(name, config.decoderName());
   if (auto renamed = renameDecoder(configs, index, stored, registry); !renamed) {
     std::string message = renamed.error();
-    const std::string asked = "'" + stored + "'";
+    const std::string asked = std::format("'{}'", stored);
     if (const std::size_t at = message.find(asked); at != std::string::npos && stored != name) {
-      message.replace(at, asked.size(), "'" + std::string(name) + "'");
+      message.replace(at, asked.size(), std::format("'{}'", name));
     }
     return std::unexpected(std::move(message));
   }

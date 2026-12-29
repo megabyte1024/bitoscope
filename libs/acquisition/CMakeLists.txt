@@ -5,7 +5,7 @@ add_library(bitoscope_acquisition_ring_config STATIC
 )
 
 target_include_directories(bitoscope_acquisition_ring_config PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(bitoscope_acquisition_ring_config PRIVATE bitoscope_bulk_ring)
+target_link_libraries(bitoscope_acquisition_ring_config PRIVATE bitoscope_bulk_ring bitoscope_fixed_math)
 target_compile_features(bitoscope_acquisition_ring_config PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_acquisition_ring_config)
 
@@ -18,6 +18,7 @@ target_link_libraries(bitoscope_acquisition_host_ring PUBLIC
     bitoscope_bulk_ring
     bitoscope_acquisition_ring_config
 )
+target_link_libraries(bitoscope_acquisition_host_ring PRIVATE bitoscope_capture)
 target_compile_features(bitoscope_acquisition_host_ring PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_acquisition_host_ring)
 
@@ -39,6 +40,7 @@ find_package(Threads REQUIRED)
 
 add_library(bitoscope_acquisition STATIC
     acquisition.cpp
+    asked_decoders.cpp
     capture_planning.cpp
     ring_pump.cpp
     thread_name.cpp
@@ -58,7 +60,8 @@ target_link_libraries(bitoscope_acquisition PUBLIC
     bitoscope_capture_session
     Threads::Threads
 )
-target_link_libraries(bitoscope_acquisition PRIVATE bitoscope_display_text bitoscope_heap_trim)
+target_link_libraries(bitoscope_acquisition PRIVATE bitoscope_display_text bitoscope_heap_trim bitoscope_free_worker
+    bitoscope_fixed_math)
 target_compile_features(bitoscope_acquisition PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_acquisition)
 bitoscope_enable_pch(bitoscope_acquisition)

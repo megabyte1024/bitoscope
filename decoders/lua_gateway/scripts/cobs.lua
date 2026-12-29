@@ -107,7 +107,7 @@ end
 
 decoder {
   name = "cobs",
-  version = "0.5.0",
+  version = "0.6.0",
   inputs = {
     { name = "in", description = "encoded bytes", type = "words", width = 8, display = "Input" },
   },
@@ -120,15 +120,17 @@ decoder {
       carries = "cobs" },
   },
   classes = {
-    { id = CLASS_DATA, name = "", format = "hex", hex_digits = 2, role = "data" },
-    { id = CLASS_DELIMITER, name = "Delimiter", role = "stop" },
-    { id = CLASS_DELIMITER_INSIDE_BLOCK, name = "Delimiter inside block", format = "n_of_m_bytes", role = "error" },
-    { id = CLASS_PACKET_TRUNCATED, name = "Packet truncated", role = "error" },
-    { id = CLASS_DAMAGED_BYTE, name = "Damaged byte", role = "error" },
-    { id = CLASS_DAMAGED_PACKET, name = "Damaged packet", format = "decimal", role = "error" },
+    { id = CLASS_DATA, name = "", format = "hex", hex_digits = 2, role = "data", rows = { ROW_DATA } },
+    { id = CLASS_DELIMITER, name = "Delimiter", role = "stop", rows = { ROW_DATA } },
+    { id = CLASS_DELIMITER_INSIDE_BLOCK, name = "Delimiter inside block", format = "n_of_m_bytes", role = "error",
+        rows = { ROW_ERRORS } },
+    { id = CLASS_PACKET_TRUNCATED, name = "Packet truncated", role = "error", rows = { ROW_ERRORS } },
+    { id = CLASS_DAMAGED_BYTE, name = "Damaged byte", role = "error", rows = { ROW_ERRORS } },
+    { id = CLASS_DAMAGED_PACKET, name = "Damaged packet", format = "decimal", role = "error", rows = { ROW_ERRORS } },
   },
   rows = {
     { id = ROW_DATA, name = "Data" }, { id = ROW_ERRORS, name = "Errors" },
   },
+  told_late_rows = { ROW_ERRORS },
   decode = decode,
 }

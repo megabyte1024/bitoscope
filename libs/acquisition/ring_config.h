@@ -14,9 +14,11 @@ namespace bitoscope::acquisition {
 inline constexpr uint64_t kRingSlotMiB = 4;
 inline constexpr uint64_t kDefaultRingMiB = 256;
 inline constexpr uint32_t kMinRingSlots = 2;
+inline constexpr uint64_t kSmallestSlotBytes = uint64_t{64} * 1024;
+inline constexpr uint64_t kSlotStepBytes = 4096;
 inline constexpr uint32_t kMaxPackWorkers = 1024;
 inline constexpr uint32_t kMinPackWorkers = 2;
-inline constexpr uint64_t kPackWorkerBytesPerSecond = 1'000'000'000;
+inline constexpr uint64_t kPackWorkerBytesPerSecond = 200'000'000;
 
 struct RingGeometry {
   uint32_t slot_count = 0;
@@ -27,9 +29,14 @@ struct RingGeometry {
 
 std::expected<RingGeometry, std::string> ringGeometryForMiB(uint64_t mib);
 
+RingGeometry ringShrunkTo(const RingGeometry& asked, uint64_t payload_bytes);
+
+uint64_t ringBytesThatHold(uint64_t samples);
+
+uint64_t samplesInDriversPatience(uint64_t sample_rate_milli_hz);
+
 std::expected<uint64_t, std::string> ringMappingBytes(const RingGeometry& geometry);
 
-// WHY: Sum saturates instead of wrapping: too large a figure refuses the capture rather than holding back too little.
 std::expected<uint64_t, std::string> acquisitionHeldBackBytes(uint64_t capture_held_back,
                                                               const std::optional<RingGeometry>& ring);
 

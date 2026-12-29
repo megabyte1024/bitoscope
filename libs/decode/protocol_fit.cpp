@@ -30,7 +30,6 @@ std::optional<std::string> resolveOutputCarries(const Decoder& producer, const O
     if (spec->carries) return *spec->carries;
     if (!spec->carries_input) return std::string{};
     if (at == nullptr) return std::string{};
-    // WHY: An unconfigured producer yields nullopt, not empty text: what its pass-through carries is not yet knowable.
     if (!at->isConfigured()) return std::nullopt;
     const std::pair<const Decoder*, std::string> step{at, *spec->carries_input};
     if (std::find(followed.begin(), followed.end(), step) != followed.end()) return std::string{};

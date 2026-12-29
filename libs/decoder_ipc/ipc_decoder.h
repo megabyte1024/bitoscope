@@ -100,7 +100,6 @@ struct InputSpec {
   bool operator==(const InputSpec&) const = default;
 };
 
-// WHY: Unlike other enums here an unknown role is read as none, not kept: it only picks a colour.
 enum class AnnotationRole : uint16_t {
   none = 0,
   data = 1,
@@ -119,12 +118,15 @@ struct AnnotationClass {
   std::string name;
   ValueFormat format;
   AnnotationRole role = AnnotationRole::none;
+  std::vector<uint32_t> rows{};
   bool operator==(const AnnotationClass&) const = default;
 };
 
 struct Row {
   uint32_t id = 0;
   std::string name;
+  bool toldLate = false;
+  std::string requiresChannel{};
   bool operator==(const Row&) const = default;
 };
 
@@ -223,6 +225,7 @@ struct JobSetup {
   std::vector<std::string> outputs{};
   std::vector<InputBinding> inputs{};
   uint64_t progressStep = 0;
+  bool wantsTold = false;
   bool operator==(const JobSetup&) const = default;
 };
 
@@ -261,6 +264,7 @@ struct ItemFeed {
   std::string input;
   std::vector<StreamItem> items;
   bool last = false;
+  uint64_t told = 0;
   bool operator==(const ItemFeed&) const = default;
 };
 
@@ -316,11 +320,13 @@ struct DecoderEvent {
   uint64_t jobId = 0;
   std::variant<AnnotationBatch, DecodeEnded, ItemBatch, ItemsWanted, ByteValues> body;
   uint64_t settled = 0;
+  uint64_t told = 0;
   bool operator==(const DecoderEvent&) const = default;
 };
 
 struct CheckAnswer {
   uint64_t lookAheadSamples = 0;
+  std::optional<uint64_t> lateSamples{};
   bool operator==(const CheckAnswer&) const = default;
 };
 

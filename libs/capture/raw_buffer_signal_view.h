@@ -4,9 +4,6 @@
 
 #pragma once
 
-// WHY: Not thread-safe (mutable block cache): one view per thread.
-// level()/nextEdge() cannot return errors: check readError() when done reading.
-
 #include <bit>
 #include <cstdint>
 #include <cstring>
@@ -70,11 +67,11 @@ class RawBufferSignalView final : public decode::SignalView {
     RawBufferSignalView view;
     view.buffer_ = &buffer;
     view.extent_ = extent;
+    view.tail_ = tail;
     try {
       if (before_allocate) before_allocate(uint64_t{buffer.plan().channels()} * sizeof(Cached));
       view.cache_.assign(buffer.plan().channels(), Cached{});
-      const uint64_t max_window_bytes = (uint64_t{buffer.plan().samplesPerWindow()} + 7) / 8;
-      const uint64_t block_bytes = max_window_bytes + kWordOverlapBytes;
+      const uint64_t block_bytes = (uint64_t{buffer.plan().samplesPackedTogether()} + 7) / 8;
       for (Cached& c : view.cache_) {
         if (before_allocate) before_allocate(block_bytes);
         c.bytes.resize(static_cast<size_t>(block_bytes));
@@ -85,6 +82,10 @@ class RawBufferSignalView final : public decode::SignalView {
     }
     return view;
   }
+
+  const RawCaptureBuffer& buffer() const { return *buffer_; }
+  CaptureExtent extent() const { return extent_; }
+  ExtentTail tail() const { return tail_; }
 
   uint32_t channelCount() const override { return buffer_->plan().channels(); }
   uint64_t sampleCount() const override { return extent_.count; }
@@ -99,65 +100,31 @@ class RawBufferSignalView final : public decode::SignalView {
 
   std::string readError() const override { return read_error_; }
 
-  // WHY: Address BUFFER-relative: view sample i is not buffer byte i / 8 unless first_sample % 8 == 0.
-  std::optional<uint64_t> nextEdge(uint32_t channel, uint64_t from,
-                                   decode::EdgeKind edge) const override {
-    const uint64_t view_count = sampleCount();
-    if (failed() || channel >= channelCount() || from >= view_count || from + 1 >= view_count) {
+  std::optional<uint64_t> nextEdgeBefore(uint32_t channel, uint64_t from, decode::EdgeKind edge,
+                                         uint64_t limit) const override {
+    const uint64_t searched = (std::min)(limit, sampleCount());
+    if (failed() || channel >= channelCount() || from >= searched || from + 1 >= searched) {
       return std::nullopt;
     }
-    const uint64_t count = extent_.first_sample + view_count;
-    const uint64_t start = extent_.first_sample + from;
-
-    uint64_t carry = level(channel, from) ? 1u : 0u;
+    const uint64_t end = extent_.first_sample + searched;
+    bool before = level(channel, from);
     if (failed()) return std::nullopt;
-    uint64_t i = start + 1;
-    uint64_t b = i >> 3;
-
-    {
-      const uint64_t rem = count - b * 8;
-      const uint32_t n = static_cast<uint32_t>(rem >= 64 ? 8 : (rem + 7) / 8);
-      const std::optional<uint64_t> loaded = loadBytes(channel, b, n);
-      if (!loaded) return std::nullopt;
-      const uint64_t w = *loaded;
-      uint64_t x = edgeMaskOf(w, carry, edge) & ~timeMaskUpTo(i & 7);
-      if (rem < 64) x &= timeMaskUpTo(rem);
-      if (x != 0) {
-        return b * 8 + static_cast<uint64_t>(std::countr_zero(x)) - extent_.first_sample;
+    for (uint64_t at = extent_.first_sample + from + 1; at < end;) {
+      if (!ensureCached(channel, at / 8)) return std::nullopt;
+      const Cached& window = cache_[channel];
+      const uint64_t first = window.first_byte * 8;
+      const uint64_t stop = (std::min)(end - first, window.byte_count * 8);
+      if (const auto found = edgeWithin(window.bytes.data(), at - first, stop, before, edge)) {
+        return first + *found - extent_.first_sample;
       }
-      if (rem <= 64) return std::nullopt;
-      carry = (w >> 63) & 1u;
-      b += 8;
-    }
-
-    for (; b * 8 + 64 <= count; b += 8) {
-      b = skipFillWords(channel, b, count / 8, carry);
-      if (failed()) return std::nullopt;
-      if (b * 8 + 64 > count) break;
-      const std::optional<uint64_t> loaded = loadBytes(channel, b, 8);
-      if (!loaded) return std::nullopt;
-      const uint64_t w = *loaded;
-      const uint64_t x = edgeMaskOf(w, carry, edge);
-      if (x != 0) {
-        return b * 8 + static_cast<uint64_t>(std::countr_zero(x)) - extent_.first_sample;
-      }
-      carry = (w >> 63) & 1u;
-    }
-
-    const uint64_t rem = count - b * 8;
-    if (rem == 0) return std::nullopt;
-    const std::optional<uint64_t> loaded = loadBytes(channel, b, static_cast<uint32_t>((rem + 7) / 8));
-    if (!loaded) return std::nullopt;
-    const uint64_t w = *loaded;
-    const uint64_t x = edgeMaskOf(w, carry, edge) & timeMaskUpTo(rem);
-    if (x != 0) {
-      return b * 8 + static_cast<uint64_t>(std::countr_zero(x)) - extent_.first_sample;
+      before = ((window.bytes[static_cast<size_t>((stop - 1) / 8)] >> ((stop - 1) % 8)) & 1u) != 0;
+      at = first + stop;
     }
     return std::nullopt;
   }
 
  private:
-  static constexpr uint64_t kWordOverlapBytes = 7;
+  static constexpr uint64_t kWordSamples = 64;
 
   struct Cached {
     bool valid = false;
@@ -182,18 +149,8 @@ class RawBufferSignalView final : public decode::SignalView {
       fail(r.error());
       return false;
     }
-    uint64_t byte_count = window_bytes;
-    const uint64_t total_buffer_bytes = (buffer_->sampleCount() + 7) / 8;
-    const uint64_t after = window_first_byte + window_bytes;
-    if (after < total_buffer_bytes) {
-      const uint64_t overlap = (std::min)(kWordOverlapBytes, total_buffer_bytes - after);
-      if (buffer_->read(channel, after,
-                        std::span<uint8_t>(c.bytes.data() + window_bytes, static_cast<size_t>(overlap)))) {
-        byte_count += overlap;
-      }
-    }
     c.first_byte = window_first_byte;
-    c.byte_count = byte_count;
+    c.byte_count = window_bytes;
     c.valid = true;
     return true;
   }
@@ -210,26 +167,6 @@ class RawBufferSignalView final : public decode::SignalView {
     return c.bytes[static_cast<size_t>(byte - c.first_byte)];
   }
 
-  std::optional<uint64_t> loadBytes(uint32_t channel, uint64_t byte, uint32_t n) const {
-    if (!ensureCached(channel, byte)) return std::nullopt;
-    if (byte + n > cache_[channel].first_byte + cache_[channel].byte_count) {
-      if (!relocate(channel, byte)) return std::nullopt;
-    }
-    const Cached& c = cache_[channel];
-    uint64_t w = 0;
-    if (byte + n <= c.first_byte + c.byte_count) {
-      std::memcpy(&w, c.bytes.data() + (byte - c.first_byte), n);
-      return w;
-    }
-    uint8_t tmp[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-    if (auto r = buffer_->read(channel, byte, std::span<uint8_t>(tmp, n)); !r) {
-      fail(r.error());
-      return std::nullopt;
-    }
-    std::memcpy(&w, tmp, n);
-    return w;
-  }
-
   static uint64_t timeMaskUpTo(uint64_t n) {
     return n >= 64 ? (std::numeric_limits<uint64_t>::max)() : ((uint64_t{1} << n) - 1);
   }
@@ -240,20 +177,52 @@ class RawBufferSignalView final : public decode::SignalView {
     return edge == decode::EdgeKind::Rising ? (changed & w) : (changed & ~w);
   }
 
-  uint64_t skipFillWords(uint32_t channel, uint64_t b, uint64_t whole_bytes, uint64_t carry) const {
-    const uint64_t fill = carry != 0 ? (std::numeric_limits<uint64_t>::max)() : uint64_t{0};
-    while (b + 8 <= whole_bytes && loadBytes(channel, b, 8) == std::optional<uint64_t>(fill)) b += 8;
-    return b;
+  static uint64_t wordAt(const uint8_t* bytes, uint64_t word, uint64_t samples) {
+    uint64_t w = 0;
+    const uint64_t left = (samples - word * kWordSamples + 7) / 8;
+    std::memcpy(&w, bytes + word * sizeof w, static_cast<size_t>((std::min)(left, uint64_t{sizeof w})));
+    return w;
+  }
+
+  static uint64_t skipWordsOf(uint64_t fill, const uint8_t* bytes, uint64_t word, uint64_t whole_words) {
+    constexpr uint64_t kAtOnce = 8;
+    for (; word + kAtOnce <= whole_words; word += kAtOnce) {
+      uint64_t w[kAtOnce];
+      std::memcpy(w, bytes + word * sizeof fill, sizeof w);
+      uint64_t other = 0;
+      for (const uint64_t each : w) other |= each ^ fill;
+      if (other != 0) break;
+    }
+    return word;
+  }
+
+  static std::optional<uint64_t> edgeWithin(const uint8_t* bytes, uint64_t from, uint64_t samples, bool before,
+                                            decode::EdgeKind edge) {
+    uint64_t word = from / kWordSamples;
+    uint64_t wanted = ~timeMaskUpTo(from % kWordSamples);
+    uint64_t carry = before ? 1 : 0;
+    while (word * kWordSamples < samples) {
+      const uint64_t w = wordAt(bytes, word, samples);
+      const uint64_t inside = timeMaskUpTo(samples - word * kWordSamples);
+      if (const uint64_t found = edgeMaskOf(w, carry, edge) & wanted & inside; found != 0) {
+        return word * kWordSamples + static_cast<uint64_t>(std::countr_zero(found));
+      }
+      wanted = ~uint64_t{0};
+      carry = w >> 63;
+      word = skipWordsOf(carry != 0 ? ~uint64_t{0} : 0, bytes, word + 1, samples / kWordSamples);
+    }
+    return std::nullopt;
   }
 
   bool failed() const { return !read_error_.empty(); }
 
   void fail(const std::string& why) const {
-    if (read_error_.empty()) read_error_ = "capture could not be read: " + why;
+    if (read_error_.empty()) read_error_ = std::format("capture could not be read: {}", why);
   }
 
   const RawCaptureBuffer* buffer_ = nullptr;
   CaptureExtent extent_;
+  ExtentTail tail_ = ExtentTail::Exact;
   mutable std::string read_error_;
   mutable std::vector<Cached> cache_;
 };

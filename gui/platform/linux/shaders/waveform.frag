@@ -3,8 +3,6 @@
  */
 
 #version 450
-// WHY: Per-pixel decision is hand-transcribed from classifyLanePixel() in waveform_pixel.h: keep both in step.
-// Fill is blended with a real alpha, so the pipeline enables standard alpha blending.
 #extension GL_GOOGLE_include_directive : require
 #include "waveform_lane.glsl"
 
@@ -52,14 +50,12 @@ void main() {
     return;
   }
 
-  // WHY: An outlined lane's line sits one pixel inward so its outer rim lands inside the quad and is rasterized.
   float halfWidth = lane.lineWidth * 0.5;
   float inset = hasOutline ? 1.0 : 0.0;
   float lineY = here == 1u ? lane.band.y + halfWidth + inset : lane.band.w - halfWidth - inset;
   vec4 lineColor = here == 1u ? lane.highColor : lane.lowColor;
   float dist = abs(gl_FragCoord.y - lineY);
 
-  // WHY: A column beside a full-height one draws its non-line pixels as the vertical's side rim, over its whole height.
   if (hasOutline && dist > halfWidth) {
     bool hasBefore2 = col > 1;
     uint before2 = hasBefore2 ? levelAt(col - 2) : 0u;

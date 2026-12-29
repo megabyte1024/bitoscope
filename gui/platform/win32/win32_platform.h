@@ -26,8 +26,6 @@
 
 namespace bitoscope::gui::win32 {
 
-std::filesystem::path roamingConfigDirectory();
-
 std::optional<std::filesystem::path> systemUiFontFile();
 
 std::vector<gui_prefs::ScreenRect> monitorWorkAreas();
@@ -35,7 +33,7 @@ std::vector<gui_prefs::ScreenRect> monitorWorkAreas();
 class Win32PlatformServices final : public PlatformServices {
  public:
   Win32PlatformServices(HWND hwnd, ID3D11Device* device, ID3D11DeviceContext* context,
-                        const RECT* normalRect, bool* fullScreen);
+                        const RECT* normalRect, bool* fullScreen, std::filesystem::path configDirectory);
 
   bool systemUsesDarkTheme() override;
 
@@ -46,8 +44,6 @@ class Win32PlatformServices final : public PlatformServices {
   void setWindowFrameDark(bool dark) override;
 
   std::filesystem::path executableDirectory() override;
-
-  std::filesystem::path configDirectory() override;
 
   std::optional<gui_prefs::WindowPlacement> windowPlacement() override;
 
@@ -64,34 +60,37 @@ class Win32PlatformServices final : public PlatformServices {
 
   WaveformRenderer* waveformRenderer() override;
 
+  void setGraphicsDevice(ID3D11Device* device, ID3D11DeviceContext* context);
+
   std::optional<std::string> environmentVariable(std::string_view name) override;
 
   std::optional<std::filesystem::path> systemFontFile() override;
 
-  std::expected<std::optional<std::filesystem::path>, std::string> askSavePath(const FileDialog& dialog) override;
+  std::expected<void, std::string> openFolder(const std::filesystem::path& folder) override;
+  std::expected<std::optional<gui_file_work::ChosenFile>, std::string> askSavePath(const FileDialog& dialog) override;
   std::expected<std::optional<std::filesystem::path>, std::string> askOpenPath(const FileDialog& dialog) override;
 
   void setDialogVeil(std::function<void()> veil);
 
-  std::filesystem::path preferencesFile() override;
-
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-  void setPreferencesFile(std::filesystem::path file);
   void setTestDialogAnswers(bitoscope::gui_test_input::DialogAnswers* answers,
                             std::function<void(std::string_view)> log);
 #endif
 
  private:
+  std::filesystem::path systemConfigDirectory() override;
+  void keepNormalRectFromNowOn() { *fullScreen_ = true; }
+
   HWND hwnd_;
   ID3D11Device* device_;
   const RECT* normalRect_;
   bool* fullScreen_;
+  const std::filesystem::path configDirectory_;
   D3d11WaveformRenderer waveform_;
   std::function<void()> dialogVeil_;
   WINDOWPLACEMENT savedPlacement_{};
   LONG_PTR savedStyle_ = 0;
 #ifdef BITOSCOPE_GUI_TEST_HOOK
-  std::optional<std::filesystem::path> preferencesFileOverride_;
   bitoscope::gui_test_input::DialogAnswers* testDialogAnswers_ = nullptr;
   std::function<void(std::string_view)> testDialogLog_;
 #endif

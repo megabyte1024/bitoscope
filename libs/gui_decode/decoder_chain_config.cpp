@@ -8,8 +8,11 @@
 #include <charconv>
 #include <cstdint>
 #include <format>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <set>
+#include <string>
 #include <utility>
 
 #include "decoder_labels.h"
@@ -25,132 +28,140 @@ namespace {
 
 std::string bindingId(const std::string& binding) { return binding.substr(0, binding.find('.')); }
 
-std::string specText(const DecoderConfig& config, const decode::Decoder* decoder, std::span<const DecoderConfig> list) {
-  const std::string rest = decoder != nullptr      ? config.toSpecString(*decoder, list)
-                           : config.writesId(list) ? "id=" + config.id()
-                                                   : std::string();
-  return rest.empty() ? config.decoderName() : config.decoderName() + ":" + rest;
-}
-
-std::string_view reason(const std::string& message, std::string_view prefix) {
-  std::string_view why(message);
-  if (why.starts_with(prefix)) why.remove_prefix(prefix.size());
-  return why;
-}
-
-std::string renumbered(const std::string& message, std::string_view prefix, std::span<const std::size_t> specConfig,
-                       std::span<const DecoderConfig> configs, const decode::DecoderRegistry& registry) {
-  const std::string_view why = reason(message, prefix);
-  std::string out(message.substr(0, message.size() - why.size()));
-  std::size_t at = 0;
-  for (std::size_t p = why.find("-P "); p != std::string_view::npos; p = why.find("-P ", at)) {
-    const std::size_t digits = p + 3;
-    std::size_t end = digits;
-    while (end < why.size() && why[end] >= '0' && why[end] <= '9') ++end;
-    std::size_t n = 0;
-    const auto parsed = std::from_chars(why.data() + digits, why.data() + end, n);
-    if (end == digits || parsed.ec != std::errc() || n == 0 || n > specConfig.size()) {
-      out.append(why.substr(at, end - at));
-      at = end;
-      continue;
+std::optional<decode::SettingRefusal> unavailableInput(std::span<const DecoderConfig> configs, std::size_t index,
+                                                       const decode::Decoder& decoder,
+                                                       const std::function<bool(std::size_t)>& isValid) {
+  for (const decode::InputSpec& spec : decoder.inputs()) {
+    const std::optional<std::string> binding = configs[index].inputBinding(spec.name);
+    if (!binding) continue;
+    const std::string id = bindingId(*binding);
+    bool named = false;
+    bool namedValid = false;
+    for (std::size_t j = 0; j < index; ++j) {
+      if (configs[j].id() != id) continue;
+      named = true;
+      namedValid = namedValid || isValid(j);
     }
-    const std::size_t config = specConfig[n - 1];
-    out.append(why.substr(at, p - at));
-    out += decoderListName(configs, config, registry);
-    at = end;
+    if (named && !namedValid) {
+      return decode::SettingRefusal{
+          std::format("input '{}' ({}) is not available: decoder '{}' is not valid", spec.name, *binding, id),
+          {{decode::SettingKind::Input, spec.name}}};
+    }
   }
-  out.append(why.substr(at));
-  return out;
+  return std::nullopt;
+}
+
+void followDecodersRead(std::span<DecoderConfig> configs, const decode::DecoderRegistry& registry) {
+  for (std::size_t i = 0; i < configs.size(); ++i) {
+    DecoderConfig& config = configs[i];
+    if (config.hasErrors() && config.errorFrom() == ErrorFrom::OwnSettings) continue;
+    auto decoder = registry.create(config.decoderName());
+    if (!decoder) continue;
+    const auto why = unavailableInput(configs, i, **decoder, [&](std::size_t j) { return !configs[j].hasErrors(); });
+    if (why) {
+      config.refuse(*why, ErrorFrom::DecoderItReads);
+    } else if (config.errorFrom() == ErrorFrom::DecoderItReads) {
+      config.clearErrors();
+    }
+  }
+}
+
+std::set<std::string> idsOfDecodersRead(const DecoderConfig& config, const decode::Decoder* decoder) {
+  std::set<std::string> ids;
+  if (decoder == nullptr) return ids;
+  for (const decode::InputSpec& input : decoder->inputs()) {
+    if (const auto binding = config.inputBinding(input.name)) ids.insert(bindingId(*binding));
+  }
+  return ids;
+}
+
+decode::SettingRefusal inWordsOfWindow(const decode::ChainRefusal& refusal, std::span<const std::size_t> planned,
+                                       std::span<const DecoderConfig> configs,
+                                       const decode::DecoderRegistry& registry) {
+  using Kind = decode::ChainRefusal::Kind;
+  const auto others = [&] {
+    std::string names;
+    for (const std::size_t other : refusal.others) {
+      names += std::format("{}{}", names.empty() ? "" : " and ", decoderListName(configs, planned[other], registry));
+    }
+    return names;
+  };
+  switch (refusal.kind) {
+    case Kind::Setting: return {refusal.why, refusal.fields};
+    case Kind::IdTaken:
+      return {std::format("id '{}' is already given to {}", refusal.given, others()), refusal.fields};
+    case Kind::IdOfSeveral:
+      return {std::format("'{}' names {}: give each its own name", refusal.given, others()), refusal.fields};
+    case Kind::NoOutputNamed:
+      return {std::format("'{}' names no output of decoder above", refusal.given), refusal.fields};
+    case Kind::ReadsLaterDecoder:
+      return {std::format("decoder '{}' is below this one: input must come from decoder above", refusal.given),
+              refusal.fields};
+  }
+  return {refusal.why, refusal.fields};
+}
+
+std::vector<decode::CapturedChannel> channelsForPlan(std::span<const CapturedChannel> captured) {
+  std::vector<decode::CapturedChannel> channels;
+  channels.reserve(captured.size());
+  for (const CapturedChannel& c : captured) channels.push_back({c.deviceChannel, c.name});
+  return channels;
 }
 
 }
 
 ValidatedChain validateAll(std::span<DecoderConfig> configs, const decode::DecoderRegistry& registry,
                            std::span<const CapturedChannel> captured, const decode::CaptureFacts& facts) {
-  std::vector<decode::CapturedChannel> capturedForPlan;
-  capturedForPlan.reserve(captured.size());
-  for (const CapturedChannel& c : captured) capturedForPlan.push_back({c.deviceChannel, c.name});
+  const std::vector<decode::CapturedChannel> channels = channelsForPlan(captured);
 
   ValidatedChain out;
-  std::vector<std::string> accepted;
+  std::vector<decode::DecoderSpec> accepted;
   std::vector<bool> valid(configs.size(), false);
   for (std::size_t i = 0; i < configs.size(); ++i) {
     DecoderConfig& config = configs[i];
     auto created = registry.create(config.decoderName());
     const decode::Decoder* decoder = created ? created->get() : nullptr;
-    const std::string text = specText(config, decoder, configs);
-    const std::string prefix = std::format("-P '{}': ", text);
 
-    std::optional<std::string> unavailable;
     if (decoder != nullptr) {
-      for (const decode::InputSpec& spec : decoder->inputs()) {
-        const std::optional<std::string> binding = config.inputBinding(spec.name);
-        if (!binding || unavailable) continue;
-        const std::string id = bindingId(*binding);
-        bool named = false;
-        bool namedValid = false;
-        for (std::size_t j = 0; j < i; ++j) {
-          if (configs[j].id() != id) continue;
-          named = true;
-          namedValid = namedValid || valid[j];
-        }
-        if (named && !namedValid) {
-          unavailable = std::format("{}input '{}' ({}) is not available: decoder '{}' is not valid", prefix,
-                                    spec.name, *binding, id);
-        }
+      if (const auto why = unavailableInput(configs, i, *decoder, [&](std::size_t j) { return valid[j]; })) {
+        config.refuse(*why, ErrorFrom::DecoderItReads);
+        continue;
       }
-    }
-    if (unavailable) {
-      config.recordError(*unavailable, reason(*unavailable, prefix), decoder);
-      continue;
     }
 
-    std::vector<std::string> specs = accepted;
-    specs.push_back(text);
-    std::vector<std::size_t> specConfig = out.configIndices;
-    specConfig.push_back(i);
-    auto planned = decode::planChain(specs, registry, capturedForPlan, facts);
-    if (!planned) {
-      std::string message = planned.error();
-      std::vector<std::string> later;
-      std::vector<std::size_t> laterConfig;
-      for (const auto& [input, binding] : config.inputBindings()) {
-        const std::string id = bindingId(binding);
-        const bool above = std::any_of(configs.begin(), configs.begin() + static_cast<std::ptrdiff_t>(i),
-                                       [&](const DecoderConfig& c) { return c.id() == id; });
-        if (above) continue;
-        for (std::size_t j = i + 1; j < configs.size(); ++j) {
-          if (configs[j].id() != id) continue;
-          later.push_back(configs[j].decoderName() + ":id=" + id);
-          laterConfig.push_back(j);
-        }
-      }
-      if (!later.empty()) {
-        specs.insert(specs.end(), later.begin(), later.end());
-        auto replanned = decode::planChain(specs, registry, capturedForPlan, facts);
-        if (!replanned && replanned.error().starts_with(prefix)) {
-          message = replanned.error();
-          specConfig.insert(specConfig.end(), laterConfig.begin(), laterConfig.end());
-        }
-      }
-      message = renumbered(message, prefix, specConfig, configs, registry);
-      config.recordError(message, reason(message, prefix), decoder);
+    std::vector<decode::DecoderSpec> specs = accepted;
+    specs.push_back(config.toSpec(decoder, configs));
+    std::vector<std::size_t> planned = out.configIndices;
+    planned.push_back(i);
+    for (const std::string& id : idsOfDecodersRead(config, decoder)) {
+      const auto named = std::ranges::find(configs, id, [](const DecoderConfig& c) -> const std::string& { return c.id(); });
+      const auto at = static_cast<std::size_t>(named - configs.begin());
+      if (named == configs.end() || at <= i) continue;
+      specs.push_back({named->decoderName(), {{"id", id}}});
+      planned.push_back(at);
+    }
+    auto plan = decode::planDecoders(specs, registry, channels, facts);
+    if (!plan) {
+      decode::SettingRefusal refusal = inWordsOfWindow(plan.error(), planned, configs, registry);
+      if (plan.error().decoder != accepted.size()) refusal.fields.clear();
+      config.refuse(refusal);
       continue;
     }
-    config.clearErrors();
+    if (config.errorFrom() == ErrorFrom::OwnSettings) config.clearErrors();
     valid[i] = true;
-    accepted.push_back(text);
+    accepted.push_back(std::move(specs[accepted.size()]));
     out.configIndices.push_back(i);
-    out.plan = std::move(*planned);
+    out.plan = std::move(*plan);
   }
+  followDecodersRead(configs, registry);
   return out;
 }
 
 ValidatedChain validateForRun(std::span<DecoderConfig> configs, const decode::DecoderRegistry& registry,
                               std::span<const CapturedChannel> captured, const decode::CaptureFacts& facts) {
   ValidatedChain chain = validateAll(configs, registry, captured, facts);
-  std::vector<std::string> texts;
-  texts.reserve(chain.configIndices.size());
+  std::vector<decode::DecoderSpec> specs;
+  specs.reserve(chain.configIndices.size());
   bool forced = false;
   for (const std::size_t i : chain.configIndices) {
     auto created = registry.create(configs[i].decoderName());
@@ -162,15 +173,38 @@ ValidatedChain validateForRun(std::span<DecoderConfig> configs, const decode::De
         forced = true;
       }
     }
-    texts.push_back(specText(run, decoder, configs));
+    specs.push_back(run.toSpec(decoder, configs));
   }
   if (!forced) return chain;
-  std::vector<decode::CapturedChannel> capturedForPlan;
-  capturedForPlan.reserve(captured.size());
-  for (const CapturedChannel& c : captured) capturedForPlan.push_back({c.deviceChannel, c.name});
-  auto planned = decode::planChain(texts, registry, capturedForPlan, facts);
+  auto planned = decode::planDecoders(specs, registry, channelsForPlan(captured), facts);
   if (planned) chain.plan = std::move(*planned);
   return chain;
+}
+
+std::vector<std::size_t> decoderAnswered(std::span<DecoderConfig> configs, std::size_t index,
+                                         const std::optional<std::string>& refusal,
+                                         const decode::DecoderRegistry& registry) {
+  if (index >= configs.size()) return {};
+  DecoderConfig& config = configs[index];
+  if (!refusal) {
+    config.clearErrors();
+    followDecodersRead(configs, registry);
+    return {};
+  }
+  auto decoder = registry.create(config.decoderName());
+  if (!decoder) return {};
+  config.refuse({*refusal, decode::fieldsNamedIn(*refusal, **decoder)}, ErrorFrom::Decoder);
+  followDecodersRead(configs, registry);
+
+  std::vector<std::size_t> refused{index};
+  for (std::size_t i = index + 1; i < configs.size(); ++i) {
+    if (!configs[i].hasErrors() || configs[i].errorFrom() != ErrorFrom::DecoderItReads) continue;
+    const bool reads = std::ranges::any_of(configs[i].inputBindings(), [&](const auto& input) {
+      return std::ranges::any_of(refused, [&](std::size_t r) { return configs[r].id() == bindingId(input.second); });
+    });
+    if (reads) refused.push_back(i);
+  }
+  return refused;
 }
 
 namespace {
@@ -252,7 +286,7 @@ std::vector<BindingCandidate> bindingCandidates(std::span<const DecoderConfig> c
         if (ec != std::errc() || end != value.data() + value.size()) continue;
         widthNote = std::format("{}={}", option->name, value);
       }
-      const std::string binding = source.id() + "." + output.name;
+      const std::string binding = std::format("{}.{}", source.id(), output.name);
       if (!decode::checkBinding((*reader)->name(), *input, binding, output, width, widthNote)) continue;
       BindingCandidate candidate{j, source.id(), output.name, binding, decode::resolveOutputCarries(decoder, output),
                                  std::nullopt};
@@ -291,7 +325,6 @@ std::vector<std::size_t> laneOrder(std::span<const DecoderConfig> configs) {
       break;
     }
   }
-  // WHY: Depth first terminates: a reader is always below its lower decoder, so there is no cycle.
   std::vector<std::size_t> order;
   order.reserve(n);
   std::vector<std::size_t> stack;
@@ -356,7 +389,7 @@ std::expected<void, std::string> renameDecoder(std::span<DecoderConfig> configs,
   for (std::size_t k = 0; k < configs.size(); ++k) {
     for (const auto& [input, binding] : configs[k].inputBindings()) {
       if (bindingId(binding) != oldId) continue;
-      rewrites.push_back({k, input, std::string(newId) + binding.substr(oldId.size())});
+      rewrites.push_back({k, input, std::format("{}{}", newId, binding.substr(oldId.size()))});
     }
   }
   std::string id(newId);

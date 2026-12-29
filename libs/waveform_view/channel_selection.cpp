@@ -16,7 +16,6 @@ bool toggleChannelSelection(std::vector<bool>& selected, std::uint32_t channel) 
     return false;
   }
   if (selected[channel]) {
-    // WHY: Last selected channel cannot be deselected: a capture needs at least one channel.
     const auto selectedCount = std::count(selected.begin(), selected.end(), true);
     if (selectedCount <= 1) {
       return false;
@@ -59,26 +58,6 @@ bool selectOnlyChannels(std::vector<bool>& selected, const std::vector<std::uint
     selected = std::move(result);
   }
   return any;
-}
-
-std::vector<std::uint32_t> visibleChannels(const std::vector<bool>& selected) {
-  std::vector<std::uint32_t> visible;
-  for (std::size_t i = 0; i < selected.size(); ++i) {
-    if (selected[i]) {
-      visible.push_back(static_cast<std::uint32_t>(i));
-    }
-  }
-  return visible;
-}
-
-std::uint64_t channelSelectionMask(const std::vector<bool>& selected) {
-  std::uint64_t mask = 0;
-  for (std::size_t i = 0; i < selected.size() && i < 64; ++i) {
-    if (selected[i]) {
-      mask |= (std::uint64_t{1} << i);
-    }
-  }
-  return mask;
 }
 
 std::vector<std::uint32_t> visibleLanes(const std::vector<std::uint32_t>& laneDevice, const std::vector<bool>& selected) {

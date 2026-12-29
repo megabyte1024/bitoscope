@@ -29,6 +29,7 @@ enum class DeviceUnavailable {
   Busy,
   NoPermission,
   FirmwareLoading,
+  DriverEnded,
   Other,
 };
 
@@ -67,8 +68,6 @@ struct DeviceDisabledReason {
   bool operator==(const DeviceDisabledReason&) const = default;
 };
 
-std::string reasonText(const DeviceDisabledReason& reason);
-
 enum class StartStop { Start, Stop };
 
 class SessionList {
@@ -98,17 +97,12 @@ class SessionList {
   void setActive(SessionId id);
 
   StartStop startStopAction(SessionId id) const;
-  StartStop toggleRunning(SessionId id);
-
-  bool canSave(SessionId id) const;
-
-  bool canStartStopActive() const;
-  bool canSaveActive() const;
 
   void setDevice(SessionId id, DeviceIdentity device);
   const DeviceIdentity* device(SessionId id) const;
 
   bool startCapture(SessionId id);
+  bool deviceCaptures(SessionId id) const;
 
   void endCapture(SessionId id);
 
@@ -127,7 +121,6 @@ class SessionList {
   std::optional<DeviceDisabledReason> startDisabledReason(SessionId id) const;
   bool canStart(SessionId id) const;
 
-  std::optional<DeviceDisabledReason> stopDisabledReason(SessionId id) const;
   bool canStop(SessionId id) const;
 
  private:

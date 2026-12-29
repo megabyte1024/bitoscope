@@ -1,0 +1,11 @@
+{
+  "bitoscope_trigger": 1,
+  "name": "Flash answers 9F with manufacturer EF",
+  "note": "Demo driver, SPI A. Decoder of SPI NOR flash reads SPI decoder.",
+  "lines": {"CS": 3, "CLK": 4, "MOSI": 5, "MISO": 6},
+  "decoders": {
+    "bus": {"decoder": "spi", "cs": "CS", "clk": "CLK", "mosi": "MOSI", "miso": "MISO"},
+    "flash": {"decoder": "spi_nor_flash", "in": "bus.transfers"}
+  },
+  "steps": [{"decoded": "flash", "row": "Fields", "items": ["Opcode 9F", "Manufacturer EF"]}]
+}

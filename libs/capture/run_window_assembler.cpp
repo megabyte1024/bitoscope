@@ -53,6 +53,9 @@ std::expected<void, std::string> RunWindowAssembler::add(uint64_t first_sample, 
   if (segments.size() != channels_) {
     return std::unexpected(std::format("run chunk has {} channels, {} expected", segments.size(), channels_));
   }
+  if (cut_failed_) {
+    return std::unexpected(std::format("run windows from sample {} on could not be cut", window_start_));
+  }
   const uint64_t bytes = num_samples / kSamplesPerByte;
   for (uint32_t c = 0; c < channels_; ++c) {
     const auto measured = measureRunSegment(segments[c]);
@@ -64,6 +67,7 @@ std::expected<void, std::string> RunWindowAssembler::add(uint64_t first_sample, 
                                          *measured, bytes));
     }
   }
+  cut_failed_ = true;
   try {
     for (uint32_t c = 0; c < channels_; ++c) {
       pending_[c].insert(pending_[c].end(), segments[c].begin(), segments[c].end());
@@ -77,6 +81,7 @@ std::expected<void, std::string> RunWindowAssembler::add(uint64_t first_sample, 
     if (auto emitted = emitWindow(window_bytes_, emit); !emitted) return emitted;
   }
   dropTaken();
+  cut_failed_ = false;
   return {};
 }
 
@@ -88,10 +93,12 @@ void RunWindowAssembler::dropTaken() {
 }
 
 std::expected<void, std::string> RunWindowAssembler::flush(const Emit& emit) {
-  if (pending_bytes_ == 0) return {};
-  auto emitted = emitWindow(pending_bytes_, emit);
+  if (cut_failed_ || pending_bytes_ == 0) return {};
+  cut_failed_ = true;
+  if (auto emitted = emitWindow(pending_bytes_, emit); !emitted) return emitted;
   dropTaken();
-  return emitted;
+  cut_failed_ = false;
+  return {};
 }
 
 std::expected<void, std::string> RunWindowAssembler::emitWindow(uint64_t window_bytes, const Emit& emit) {
@@ -114,10 +121,12 @@ std::expected<void, std::string> RunWindowAssembler::emitWindow(uint64_t window_
   } catch (const std::bad_alloc&) {
     return std::unexpected(std::format("no memory to cut run window at sample {}", window_start_));
   }
-  const RunWindow window{window_start_, static_cast<uint32_t>(window_bytes * kSamplesPerByte), out_};
+  const auto samples = static_cast<uint32_t>(window_bytes * kSamplesPerByte);
+  const RunWindow window{window_start_, samples, samples, out_};
+  if (auto taken = emit(window); !taken) return taken;
   pending_bytes_ -= window_bytes;
   window_start_ += window_bytes * kSamplesPerByte;
-  return emit(window);
+  return {};
 }
 
 }

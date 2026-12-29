@@ -30,7 +30,6 @@ struct JobInput {
   bool bound = false;
 };
 
-// WHY: PreparedJob is never moved: the C structs the decoder holds point into it.
 struct PreparedJob {
   uint64_t id = 0;
   const DecoderRegistration* decoder = nullptr;
@@ -46,6 +45,7 @@ struct PreparedJob {
   uint64_t totalSamples = 0;
   bool totalIsBound = false;
   uint64_t lookAhead = 0;
+  uint64_t late = 0;
 
   PreparedJob(uint64_t jobId, const DecoderRegistration& registration, const ipc::decoder::JobSetup& setup,
               const decode::OptionMap& resolved, std::vector<decode::GuardedOutput> jobOutputs,
@@ -63,6 +63,9 @@ class DeliveryCheck {
   explicit DeliveryCheck(const DecoderRegistration& decoder);
 
   std::optional<std::string> refusal(std::span<const bitoscope_annotation> batch, size_t byteValues) const;
+  std::optional<std::string> unnamedRow(std::span<const bitoscope_annotation> annotations) const;
+  std::optional<std::string> unboundRow(std::span<const bitoscope_annotation> annotations,
+                                        std::span<const bitoscope_job_channel> bound) const;
   bool showsBytes(uint32_t cls) const;
   bool anyBytes() const { return !bytesClasses_.empty(); }
   const std::string& prefix() const { return prefix_; }

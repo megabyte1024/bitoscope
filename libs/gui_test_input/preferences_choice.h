@@ -4,9 +4,6 @@
 
 #pragma once
 
-// WHY: BITOSCOPE_PREFERENCES counts only while the test hook is on; an unusable value means no file at all,
-// never the real one: a typo must not reach the owner's preferences.
-
 #include <filesystem>
 #include <optional>
 #include <string>

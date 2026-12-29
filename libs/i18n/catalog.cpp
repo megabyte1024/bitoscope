@@ -5,6 +5,7 @@
 #include "catalog.h"
 
 #include <algorithm>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <utility>
@@ -83,13 +84,13 @@ std::expected<std::vector<StringRef>, std::string> readStringTable(std::span<con
                                                                      uint64_t table_offset,
                                                                      uint64_t n, bool swap,
                                                                      std::string_view table_name) {
-  std::vector<StringRef> refs;
-  refs.reserve(static_cast<std::size_t>(n));
-
   uint64_t table_bytes = n * 8;
   if (table_offset > data.size() || table_bytes > data.size() - table_offset) {
-    return std::unexpected(std::string(table_name) + " table runs past end of file");
+    return std::unexpected(std::format("{} table runs past end of file", table_name));
   }
+
+  std::vector<StringRef> refs;
+  refs.reserve(static_cast<std::size_t>(n));
 
   for (uint64_t i = 0; i < n; ++i) {
     std::size_t entry_off = static_cast<std::size_t>(table_offset + i * 8);
@@ -100,15 +101,12 @@ std::expected<std::vector<StringRef>, std::string> readStringTable(std::span<con
       offset = byteSwap32(offset);
     }
 
-    // WHY: Compute in 64 bits: (offset=0xffffffff, length=2) must not wrap to a tiny, in-bounds end in 32 bits.
     uint64_t end = static_cast<uint64_t>(offset) + static_cast<uint64_t>(length);
     if (end >= data.size()) {
-      return std::unexpected(std::string(table_name) + " string entry " +
-                  std::to_string(i) + " runs past end of file");
+      return std::unexpected(std::format("{} string entry {} runs past end of file", table_name, i));
     }
     if (data[static_cast<std::size_t>(end)] != 0) {
-      return std::unexpected(std::string(table_name) + " string entry " +
-                  std::to_string(i) + " is not NUL-terminated");
+      return std::unexpected(std::format("{} string entry {} is not NUL-terminated", table_name, i));
     }
     refs.push_back({length, offset});
   }
@@ -122,7 +120,7 @@ std::expected<std::vector<StringRef>, std::string> readStringTable(std::span<con
     const StringRef& cur = refs[order[k]];
     uint64_t prev_end = static_cast<uint64_t>(prev.offset) + prev.length + 1;
     if (cur.offset < prev_end) {
-      return std::unexpected(std::string(table_name) + " has overlapping strings");
+      return std::unexpected(std::format("{} has overlapping strings", table_name));
     }
   }
 
@@ -162,9 +160,7 @@ std::expected<Catalog, std::string> Catalog::parse(std::span<const uint8_t> data
   uint32_t trans_table_offset = field(16);
 
   if ((revision >> 16) != 0) {
-    return std::unexpected(std::string("unsupported .mo format revision ") +
-                std::to_string(revision >> 16) + "." +
-                std::to_string(revision & 0xffffu));
+    return std::unexpected(std::format("unsupported .mo format revision {}.{}", revision >> 16, revision & 0xffffu));
   }
 
   auto orig_refs = readStringTable(data, orig_table_offset, nstrings, swap, "original-string");
@@ -233,14 +229,13 @@ std::string_view Catalog::translate(std::string_view context, std::string_view m
 }
 
 std::string_view Catalog::translatePlural(std::string_view msgid, std::string_view msgid_plural,
-                                           unsigned long n) const {
+                                           std::uint64_t n) const {
   auto it = entries_.find(std::string(msgid));
   if (it == entries_.end() || it->second.forms.empty()) {
     return n == 1 ? msgid : msgid_plural;
   }
   const auto& forms = it->second.forms;
   std::size_t index = static_cast<std::size_t>(plural_rule_.evaluate(n));
-  // WHY: Clamp: header nplurals may exceed the forms this entry stored, and the expression may go out of range.
   if (index >= forms.size()) index = forms.size() - 1;
   if (forms[index].empty()) return n == 1 ? msgid : msgid_plural;
   return forms[index];
@@ -249,12 +244,11 @@ std::string_view Catalog::translatePlural(std::string_view msgid, std::string_vi
 std::expected<Catalog, std::string> loadCatalogFile(std::string_view path) {
   std::ifstream file(std::string(path), std::ios::binary);
   if (!file) {
-    return std::unexpected(std::string("cannot open '") + std::string(path) + "'");
+    return std::unexpected(std::format("cannot open '{}'", path));
   }
-  // WHY: Braced, not parenthesized: parentheses would parse as a function declaration (most vexing parse).
   std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
   if (file.bad()) {
-    return std::unexpected(std::string("read error on '") + std::string(path) + "'");
+    return std::unexpected(std::format("read error on '{}'", path));
   }
   return Catalog::parse(bytes);
 }

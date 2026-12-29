@@ -4,8 +4,6 @@
 
 #pragma once
 
-// WHY: Lanes get disjoint channel ranges: a shared source may keep mutable state only per channel.
-
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -24,10 +22,8 @@ class Viewport;
 
 namespace bitoscope::gui_waveform_frame {
 
-// WHY: Four lanes: eight scale only 4.5x at 56% efficiency (SMT) and take cores packers and decoders need.
 inline constexpr std::uint32_t kMaxRenderLanes = 4;
 
-// WHY: Below 2048 columns pool wake-up and join cost more than the split gives back (measured).
 inline constexpr std::uint64_t kMinThreadedFrameColumns = 2048;
 
 std::uint32_t renderLanes(std::uint32_t hardwareThreads);

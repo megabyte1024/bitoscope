@@ -6,10 +6,10 @@
 
 #include "present_mode.h"
 
-// WHY: Include vulkan.h before glfw3.h, so GLFW declares its Vulkan functions.
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <format>
 #include <limits>
@@ -21,6 +21,12 @@
 namespace bitoscope::gui::linux_platform {
 
 namespace {
+
+constexpr std::chrono::milliseconds kLongestWaitOfFrame{100};
+
+constexpr std::uint64_t nanoseconds(std::chrono::milliseconds time) {
+  return static_cast<std::uint64_t>(std::chrono::nanoseconds(time).count());
+}
 
 std::string failure(const char* what, VkResult result) {
   return std::format("{} failed (VkResult {})", what, static_cast<int>(result));
@@ -67,13 +73,13 @@ std::optional<std::uint32_t> graphicsAndPresentFamily(VkPhysicalDevice device, V
   return std::nullopt;
 }
 
-// WHY: UNORM, not sRGB: Dear ImGui colours are written as they are, so both platform layers show the same colours.
 std::optional<VkSurfaceFormatKHR> chooseSurfaceFormat(VkPhysicalDevice device, VkSurfaceKHR surface) {
   std::uint32_t count = 0;
   vkGetPhysicalDeviceSurfaceFormatsKHR(device, surface, &count, nullptr);
   std::vector<VkSurfaceFormatKHR> formats(count);
   vkGetPhysicalDeviceSurfaceFormatsKHR(device, surface, &count, formats.data());
-  for (const VkFormat wanted : {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM}) {
+  constexpr std::array kFormatsThatKeepEncodedColors{VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM};
+  for (const VkFormat wanted : kFormatsThatKeepEncodedColors) {
     for (const VkSurfaceFormatKHR& format : formats) {
       if (format.format == wanted && format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
         return format;
@@ -90,30 +96,46 @@ std::expected<std::unique_ptr<VulkanDevice>, std::string> VulkanDevice::create(G
   std::unique_ptr<VulkanDevice> d(new VulkanDevice());
   d->readableRequested_ = readableSwapchain;
   d->vsync_ = !readableSwapchain;
-  if (auto made = d->createInstanceAndSurface(window); !made) {
+  if (auto made = d->build(window); !made) {
     return std::unexpected(made.error());
   }
-  if (auto made = d->pickPhysicalDevice(); !made) {
-    return std::unexpected(made.error());
+  return d;
+}
+
+std::expected<void, std::string> VulkanDevice::rebuild(GLFWwindow* window) {
+  tearDown();
+  auto made = build(window);
+  if (!made) {
+    tearDown();
   }
-  if (auto made = d->createDeviceAndQueue(); !made) {
-    return std::unexpected(made.error());
+  return made;
+}
+
+std::expected<void, std::string> VulkanDevice::build(GLFWwindow* window) {
+  if (auto made = createInstanceAndSurface(window); !made) {
+    return made;
   }
-  if (auto made = d->createRenderPassAndPools(); !made) {
-    return std::unexpected(made.error());
+  if (auto made = pickPhysicalDevice(); !made) {
+    return made;
   }
-  if (auto made = d->createFrames(); !made) {
-    return std::unexpected(made.error());
+  if (auto made = createDeviceAndQueue(); !made) {
+    return made;
+  }
+  if (auto made = createRenderPassAndPools(); !made) {
+    return made;
+  }
+  if (auto made = createFrames(); !made) {
+    return made;
   }
   int width = 0;
   int height = 0;
   glfwGetFramebufferSize(window, &width, &height);
-  if (auto made = d->rebuildSwapchain(static_cast<std::uint32_t>(std::max(width, 0)),
-                                      static_cast<std::uint32_t>(std::max(height, 0)));
+  if (auto made = rebuildSwapchain(static_cast<std::uint32_t>(std::max(width, 0)),
+                                   static_cast<std::uint32_t>(std::max(height, 0)));
       !made) {
     return std::unexpected(made.error());
   }
-  return d;
+  return {};
 }
 
 std::expected<void, std::string> VulkanDevice::createInstanceAndSurface(GLFWwindow* window) {
@@ -210,25 +232,21 @@ std::expected<void, std::string> VulkanDevice::createRenderPassAndPools() {
   subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
   subpass.colorAttachmentCount = 1;
   subpass.pColorAttachments = &reference;
-  // WHY: The layout transition waits for the image the acquire semaphore guards;
-  // the submit waits on it at colour-attachment-output.
-  VkSubpassDependency dependency{};
-  dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
-  dependency.dstSubpass = 0;
-  dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-  dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-  dependency.srcAccessMask = 0;
-  dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-  // WHY: Without this dependency the implicit one to VK_SUBPASS_EXTERNAL ends at BOTTOM_OF_PIPE
-  // and orders nothing after it.
-  VkSubpassDependency toCopy{};
-  toCopy.srcSubpass = 0;
-  toCopy.dstSubpass = VK_SUBPASS_EXTERNAL;
-  toCopy.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-  toCopy.dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT;
-  toCopy.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-  toCopy.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-  const VkSubpassDependency dependencies[] = {dependency, toCopy};
+  VkSubpassDependency afterAcquiredImage{};
+  afterAcquiredImage.srcSubpass = VK_SUBPASS_EXTERNAL;
+  afterAcquiredImage.dstSubpass = 0;
+  afterAcquiredImage.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  afterAcquiredImage.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  afterAcquiredImage.srcAccessMask = 0;
+  afterAcquiredImage.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  VkSubpassDependency beforeCopyThatFollows{};
+  beforeCopyThatFollows.srcSubpass = 0;
+  beforeCopyThatFollows.dstSubpass = VK_SUBPASS_EXTERNAL;
+  beforeCopyThatFollows.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  beforeCopyThatFollows.dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT;
+  beforeCopyThatFollows.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  beforeCopyThatFollows.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+  const VkSubpassDependency dependencies[] = {afterAcquiredImage, beforeCopyThatFollows};
   VkRenderPassCreateInfo passInfo{};
   passInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
   passInfo.attachmentCount = 1;
@@ -241,7 +259,6 @@ std::expected<void, std::string> VulkanDevice::createRenderPassAndPools() {
     return std::unexpected(failure("vkCreateRenderPass", r));
   }
 
-  // WHY: FREE_DESCRIPTOR_SET is needed: textures and waveform sets are freed one by one.
   const VkDescriptorPoolSize sizes[] = {
     {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 256},
     {VK_DESCRIPTOR_TYPE_SAMPLER, 16},
@@ -266,6 +283,11 @@ std::expected<void, std::string> VulkanDevice::createRenderPassAndPools() {
       r != VK_SUCCESS) {
     return std::unexpected(failure("vkCreateCommandPool", r));
   }
+  VkFenceCreateInfo fenceInfo{};
+  fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+  if (const VkResult r = vkCreateFence(device_, &fenceInfo, nullptr, &allFinished_); r != VK_SUCCESS) {
+    return std::unexpected(failure("vkCreateFence", r));
+  }
   return {};
 }
 
@@ -289,7 +311,7 @@ std::expected<void, std::string> VulkanDevice::createFrames() {
     }
     VkFenceCreateInfo fenceInfo{};
     fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;  // WHY: Signaled, so the first wait must not block.
+    fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
     if (const VkResult r = vkCreateFence(device_, &fenceInfo, nullptr, &frame.done); r != VK_SUCCESS) {
       return std::unexpected(failure("vkCreateFence", r));
     }
@@ -303,9 +325,12 @@ std::expected<void, std::string> VulkanDevice::createFrames() {
   return {};
 }
 
-std::expected<bool, std::string> VulkanDevice::rebuildSwapchain(std::uint32_t width,
-                                                               std::uint32_t height) {
-  vkDeviceWaitIdle(device_);
+std::expected<VulkanDevice::FrameStart, std::string> VulkanDevice::rebuildSwapchain(std::uint32_t width,
+                                                                                    std::uint32_t height) {
+  if (!finishedWithin(kLongestWaitOfFrame)) {
+    swapchainStale_ = true;
+    return FrameStart::NotTakenYet;
+  }
   releases_.completedUpTo(releases_.submittedSerial());
 
   VkSurfaceCapabilitiesKHR caps;
@@ -313,7 +338,6 @@ std::expected<bool, std::string> VulkanDevice::rebuildSwapchain(std::uint32_t wi
       r != VK_SUCCESS) {
     return std::unexpected(failure("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", r));
   }
-  // WHY: X11 sizes the surface itself in currentExtent; Wayland leaves it to the swapchain with 0xFFFFFFFF.
   VkExtent2D extent = caps.currentExtent;
   if (extent.width == std::numeric_limits<std::uint32_t>::max()) {
     extent.width = std::clamp(width, caps.minImageExtent.width, caps.maxImageExtent.width);
@@ -321,7 +345,7 @@ std::expected<bool, std::string> VulkanDevice::rebuildSwapchain(std::uint32_t wi
   }
   if (extent.width == 0 || extent.height == 0) {
     swapchainStale_ = true;
-    return false;
+    return FrameStart::Skipped;
   }
   minImageCount_ = std::max(caps.minImageCount + 1, 2u);
   if (caps.maxImageCount != 0) {
@@ -410,7 +434,7 @@ std::expected<bool, std::string> VulkanDevice::rebuildSwapchain(std::uint32_t wi
       return std::unexpected(failure("vkCreateSemaphore", r));
     }
   }
-  return true;
+  return FrameStart::Recording;
 }
 
 void VulkanDevice::destroySwapchainImages() {
@@ -435,23 +459,26 @@ std::expected<VulkanDevice::FrameStart, std::string> VulkanDevice::beginFrame(
   }
   if (swapchainStale_ || swapchain_ == VK_NULL_HANDLE || width != extent_.width ||
       height != extent_.height) {
-    const std::expected<bool, std::string> rebuilt = rebuildSwapchain(width, height);
-    if (!rebuilt) {
-      return std::unexpected(rebuilt.error());
-    }
-    if (!*rebuilt) {
-      return FrameStart::Skipped;
+    const std::expected<FrameStart, std::string> rebuilt = rebuildSwapchain(width, height);
+    if (!rebuilt || *rebuilt != FrameStart::Recording) {
+      return rebuilt;
     }
   }
 
   Frame& frame = frames_[frameSlot_];
-  if (auto waited = waitForFrameSlot(); !waited) {
-    return std::unexpected(waited.error());
+  const auto slotIsFree = frameSlotIsFree();
+  if (!slotIsFree) {
+    return std::unexpected(slotIsFree.error());
+  }
+  if (!*slotIsFree) {
+    return FrameStart::NotTakenYet;
   }
 
-  const VkResult acquired =
-    vkAcquireNextImageKHR(device_, swapchain_, std::numeric_limits<std::uint64_t>::max(),
-                          frame.imageAcquired, VK_NULL_HANDLE, &imageIndex_);
+  const VkResult acquired = vkAcquireNextImageKHR(device_, swapchain_, nanoseconds(kLongestWaitOfFrame),
+                                                  frame.imageAcquired, VK_NULL_HANDLE, &imageIndex_);
+  if (acquired == VK_TIMEOUT || acquired == VK_NOT_READY) {
+    return FrameStart::NotTakenYet;
+  }
   if (acquired == VK_ERROR_OUT_OF_DATE_KHR) {
     swapchainStale_ = true;
     return FrameStart::Skipped;
@@ -564,20 +591,20 @@ std::string VulkanDevice::presentModeName() const {
 }
 #endif
 
-std::expected<void, std::string> VulkanDevice::waitForFrameSlot() {
+std::expected<bool, std::string> VulkanDevice::frameSlotIsFree() {
   Frame& frame = frames_[frameSlot_];
-  if (const VkResult r = vkWaitForFences(device_, 1, &frame.done, VK_TRUE,
-                                         std::numeric_limits<std::uint64_t>::max());
-      r != VK_SUCCESS) {
+  const VkResult r = vkWaitForFences(device_, 1, &frame.done, VK_TRUE, nanoseconds(kLongestWaitOfFrame));
+  if (r == VK_TIMEOUT) {
+    return false;
+  }
+  if (r != VK_SUCCESS) {
     return std::unexpected(failure("vkWaitForFences", r));
   }
   releases_.completedUpTo(frame.serial);
-  return {};
+  return true;
 }
 
 void VulkanDevice::deferRelease(std::function<void()> release) {
-  // WHY: A signalled fence covers every earlier submission on the queue:
-  // DeferredReleases::completedUpTo() relies on it.
   releases_.defer(std::move(release));
 }
 
@@ -592,13 +619,7 @@ std::expected<void, std::string> VulkanDevice::submitOnce(
   if (const VkResult r = vkAllocateCommandBuffers(device_, &allocInfo, &commands); r != VK_SUCCESS) {
     return std::unexpected(failure("vkAllocateCommandBuffers", r));
   }
-  VkFence fence = VK_NULL_HANDLE;
-  const auto cleanUp = [&] {
-    if (fence != VK_NULL_HANDLE) {
-      vkDestroyFence(device_, fence, nullptr);
-    }
-    vkFreeCommandBuffers(device_, oneTimePool_, 1, &commands);
-  };
+  const auto cleanUp = [this, commands] { vkFreeCommandBuffers(device_, oneTimePool_, 1, &commands); };
   VkCommandBufferBeginInfo beginInfo{};
   beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
   beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -608,25 +629,15 @@ std::expected<void, std::string> VulkanDevice::submitOnce(
     cleanUp();
     return std::unexpected(failure("vkEndCommandBuffer", r));
   }
-  VkFenceCreateInfo fenceInfo{};
-  fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-  if (const VkResult r = vkCreateFence(device_, &fenceInfo, nullptr, &fence); r != VK_SUCCESS) {
-    cleanUp();
-    return std::unexpected(failure("vkCreateFence", r));
-  }
   VkSubmitInfo submit{};
   submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
   submit.commandBufferCount = 1;
   submit.pCommandBuffers = &commands;
-  VkResult r = vkQueueSubmit(queue_, 1, &submit, fence);
-  if (r == VK_SUCCESS) {
-    r = vkWaitForFences(device_, 1, &fence, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
-  }
-  cleanUp();
-  if (r != VK_SUCCESS) {
+  if (const VkResult r = vkQueueSubmit(queue_, 1, &submit, VK_NULL_HANDLE); r != VK_SUCCESS) {
+    cleanUp();
     return std::unexpected(failure("one-time submission", r));
   }
-  releases_.completedUpTo(releases_.submittedSerial());
+  deferRelease(cleanUp);
   return {};
 }
 
@@ -641,18 +652,42 @@ std::optional<std::uint32_t> VulkanDevice::memoryType(std::uint32_t typeBits,
   return std::nullopt;
 }
 
-void VulkanDevice::waitIdleAndRelease() {
-  if (device_ != VK_NULL_HANDLE) {
-    vkDeviceWaitIdle(device_);
+bool VulkanDevice::finishedWithin(std::chrono::milliseconds limit) {
+  if (allFinished_ == VK_NULL_HANDLE) {
+    return true;
   }
-  releases_.runAll();
+  const auto isReached = [this, limit] {
+    if (vkWaitForFences(device_, 1, &allFinished_, VK_TRUE, nanoseconds(limit)) == VK_TIMEOUT) {
+      return false;
+    }
+    vkResetFences(device_, 1, &allFinished_);
+    allFinishedAsked_ = false;
+    return true;
+  };
+  if (allFinishedAsked_ && !isReached()) {
+    return false;
+  }
+  constexpr std::uint32_t nothingMore = 0;
+  allFinishedAsked_ = vkQueueSubmit(queue_, nothingMore, nullptr, allFinished_) == VK_SUCCESS;
+  return !allFinishedAsked_ || isReached();
 }
 
-VulkanDevice::~VulkanDevice() {
-  waitIdleAndRelease();
+bool VulkanDevice::releaseAllWithin(std::chrono::milliseconds limit) {
+  if (!finishedWithin(limit)) {
+    return false;
+  }
+  releases_.runAll();
+  return true;
+}
+
+VulkanDevice::~VulkanDevice() { tearDown(); }
+
+void VulkanDevice::tearDown() {
+  releases_.runAll();
   if (device_ != VK_NULL_HANDLE) {
 #ifdef BITOSCOPE_GUI_TEST_HOOK
     destroyReadbackBuffer();
+    readbackRecorded_ = false;
 #endif
     destroySwapchainImages();
     if (swapchain_ != VK_NULL_HANDLE) {
@@ -668,6 +703,9 @@ VulkanDevice::~VulkanDevice() {
       if (frame.commandPool != VK_NULL_HANDLE) {
         vkDestroyCommandPool(device_, frame.commandPool, nullptr);
       }
+    }
+    if (allFinished_ != VK_NULL_HANDLE) {
+      vkDestroyFence(device_, allFinished_, nullptr);
     }
     if (oneTimePool_ != VK_NULL_HANDLE) {
       vkDestroyCommandPool(device_, oneTimePool_, nullptr);
@@ -686,6 +724,21 @@ VulkanDevice::~VulkanDevice() {
   if (instance_ != VK_NULL_HANDLE) {
     vkDestroyInstance(instance_, nullptr);
   }
+  swapchain_ = VK_NULL_HANDLE;
+  swapchainStale_ = false;
+  frames_ = {};
+  frameSlot_ = 0;
+  recording_ = false;
+  oneTimePool_ = VK_NULL_HANDLE;
+  allFinished_ = VK_NULL_HANDLE;
+  allFinishedAsked_ = false;
+  descriptorPool_ = VK_NULL_HANDLE;
+  renderPass_ = VK_NULL_HANDLE;
+  queue_ = VK_NULL_HANDLE;
+  device_ = VK_NULL_HANDLE;
+  physicalDevice_ = VK_NULL_HANDLE;
+  surface_ = VK_NULL_HANDLE;
+  instance_ = VK_NULL_HANDLE;
 }
 
 #ifdef BITOSCOPE_GUI_TEST_HOOK
@@ -711,7 +764,10 @@ void VulkanDevice::recordReadback(VkCommandBuffer commands) {
   }
   const VkDeviceSize size = static_cast<VkDeviceSize>(extent_.width) * extent_.height * 4;
   if (size != readbackSize_) {
-    vkDeviceWaitIdle(device_);
+    if (!finishedWithin(kLongestWaitOfFrame)) {
+      readbackError_ = "graphics card is still busy with pictures before; try again";
+      return;
+    }
     destroyReadbackBuffer();
     VkBufferCreateInfo bufferInfo{};
     bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -780,7 +836,7 @@ void VulkanDevice::recordReadback(VkCommandBuffer commands) {
   vkCmdCopyImageToBuffer(commands, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readbackBuffer_, 1, &region);
 
   VkImageMemoryBarrier toPresent = toSource;
-  toPresent.srcAccessMask = 0;  // WHY: A read before a layout transition needs an execution dependency only.
+  toPresent.srcAccessMask = 0;
   toPresent.dstAccessMask = 0;
   toPresent.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
   toPresent.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
@@ -810,8 +866,8 @@ std::expected<bitoscope::gui_test_input::RgbaPicture, std::string> VulkanDevice:
     return std::unexpected(std::move(error));
   }
   readbackRecorded_ = false;
-  if (const VkResult r = vkWaitForFences(device_, 1, &readbackFence_, VK_TRUE,
-                                         std::numeric_limits<std::uint64_t>::max());
+  constexpr std::chrono::milliseconds longestReadback{2000};
+  if (const VkResult r = vkWaitForFences(device_, 1, &readbackFence_, VK_TRUE, nanoseconds(longestReadback));
       r != VK_SUCCESS) {
     return std::unexpected(failure("vkWaitForFences(readback)", r));
   }

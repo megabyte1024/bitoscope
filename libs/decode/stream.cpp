@@ -7,7 +7,11 @@
 #include <format>
 #include <utility>
 
+#include "numbers_as_text.h"
+
 namespace bitoscope::decode {
+
+using display_text::withThousands;
 
 std::string_view streamTypeName(StreamType type) {
   switch (type) {
@@ -27,9 +31,12 @@ bool kindBelongs(StreamType type, uint32_t kind) {
 
 namespace {
 
+std::string itemOf(std::string_view output, const StreamItem& item) {
+  return std::format("output '{}': item [{}, {})", output, withThousands(item.begin), withThousands(item.end));
+}
+
 std::string notInside(std::string_view output, const StreamItem& item, uint64_t samples) {
-  return std::format("output '{}': item [{}, {}) is not inside capture's {} samples", output, item.begin, item.end,
-                     samples);
+  return std::format("{} is not inside capture's {} samples", itemOf(output, item), withThousands(samples));
 }
 
 bool fits(uint64_t value, uint32_t width) { return width >= 64 || (value >> width) == 0; }
@@ -100,20 +107,18 @@ void GuardedStreamSink::add(uint32_t output, std::span<const StreamItem> batch) 
 std::string StreamGuard::check(uint32_t output, const StreamItem& item) const {
   const GuardedOutput& o = outputs_[output];
   if (!kindBelongs(o.type, item.kind)) {
-    return std::format("output '{}': item [{}, {}) has kind {}, which {} does not have", o.name, item.begin,
-                       item.end, item.kind, streamTypeName(o.type));
+    return std::format("{} has kind {}, which {} does not have", itemOf(o.name, item), item.kind, streamTypeName(o.type));
   }
   if (item.begin >= item.end) {
-    return std::format("output '{}': item [{}, {}) is empty or reversed", o.name, item.begin, item.end);
+    return std::format("{} is empty or reversed", itemOf(o.name, item));
   }
   if (item.end > sample_count_) return notInside(o.name, item, sample_count_);
   if (seen_[output] && item.begin < last_begin_[output]) {
-    return std::format("output '{}': item [{}, {}) begins before previous item's begin {}", o.name,
-                       item.begin, item.end, last_begin_[output]);
+    return std::format("{} begins before previous item's begin {}", itemOf(o.name, item),
+                       withThousands(last_begin_[output]));
   }
   if (item.kind == kKindData && !valueFits(o.type, o.width, item.value)) {
-    return std::format("output '{}': item [{}, {}) has value 0x{:X}, wider than {} bits", o.name, item.begin,
-                       item.end, item.value, o.width);
+    return std::format("{} has value 0x{:X}, wider than {} bits", itemOf(o.name, item), item.value, o.width);
   }
   return {};
 }

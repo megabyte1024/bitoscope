@@ -21,7 +21,7 @@ inline constexpr std::size_t kLaneSummaryAnnotationsPerColumn = 4;
 bool laneNeedsSummary(std::size_t annotationsInView, std::uint32_t widthPixels);
 
 struct LaneTextMark {
-  AnnotationRef annotation;
+  annotation_groups::AnnotationRef annotation;
   std::uint32_t firstColumn = 0;
   std::uint32_t lastColumn = 0;
   bool operator==(const LaneTextMark&) const = default;
@@ -33,18 +33,14 @@ struct AnnotationLaneSummary {
   std::size_t decided = 0;
 };
 
-AnnotationLaneSummary summarizeLane(const AnnotationGroups& groups, double firstVisibleSample, double samplesPerPixel,
-                                    std::uint32_t widthPixels, std::uint32_t minTextColumns = 8);
-AnnotationLaneSummary summarizeLane(AnnotationReader& reader, double firstVisibleSample, double samplesPerPixel,
-                                    std::uint32_t widthPixels, std::uint32_t minTextColumns = 8);
-AnnotationLaneSummary summarizeLane(AnnotationReader& reader, const LaneCoverage& coverage, double firstVisibleSample,
-                                    double samplesPerPixel, std::uint32_t widthPixels, std::uint32_t minTextColumns = 8);
-
-std::optional<AnnotationRef> annotationAtColumn(const AnnotationGroups& groups, double firstVisibleSample,
-                                                double samplesPerPixel, std::uint32_t widthPixels,
-                                                std::uint32_t column);
-std::optional<AnnotationRef> annotationAtColumn(AnnotationReader& reader, double firstVisibleSample,
-                                                double samplesPerPixel, std::uint32_t widthPixels,
-                                                std::uint32_t column);
+AnnotationLaneSummary summarizeLane(const annotation_groups::AnnotationGroups& groups, double firstVisibleSample,
+                                    double samplesPerPixel, std::uint32_t widthPixels,
+                                    std::uint32_t minTextColumns = 8);
+AnnotationLaneSummary summarizeLane(annotation_groups::AnnotationReader& reader, double firstVisibleSample,
+                                    double samplesPerPixel, std::uint32_t widthPixels,
+                                    std::uint32_t minTextColumns = 8);
+AnnotationLaneSummary summarizeLane(annotation_groups::AnnotationReader& reader, const LaneCoverage& coverage,
+                                    double firstVisibleSample, double samplesPerPixel, std::uint32_t widthPixels,
+                                    std::uint32_t minTextColumns = 8);
 
 }

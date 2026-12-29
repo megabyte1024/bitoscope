@@ -41,9 +41,11 @@ CDeclaration::CDeclaration(plugin::DecoderDeclaration declaration, bitoscope_dec
   for (const std::string& id : d.protocols) protocols_.push_back(id.c_str());
   for (const plugin::AnnotationClass& k : d.classes) {
     classes_.push_back({k.id, k.name.c_str(), static_cast<int>(k.format), k.hexDigits, textOrNone(k.hexDigitsOption),
-                        static_cast<int>(k.role)});
+                        static_cast<int>(k.role), dataOrNone(k.rows), k.rows.size()});
   }
-  for (const plugin::AnnotationRow& r : d.rows) rows_.push_back({r.id, r.name.c_str()});
+  for (const plugin::AnnotationRow& r : d.rows) {
+    rows_.push_back({r.id, r.name.c_str(), textOrNone(r.requiresChannel)});
+  }
   for (const plugin::DecoderOutput& o : d.outputs) {
     outputs_.push_back({o.name.c_str(), o.description.c_str(), static_cast<int>(o.type), o.width,
                         textOrNone(o.widthOption), textOrNone(o.requiresChannel), o.display.c_str(),
@@ -87,6 +89,8 @@ CDeclaration::CDeclaration(plugin::DecoderDeclaration declaration, bitoscope_dec
   decoder_.num_protocols = protocols_.size();
   decoder_.row_sources = dataOrNone(rowSources_);
   decoder_.num_row_sources = rowSources_.size();
+  decoder_.told_late_rows = dataOrNone(d.toldLateRows);
+  decoder_.num_told_late_rows = d.toldLateRows.size();
 }
 
 }

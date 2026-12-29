@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <format>
 #include <limits>
 #include <set>
 #include <utility>
@@ -196,24 +197,24 @@ std::expected<KeyedLaneOrder, std::string> parseTokens(std::string_view text,
       case 'T': entry.placement = LanePlacement::Top; break;
       case 'S': entry.placement = LanePlacement::Scroll; break;
       case 'B': entry.placement = LanePlacement::Bottom; break;
-      default: return std::unexpected("unknown placement in lane token " + quoted(token));
+      default: return std::unexpected(std::format("unknown placement in lane token {}", quoted(token)));
     }
     if (token.size() < 2 || token[1] != ':') {
-      return std::unexpected("lane token " + quoted(token) + " needs ':' after placement");
+      return std::unexpected(std::format("lane token {} needs ':' after placement", quoted(token)));
     }
     if (token.size() < 3 || (token[2] != 'c' && token[2] != 'd')) {
-      return std::unexpected("unknown lane kind in lane token " + quoted(token));
+      return std::unexpected(std::format("unknown lane kind in lane token {}", quoted(token)));
     }
     entry.key.kind = token[2] == 'd' ? LaneKind::Decoder : LaneKind::Channel;
 
     const std::string_view rest = token.substr(3);
     if (entry.key.kind == LaneKind::Decoder && !rest.empty() && rest.front() == '[') {
       if (rest.back() != ']' || rest.size() < 3) {
-        return std::unexpected("decoder key is not closed in lane token " + quoted(token));
+        return std::unexpected(std::format("decoder key is not closed in lane token {}", quoted(token)));
       }
       const std::string_view key = rest.substr(1, rest.size() - 2);
-      if (!writableKey(key)) return std::unexpected("bad decoder key in lane token " + quoted(token));
-      if (!keys) return std::unexpected("lane token " + quoted(token) + " names decoder by key");
+      if (!writableKey(key)) return std::unexpected(std::format("bad decoder key in lane token {}", quoted(token)));
+      if (!keys) return std::unexpected(std::format("lane token {} names decoder by key", quoted(token)));
       const auto at = std::find(keys->begin(), keys->end(), key);
       if (at == keys->end()) {
         dropped.emplace_back(key);
@@ -223,18 +224,18 @@ std::expected<KeyedLaneOrder, std::string> parseTokens(std::string_view text,
     } else {
       const std::string_view digits = rest;
       if (digits.empty() || !std::all_of(digits.begin(), digits.end(), [](char c) { return c >= '0' && c <= '9'; })) {
-        return std::unexpected("bad lane number in lane token " + quoted(token));
+        return std::unexpected(std::format("bad lane number in lane token {}", quoted(token)));
       }
       std::uint32_t value = 0;
       const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), value);
       if (error != std::errc{} || end != digits.data() + digits.size()) {
-        return std::unexpected("lane number out of range in lane token " + quoted(token));
+        return std::unexpected(std::format("lane number out of range in lane token {}", quoted(token)));
       }
       entry.key.index = value;
     }
 
     if (!seen.insert({static_cast<int>(entry.key.kind), entry.key.index}).second) {
-      return std::unexpected("lane " + quoted(token.substr(2)) + " is listed twice");
+      return std::unexpected(std::format("lane {} is listed twice", quoted(token.substr(2))));
     }
     entries.push_back(entry);
   }

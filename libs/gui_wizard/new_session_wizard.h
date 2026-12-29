@@ -100,7 +100,6 @@ class NewSessionWizard {
   bool canCreate() const;
   std::optional<NewDevice> create() const;
 
-  // WHY: Double click activates only list-only pages: other device pages have fields beside their list (owner).
   bool isListOnlyPage() const;
 
   std::optional<NewDevice> activateListItem(std::size_t index);

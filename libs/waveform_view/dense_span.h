@@ -15,12 +15,8 @@ namespace bitoscope::waveform_view {
 class Viewport;
 class WaveformSource;
 
-// WHY: Gap of two columns: 2 x ceil(samplesPerPixel) always holds a whole drawn column at every scroll offset,
-// one column does not.
 inline constexpr uint64_t kDenseGapMinColumns = 2;
 
-// WHY: Ends come from blocks at four or more per column: sample probes there decode extra segments and cost 33%
-// per frame.
 inline constexpr uint64_t kDenseBlockEndMinBlocks = 4;
 
 struct DenseSpan {
