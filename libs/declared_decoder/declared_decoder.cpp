@@ -32,8 +32,9 @@ ValueFormat valueFormatOf(const dec::ValueFormat& in) {
     out.kind = ValueFormatKind::Decimal;
   } else if (std::holds_alternative<dec::NOfMBytesValue>(in)) {
     out.kind = ValueFormatKind::NOfMBytes;
-  } else if (std::holds_alternative<dec::BytesValue>(in)) {
+  } else if (const auto* bytes = std::get_if<dec::BytesValue>(&in)) {
     out.kind = ValueFormatKind::Bytes;
+    out.bytes_are_text = bytes->text;
   }
   return out;
 }

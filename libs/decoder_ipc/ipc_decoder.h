@@ -70,6 +70,7 @@ struct NOfMBytesValue {
   bool operator==(const NOfMBytesValue&) const = default;
 };
 struct BytesValue {
+  bool text = false;
   bool operator==(const BytesValue&) const = default;
 };
 using ValueFormat = std::variant<NoValue, HexValue, Address7Value, NOfMValue, DecimalValue, NOfMBytesValue, BytesValue,

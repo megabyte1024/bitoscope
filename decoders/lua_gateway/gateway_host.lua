@@ -146,7 +146,7 @@ local function integer_text(v, where, what)
   return format("%d", v)
 end
 
-local FORMATS = { none = 0, hex = 1, address7 = 2, n_of_m = 3, decimal = 4, n_of_m_bytes = 5, bytes = 6 }
+local FORMATS = { none = 0, hex = 1, address7 = 2, n_of_m = 3, decimal = 4, n_of_m_bytes = 5, bytes = 6, text = 7 }
 local ROLES = { none = 0, data = 1, start = 2, stop = 3, ok = 4, error = 5, control = 6, address = 7, bit = 8,
                 info = 9 }
 
@@ -364,8 +364,8 @@ local function normalize(decl)
     local f = text(c, "format", where, false) or "none"
     r.format = FORMATS[f]
     if r.format == nil then
-      fail(where, "'format' must be \"none\", \"hex\", \"address7\", \"n_of_m\", \"decimal\", \"n_of_m_bytes\" or "
-           .. "\"bytes\", not \"" .. f .. "\"")
+      fail(where, "'format' must be \"none\", \"hex\", \"address7\", \"n_of_m\", \"decimal\", \"n_of_m_bytes\", "
+           .. "\"bytes\" or \"text\", not \"" .. f .. "\"")
     end
     local digits = rawget(c, "hex_digits")
     if digits ~= nil then

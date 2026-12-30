@@ -67,8 +67,8 @@ void build(w::ValueFormat::Builder out, const ValueFormat& in) {
     out.setDecimal();
   } else if (std::holds_alternative<NOfMBytesValue>(in)) {
     out.setNOfMBytes();
-  } else if (std::holds_alternative<BytesValue>(in)) {
-    out.setBytes();
+  } else if (const auto* bytes = std::get_if<BytesValue>(&in)) {
+    out.initBytes().setAreText(bytes->text);
   } else {
     out.setNone();
   }
@@ -276,7 +276,7 @@ ValueFormat read(w::ValueFormat::Reader in) {
     case w::ValueFormat::N_OF_M_BYTES:
       return NOfMBytesValue{};
     case w::ValueFormat::BYTES:
-      return BytesValue{};
+      return BytesValue{in.getBytes().getAreText()};
   }
   return UnknownMember{static_cast<uint16_t>(in.which())};
 }

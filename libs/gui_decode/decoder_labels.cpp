@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <format>
+#include <utility>
 
 #include "display_text.h"
 #include "spec_display.h"
@@ -24,10 +25,17 @@ bool isOwnIdRest(std::string_view rest) {
   return std::all_of(rest.begin() + 1, rest.end(), [](char c) { return c >= '0' && c <= '9'; });
 }
 
+std::string withCapital(std::string label) {
+  if (!label.empty() && label.front() >= 'a' && label.front() <= 'z') label.front() = static_cast<char>(label.front() - 'a' + 'A');
+  return label;
+}
+
 std::string ownDisplayName(std::string_view decoderName) {
   std::string text(decoderName);
   std::replace(text.begin(), text.end(), '_', ' ');
-  return display_text::displayName(text);
+  const bool severalWords = text != decoderName;
+  std::string shown = display_text::displayName(text);
+  return severalWords ? withCapital(std::move(shown)) : shown;
 }
 
 }
@@ -73,9 +81,7 @@ std::string humanLabel(std::string_view id, std::string_view display) {
   if (!display.empty()) return display_text::displayName(display);
   std::string text(id);
   std::replace(text.begin(), text.end(), '_', ' ');
-  std::string label = display_text::displayName(text);
-  if (!label.empty() && label.front() >= 'a' && label.front() <= 'z') label.front() = static_cast<char>(label.front() - 'a' + 'A');
-  return label;
+  return withCapital(display_text::displayName(text));
 }
 
 std::string inputLabel(const decode::InputSpec& spec) {

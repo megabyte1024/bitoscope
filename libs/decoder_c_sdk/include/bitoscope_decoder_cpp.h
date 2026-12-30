@@ -701,6 +701,7 @@ enum class ValueFormat : int {
   decimal = BITOSCOPE_VALUE_DECIMAL,
   nOfMBytes = BITOSCOPE_VALUE_N_OF_M_BYTES,
   bytes = BITOSCOPE_VALUE_BYTES,
+  text = BITOSCOPE_VALUE_TEXT,
 };
 enum class StreamType : int { words = BITOSCOPE_STREAM_WORDS, spiTransfers = BITOSCOPE_STREAM_SPI_TRANSFERS };
 enum class AnnotationRole : int {

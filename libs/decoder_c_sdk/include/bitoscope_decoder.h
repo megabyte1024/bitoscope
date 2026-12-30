@@ -166,6 +166,7 @@ int bitoscope_run_decoder_plugin(int argc, char** argv, bitoscope_list_decoders_
 #define BITOSCOPE_VALUE_DECIMAL 4  /* IMPLEMENT: the value in decimal ("Length: 12", or "12" with no name) */
 #define BITOSCOPE_VALUE_N_OF_M_BYTES 5 /* IMPLEMENT: "name (N of M bytes)": N in the low 32 bits, M in the high 32 */
 #define BITOSCOPE_VALUE_BYTES 6    /* IMPLEMENT: a value wider than 64 bits: emitted with bitoscope_emit_bytes(), shown as hex bytes */
+#define BITOSCOPE_VALUE_TEXT 7     /* IMPLEMENT: as BITOSCOPE_VALUE_BYTES, but the bytes are text (ASCII or UTF-8), shown as such */
 
 /* IMPLEMENT: What a decoder's stream carries. 0 is not a type: a declaration that leaves it is refused. */
 #define BITOSCOPE_STREAM_WORDS 1         /* IMPLEMENT: words of 1-32 bits, and the boundaries between frames */

@@ -1,10 +1,18 @@
 # SPDX-License-Identifier: MIT
 
 add_library(bitoscope_decoders_lowlevel STATIC
+    can_frame.cpp
+    frame_search.cpp
+    itm_packets.cpp
     lowlevel_decoders.cpp
+    native_can.cpp
     native_i2c.cpp
     native_spi.cpp
+    native_tpiu.cpp
     native_uart.cpp
+    source_watch.cpp
+    tpiu_frame.cpp
+    tpiu_stream.cpp
 )
 target_include_directories(bitoscope_decoders_lowlevel PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(bitoscope_decoders_lowlevel PUBLIC bitoscope_decoder_c_sdk)

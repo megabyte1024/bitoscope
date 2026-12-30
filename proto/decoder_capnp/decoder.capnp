@@ -126,8 +126,12 @@ struct ValueFormat {
     nOfM @3 :Void;
     decimal @4 :Void;
     nOfMBytes @5 :Void;
-    bytes @6 :Void;
+    bytes @6 :BytesFormat;
   }
+}
+
+struct BytesFormat {
+  areText @0 :Bool;
 }
 
 struct HexFormat {

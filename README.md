@@ -36,7 +36,7 @@ Bitoscope is an open-source logic analyzer application.
 
 ### Protocol decoders
 
-- Decoders are either native, with C ABI (built-in: I2C, SPI, UART), or Lua scripts run by
+- Decoders are either native, with C ABI (built-in: I2C, SPI, UART, CAN and CAN FD, TPIU for Cortex-M trace), or Lua scripts run by
   LuaJIT (built-in: COBS, SPI NOR flash).
 - Decoder chains: a decoder can decode another decoder's output.
 
@@ -196,7 +196,7 @@ dist/
   drivers/
     demo                 simulated device; demo.exe on Windows
   decoders/
-    decoders_lowlevel    UART, SPI and I2C; .exe on Windows
+    decoders_lowlevel    UART, SPI, I2C, CAN and TPIU; .exe on Windows
     decoders_luajit      Lua decoders; .exe on Windows
 ```
 
@@ -281,7 +281,7 @@ libs/          the shared libraries:
   hdf5_writer/, hdf5_reader/         the capture file format
   gui_*/, waveform_*/                GUI building blocks
 drivers/       drivers: demo/ (simulated device; signals/ holds its UART, SPI and I2C sources)
-decoders/      decoder plugins: lowlevel/ (UART, SPI, I2C in C++),
+decoders/      decoder plugins: lowlevel/ (UART, SPI, I2C, CAN, TPIU in C++),
                lua_gateway/ (the LuaJIT host and its built-in scripts)
 share/         triggers/ (example triggers and the trigger guide), JSON Schema of trigger files
 proto/         the plugin protocol's Cap'n Proto schemas

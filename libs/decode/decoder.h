@@ -67,6 +67,7 @@ struct ValueFormat {
   ValueFormatKind kind = ValueFormatKind::None;
   uint32_t hex_min_digits = 0;
   std::string hex_digits_option{};
+  bool bytes_are_text = false;
   bool operator==(const ValueFormat&) const = default;
 };
 

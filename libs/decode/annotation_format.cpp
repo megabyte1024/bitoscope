@@ -47,23 +47,25 @@ std::string styledHex(uint64_t value, uint32_t digits, HexStyle style) {
   return text;
 }
 
+char escapeOf(uint8_t byte) {
+  switch (byte) {
+  case 0x07: return 'a';
+  case 0x08: return 'b';
+  case 0x09: return 't';
+  case 0x0A: return 'n';
+  case 0x0B: return 'v';
+  case 0x0C: return 'f';
+  case 0x0D: return 'r';
+  default: return 0;
+  }
+}
+
 std::string asciiText(uint8_t byte) {
   constexpr char kBackslash = 92;
   constexpr char kQuote = 39;
   if (byte == kQuote || byte == kBackslash) return std::string{kQuote, kBackslash, static_cast<char>(byte), kQuote};
   if (byte > 0x20 && byte < 0x7F) return std::string{kQuote, static_cast<char>(byte), kQuote};
-  char escape = 0;
-  switch (byte) {
-  case 0x07: escape = 'a'; break;
-  case 0x08: escape = 'b'; break;
-  case 0x09: escape = 't'; break;
-  case 0x0A: escape = 'n'; break;
-  case 0x0B: escape = 'v'; break;
-  case 0x0C: escape = 'f'; break;
-  case 0x0D: escape = 'r'; break;
-  default: break;
-  }
-  if (escape != 0) return std::string{kQuote, kBackslash, escape, kQuote};
+  if (const char escape = escapeOf(byte); escape != 0) return std::string{kQuote, kBackslash, escape, kQuote};
   return std::format("[{:02X}]", byte);
 }
 
@@ -80,6 +82,51 @@ std::string bytesText(std::span<const uint8_t> bytes, HexStyle style) {
     text += styledHex(byte, 2, style);
   }
   return text;
+}
+
+bool isContinuation(uint8_t byte) { return (byte & 0xC0) == 0x80; }
+
+size_t printableUtf8Length(std::span<const uint8_t> bytes) {
+  constexpr uint32_t kFirstPrintableBeyondAscii = 0xA0;
+  constexpr uint32_t kFirstSurrogate = 0xD800;
+  constexpr uint32_t kLastSurrogate = 0xDFFF;
+  constexpr uint32_t kLastCodePoint = 0x10FFFF;
+  const uint8_t lead = bytes.front();
+  const size_t length = (lead & 0xE0) == 0xC0 ? 2 : (lead & 0xF0) == 0xE0 ? 3 : (lead & 0xF8) == 0xF0 ? 4 : 0;
+  if (length == 0 || bytes.size() < length) return 0;
+  uint32_t point = lead & (0x7Fu >> length);
+  for (const uint8_t byte : bytes.subspan(1, length - 1)) {
+    if (!isContinuation(byte)) return 0;
+    point = (point << 6) | (byte & 0x3Fu);
+  }
+  constexpr uint32_t kSmallestOfLength[5]{0, 0, 0x80, 0x800, 0x10000};
+  const bool shortest = point >= kSmallestOfLength[length];
+  const bool surrogate = point >= kFirstSurrogate && point <= kLastSurrogate;
+  return shortest && !surrogate && point >= kFirstPrintableBeyondAscii && point <= kLastCodePoint ? length : 0;
+}
+
+std::string readableText(std::span<const uint8_t> bytes) {
+  std::string text;
+  while (!bytes.empty()) {
+    const uint8_t byte = bytes.front();
+    size_t taken = 1;
+    if (byte >= 0x20 && byte < 0x7F) {
+      text += static_cast<char>(byte);
+    } else if (const size_t length = printableUtf8Length(bytes); length > 0) {
+      text.append(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(length));
+      taken = length;
+    } else if (const char escape = escapeOf(byte); escape != 0) {
+      text += std::format("\\{}", escape);
+    } else {
+      text += std::format("[{:02X}]", byte);
+    }
+    bytes = bytes.subspan(taken);
+  }
+  return text;
+}
+
+std::string valueOfBytes(const AnnotationClass& cls, std::span<const uint8_t> bytes, HexStyle style) {
+  return cls.format.bytes_are_text ? readableText(bytes) : bytesText(bytes, style);
 }
 
 const AnnotationClass* classOf(const std::vector<AnnotationClass>& classes, uint32_t id) {
@@ -191,7 +238,7 @@ std::string formatAnnotation(const std::vector<AnnotationClass>& classes, const 
                              const OptionMap& options, std::span<const uint8_t> bytes) {
   const AnnotationClass* cls = classOf(classes, annotation.cls);
   if (cls == nullptr || cls->format.kind != ValueFormatKind::Bytes) return formatAnnotation(classes, annotation, options);
-  return withName(*cls, bytesText(bytes, HexStyle::Bare));
+  return withName(*cls, valueOfBytes(*cls, bytes, HexStyle::Bare));
 }
 
 std::string formatAnnotation(const std::vector<AnnotationClass>& classes, const Annotation& annotation,
@@ -200,7 +247,7 @@ std::string formatAnnotation(const std::vector<AnnotationClass>& classes, const 
   if (cls == nullptr || cls->format.kind != ValueFormatKind::Bytes) {
     return formatAnnotation(classes, annotation, options, format);
   }
-  return withName(*cls, bytesText(bytes, format.style));
+  return withName(*cls, valueOfBytes(*cls, bytes, format.style));
 }
 
 }

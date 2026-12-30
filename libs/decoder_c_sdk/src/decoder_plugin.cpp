@@ -278,10 +278,14 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
       case BITOSCOPE_VALUE_BYTES:
         cls.format = dec::BytesValue{};
         break;
+      case BITOSCOPE_VALUE_TEXT:
+        cls.format = dec::BytesValue{true};
+        break;
       default:
         return refuse(std::format("{} has format {}; it is BITOSCOPE_VALUE_NONE, BITOSCOPE_VALUE_HEX, "
                                   "BITOSCOPE_VALUE_ADDRESS7, BITOSCOPE_VALUE_N_OF_M, BITOSCOPE_VALUE_DECIMAL, "
-                                  "BITOSCOPE_VALUE_N_OF_M_BYTES or BITOSCOPE_VALUE_BYTES", what, k.format));
+                                  "BITOSCOPE_VALUE_N_OF_M_BYTES, BITOSCOPE_VALUE_BYTES or BITOSCOPE_VALUE_TEXT", what,
+                                  k.format));
     }
     if (k.role < BITOSCOPE_ROLE_NONE || k.role > BITOSCOPE_ROLE_INFO) {
       return refuse(std::format("{} has role {}; it is one of BITOSCOPE_ROLE_NONE to BITOSCOPE_ROLE_INFO", what,
