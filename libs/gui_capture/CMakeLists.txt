@@ -2,6 +2,7 @@
 
 add_library(bitoscope_gui_capture STATIC
     capture_end_recorder.cpp
+    capture_events.h
     capture_end_recorder.h
     capture_history.cpp
     capture_history.h
@@ -32,6 +33,8 @@ add_library(bitoscope_gui_capture STATIC
     live_capture_slot.h
     panel_capture.cpp
     panel_capture.h
+    posting_acquisition_events.cpp
+    posting_acquisition_events.h
     repeat_run.cpp
     repeat_run.h
     run_capture.cpp
@@ -54,8 +57,8 @@ target_include_directories(bitoscope_gui_capture PUBLIC ${CMAKE_CURRENT_SOURCE_D
 find_package(Threads REQUIRED)
 target_link_libraries(bitoscope_gui_capture
     PUBLIC bitoscope_acquisition bitoscope_gui_events bitoscope_trigger bitoscope_trigger_file
-           bitoscope_waveform_view bitoscope_display_text
-    PRIVATE Threads::Threads bitoscope_fixed_math
+           bitoscope_waveform_view bitoscope_display_text bitoscope_typed_text
+    PRIVATE Threads::Threads bitoscope_fixed_math bitoscope_driver_ipc_host
 )
 
 target_compile_features(bitoscope_gui_capture PUBLIC cxx_std_23)

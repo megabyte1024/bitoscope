@@ -6,21 +6,46 @@
 
 #include <algorithm>
 #include <chrono>
-#include <exception>
 #include <format>
 #include <limits>
 #include <new>
 #include <stdexcept>
-#include <system_error>
+#include <utility>
 
-#include "crc32c.h"
-#include "display_text.h"
 #include "numbers_as_text.h"
-#include "ring_encoding.h"
-#include "run_segment.h"
-#include "triggered_window.h"
 
 namespace bitoscope::capture {
+
+namespace {
+
+bool windowOutlastsTailRefresh(const CapturePlan& plan) {
+  return uint64_t{plan.samplesPerWindow()} * 1'000'000 > kTailRefreshMs * plan.sampleRateMilliHz();
+}
+
+std::expected<host::WindowAssembler, std::string> makeAssembler(const CapturePlan& plan, uint32_t pack_workers) {
+  const uint64_t num_buffers = windowPoolBuffers(pack_workers);
+  if (num_buffers > std::numeric_limits<uint32_t>::max()) {
+    return std::unexpected(std::format(
+        "{} windows in flight to packers need {} window buffers, more than pool can hold",
+        packPoolDepth(pack_workers), num_buffers));
+  }
+  host::AssemblerConfig config;
+  config.samples_per_window = plan.samplesPerWindow();
+  config.num_buffers = static_cast<uint32_t>(num_buffers);
+  try {
+    return host::WindowAssembler::create(config, plan.channels());
+  } catch (const std::bad_alloc&) {
+    return std::unexpected(std::format(
+        "out of memory reserving {} window buffers of {} samples across {} channels for "
+        "capture's {} samples",
+        config.num_buffers, config.samples_per_window, plan.channels(), plan.totalSamples()));
+  } catch (const std::length_error&) {
+    return std::unexpected(std::format("cannot reserve {} window buffers: more memory than this platform can address",
+                                       config.num_buffers));
+  }
+}
+
+}
 
 std::expected<std::unique_ptr<CaptureSession>, std::string> CaptureSession::create(RawCaptureBuffer&& buffer,
     SessionConfig config) {
@@ -28,224 +53,255 @@ std::expected<std::unique_ptr<CaptureSession>, std::string> CaptureSession::crea
   if (buffer.finalized()) return std::unexpected("capture buffer is already finalized");
   if (buffer.windowCount() != 0) return std::unexpected("capture buffer is not empty");
 
-  const CapturePlan& plan = buffer.plan();
-  std::optional<trigger_row::RowEngine> trigger;
-  const uint64_t num_buffers = windowPoolBuffers(config.pack_workers);
-
+  std::optional<TriggerSearch> search;
   if (config.trigger) {
-    const bitoscope::trigger::TriggerRequest& spec = *config.trigger;
-    if (config.device_channels.size() != plan.channels()) {
-      return std::unexpected(std::format("trigger needs numbers of {} captured channels, not {}", plan.channels(),
-                                         config.device_channels.size()));
-    }
-    if (auto usable = checkTriggeredWindow(plan.samplesPerWindow()); !usable) return std::unexpected(usable.error());
-    const uint64_t window = plan.samplesPerWindow();
-    const uint64_t lag = config.trigger_lag_samples;
-    const uint64_t oldest = oldestHitSamples(lag, static_cast<uint32_t>(window));
-    const auto minimum = triggeredPlanSamples(spec.pre_trigger_samples, spec.post_trigger_samples, oldest, window);
-    if (!minimum) {
-      return std::unexpected(std::format(
-          "trigger asks for {} samples before and {} after and may come {} samples late, which with one-window ({} "
-          "samples) front-offset margin overflows 64-bit total",
-          spec.pre_trigger_samples, spec.post_trigger_samples, oldest, window));
-    }
-    if (plan.totalSamples() < *minimum) {
-      return std::unexpected(std::format(
-          "capture plan holds {} samples, but trigger asking for {} ({} before "
-          "trigger and {} after, known up to {} samples late) needs at least {}: plan must reserve one whole window of "
-          "{} samples beyond pre + post as margin, because store keeps whole windows and "
-          "so starts up to window before T - pre, and without room last "
-          "post-trigger samples that were asked for would not fit",
-          plan.totalSamples(), spec.pre_trigger_samples + spec.post_trigger_samples, spec.pre_trigger_samples,
-          spec.post_trigger_samples, oldest, *minimum, window));
-    }
-
-    auto bound = trigger_row::bind(spec.row, config.device_channels, plan.sampleRateMilliHz(), spec.vocabularies);
-    if (!bound) return std::unexpected(trigger_row::problemText(bound.error()));
-    if (bound->sources.size() != config.trigger_sources.size()) {
-      return std::unexpected(std::format("trigger waits for {} decoders, but capture was given {}",
-                                         bound->sources.size(), config.trigger_sources.size()));
-    }
-    const size_t kept =
-        config.trigger_kept_bytes_for_test.value_or(trigger_row::mostKeptBytes(*bound, lag + window));
-    auto made = trigger_row::RowEngine::create(std::move(*bound), kept, lag);
+    auto made = TriggerSearch::create(*config.trigger,
+                                      {config.device_channels, std::move(config.trigger_sources), config.trigger_lag_samples,
+                                       config.trigger_kept_bytes_for_test},
+                                      buffer.plan());
     if (!made) return std::unexpected(made.error());
-    for (size_t i = 0; i < config.trigger_sources.size(); ++i) {
-      const auto captured = [&](uint32_t place) { return place < plan.channels(); };
-      const auto& source = config.trigger_sources[i];
-      if (source == nullptr || !std::ranges::all_of(source->places(), captured)) {
-        return std::unexpected(std::format("decoder {} of trigger reads lines that are not captured", i + 1));
-      }
-    }
-    trigger = std::move(*made);
-    trigger->armFrom(spec.pre_trigger_samples);
-
-    const uint64_t until_window_of_hit_ends = window;
-    if (auto armed = buffer.armHistory(spec.pre_trigger_samples + oldest + until_window_of_hit_ends); !armed) {
-      return std::unexpected(armed.error());
-    }
+    if (auto armed = buffer.armHistory(made->historySamples()); !armed) return std::unexpected(armed.error());
+    search = std::move(*made);
   }
-  if (num_buffers > std::numeric_limits<uint32_t>::max()) {
-    return std::unexpected(std::format(
-        "{} windows in flight to packers need {} window buffers, more than pool can hold",
-        packPoolDepth(config.pack_workers), num_buffers));
-  }
-
-  bitoscope::host::AssemblerConfig assembler_config;
-  assembler_config.samples_per_window = plan.samplesPerWindow();
-  assembler_config.num_buffers = static_cast<uint32_t>(num_buffers);
-  auto assembler = [&]() -> std::expected<bitoscope::host::WindowAssembler, std::string> {
-    try {
-      return bitoscope::host::WindowAssembler::create(assembler_config, plan.channels());
-    } catch (const std::bad_alloc&) {
-      return std::unexpected(std::format(
-          "out of memory reserving {} window buffers of {} samples across {} channels for "
-          "capture's {} samples",
-          assembler_config.num_buffers, assembler_config.samples_per_window, plan.channels(),
-          plan.totalSamples()));
-    } catch (const std::length_error&) {
-      return std::unexpected(std::format(
-          "cannot reserve {} window buffers: more memory than this platform can address",
-          assembler_config.num_buffers));
-    }
-  }();
+  auto assembler = makeAssembler(buffer.plan(), config.pack_workers);
   if (!assembler) return std::unexpected(assembler.error());
 
-  const uint32_t pack_workers = config.pack_workers;
-  PackPoolHooks hooks = config.pack_hooks_for_test;
-  std::unique_ptr<CaptureSession> session(new CaptureSession(
-      std::move(buffer), std::move(*assembler), std::move(config), std::move(trigger)));
-  if (session->config_.live_tail && windowOutlastsTailRefresh(session->buffer_.plan())) {
-    const CapturePlan& own = session->buffer_.plan();
-    if (auto reserved = session->published_.reserveTail(own.channels(), own.samplesPerWindow()); !reserved) {
-      return std::unexpected(reserved.error());
-    }
-    session->tail_enabled_ = true;
-  }
-  if (pack_workers != 0) {
-    PackPoolConfig pool_config;
-    pool_config.workers = pack_workers;
-    pool_config.depth = session->config_.pack_depth_for_test;
-    pool_config.hooks = std::move(hooks);
-    CaptureSession* self = session.get();
-    auto pool = PackPool::create(
-        session->buffer_, std::move(pool_config),
-        [self](const bitoscope::host::WindowInfo& info,
-               const std::expected<PackedWindow, std::string>& packed) {
-          self->commitPacked(info, packed);
-        });
-    if (!pool) return std::unexpected(pool.error());
-    session->pack_pool_ = std::move(*pool);
-  }
+  std::unique_ptr<CaptureSession> session(
+      new CaptureSession(std::move(buffer), std::move(*assembler), std::move(search), std::move(config)));
+  if (auto reserved = session->reserveTail(); !reserved) return std::unexpected(reserved.error());
+  if (auto started = session->startPackers(); !started) return std::unexpected(started.error());
   return session;
 }
 
-CaptureSession::~CaptureSession() {
-  endHistoryPass();
-  if (config_.block_supply) config_.block_supply->abandon();
-  letSourcesGoLocked();
-  if (pack_pool_) pack_pool_->abandon();
+CaptureSession::CaptureSession(RawCaptureBuffer&& buffer, host::WindowAssembler&& assembler, std::optional<TriggerSearch> search,
+    SessionConfig config)
+    : config_(std::move(config)), search_(std::move(search)), assembler_(std::move(assembler)),
+      on_window_([this](host::WindowLease lease) { onWindow(std::move(lease)); }), store_(std::move(buffer), storeConfig()) {
+  if (!triggered()) kept_ = KeptRange{0, 0, this->buffer().plan().totalSamples(), std::nullopt};
+  wait_limit_.abandon = &abandon_waits_;
+  wait_limit_.now_ms = config_.now_ms;
+  wait_limit_.timeout_ms = config_.inactivity_timeout_ms;
+  wait_limit_.poll = std::chrono::milliseconds(config_.buffer_wait_poll_ms);
+  assembler_.setWaitLimit(wait_limit_);
 }
 
-std::expected<void, std::string> CaptureSession::submit(const bitoscope::host::ChunkView& chunk) {
+CaptureSession::~CaptureSession() {
+  if (search_) search_->letSourcesGo();
+}
+
+WindowStoreConfig CaptureSession::storeConfig() {
+  WindowStoreConfig store;
+  store.block_supply = config_.block_supply;
+  store.pre_trigger_samples = config_.trigger ? config_.trigger->pre_trigger_samples : 0;
+  store.stop_asked = [this] { return stopAsked(); };
+  store.committed = [this] { publishSnapshotLocked(); };
+  store.alter_packed_for_test = config_.pack_hooks_for_test.alter_packed;
+  store.before_history_summary_for_test = config_.before_history_summary_for_test;
+  return store;
+}
+
+CaptureSession::Answer CaptureSession::reserveTail() {
+  const CapturePlan& plan = buffer().plan();
+  if (!config_.live_tail || !windowOutlastsTailRefresh(plan)) return {};
+  if (auto reserved = published_.reserveTail(plan.channels(), plan.samplesPerWindow()); !reserved) return reserved;
+  tail_enabled_ = true;
+  return {};
+}
+
+CaptureSession::Answer CaptureSession::startPackers() {
+  if (config_.pack_workers == 0) return {};
+  PackPoolConfig packers;
+  packers.workers = config_.pack_workers;
+  packers.depth = config_.pack_depth_for_test;
+  packers.hooks = config_.pack_hooks_for_test;
+  return store_.startPackers(std::move(packers));
+}
+
+void CaptureSession::deviceStarted() {
+  std::lock_guard lock(mutex_);
+  const uint64_t now = config_.now_ms();
+  last_activity_ms_ = now;
+  if (search_) search_->begin(now);
+}
+
+CaptureSession::Answer CaptureSession::submit(const host::ChunkView& chunk) {
   std::lock_guard lock(mutex_);
   if (finished_) return std::unexpected("capture session is finished");
-  if (config_.capture_id != 0 && chunk.capture_id != config_.capture_id) {
-    if (chunk.capture_id == 0) {
-      return fail(FailureKind::DriverIgnoresId, next_expected_, 0, [this] {
-        return std::format("driver '{}' sent chunk without capture id ({:#x}) that START "
-                           "carried, so it does not echo it and its chunks cannot be told from "
-                           "earlier capture's",
-                           config_.driver_device_id, config_.capture_id);
-      });
-    }
-    ++foreign_chunks_;
-    return {};
-  }
+  if (config_.capture_id != 0 && chunk.capture_id != config_.capture_id) return passOver(chunk);
   ++chunks_received_;
-  if (auto store_error = takeCommitErrorLocked()) return std::unexpected(std::move(*store_error));
-  if (failure_ || stream_end_ || reached_ || taking_) return {};
-  if (keep_stop_requested_.load(std::memory_order_acquire)) return {};
-  if (session_stop_requested_.load(std::memory_order_acquire)) return {};
-
-  const CapturePlan& plan = buffer_.plan();
-  if (chunk.sample_rate_milli_hz != plan.sampleRateMilliHz()) {
-    return fail(FailureKind::Rejected, chunk.first_sample_index, 0, [&] {
-      return std::format("chunk at sample {} rejected: chunk sample rate {} mHz differs from plan's {} mHz",
-                         chunk.first_sample_index, chunk.sample_rate_milli_hz, plan.sampleRateMilliHz());
-    });
-  }
-
-  if (chunk.first_sample_index > next_expected_) {
-    const uint64_t first_lost = next_expected_;
-    const uint64_t lost = chunk.first_sample_index - next_expected_;
-    if (seen_chunk_) {
-      return fail(FailureKind::Gap, first_lost, lost, [&] {
-        return std::format("gap: samples {} to {} ({} samples) never arrived; next chunk begins at sample {}",
-                           first_lost, first_lost + lost - 1, lost, chunk.first_sample_index);
-      });
-    }
-    return fail(FailureKind::StartUpLoss, 0, lost, [&] {
-      return std::format("start-up loss: first chunk begins at sample {}, so samples 0 to {} ({} samples) were lost",
-                         chunk.first_sample_index, lost - 1, lost);
-    });
-  }
-  if (chunk.first_sample_index < next_expected_) {
-    return fail(FailureKind::Rejected, chunk.first_sample_index, 0, [&] {
-      return std::format("chunk at sample {} rejected: next expected is {} - overlapping, duplicated or out of order",
-                         chunk.first_sample_index, display_text::withThousands(next_expected_));
-    });
-  }
-
+  if (auto not_stored = storeFailureNotYetToldLocked()) return std::unexpected(std::move(*not_stored));
+  if (failure_ || stream_end_ || reached_ || taking_ || stopAsked()) return {};
+  if (auto refused = refuseUnlessNext(chunk)) return *std::move(refused);
   window_failure_.clear();
-  if (chunk.encoding == bitoscope::host::SampleEncoding::ChannelRuns) {
-    if (canonical_seen_) {
-      return reject(chunk, "channel-runs chunk cannot join capture that began with unpacked chunks",
-                    chunk.first_sample_index);
-    }
-    runs_seen_ = true;
-    taking_ = true;
-    const auto taken = submitRuns(chunk);
-    taking_ = false;
-    if (!taken) {
-      const uint64_t at = (std::max)(chunk.first_sample_index, run_assembler_ ? run_assembler_->windowStart() : 0);
-      if (auto kept = reject(chunk, taken.error(), at); !kept) return kept;
-    }
-  } else {
-    if (runs_seen_) {
-      return reject(chunk, "unpacked chunk cannot join capture that began with channel-runs chunks",
-                    chunk.first_sample_index);
-    }
-    canonical_seen_ = true;
-    taking_ = true;
-    const auto accepted = assembler_.submit(chunk, on_window_);
-    taking_ = false;
-    if (!accepted) {
-      if (const auto ended = assembler_.waitEnded()) {
-        if (*ended == bitoscope::host::WaitEnd::TimedOut && !failure_) {
-          return recordStall(next_expected_, accepted.error());
-        }
-        return std::unexpected(failure_ ? failure_->message : accepted.error());
-      }
-      return reject(chunk, accepted.error(), chunk.first_sample_index);
-    }
-  }
+  const bool as_runs = chunk.encoding == host::SampleEncoding::ChannelRuns;
+  if (auto not_taken = as_runs ? takeRuns(chunk) : takeUnpacked(chunk)) return *std::move(not_taken);
+  return arrivedUpTo(chunk.first_sample_index + chunk.num_samples);
+}
 
+CaptureSession::Answer CaptureSession::passOver(const host::ChunkView& chunk) {
+  if (chunk.capture_id == 0) {
+    return fail(FailureKind::DriverIgnoresId, arrived_to_, 0, [this] {
+      return std::format("driver '{}' sent chunk without capture id ({:#x}) that START "
+                         "carried, so it does not echo it and its chunks cannot be told from "
+                         "earlier capture's",
+                         config_.driver_device_id, config_.capture_id);
+    });
+  }
+  ++foreign_chunks_;
+  return {};
+}
+
+std::optional<CaptureSession::Answer> CaptureSession::refuseUnlessNext(const host::ChunkView& chunk) {
+  const uint64_t planned_rate = buffer().plan().sampleRateMilliHz();
+  const uint64_t first = chunk.first_sample_index;
+  if (chunk.sample_rate_milli_hz != planned_rate) {
+    return fail(FailureKind::Rejected, first, 0, [&] {
+      return std::format("chunk at sample {} rejected: chunk sample rate {} mHz differs from plan's {} mHz", first,
+                         chunk.sample_rate_milli_hz, planned_rate);
+    });
+  }
+  if (first < arrived_to_) {
+    return fail(FailureKind::Rejected, first, 0, [&] {
+      return std::format("chunk at sample {} rejected: next expected is {} - overlapping, duplicated or out of order", first,
+                         display_text::withThousands(arrived_to_));
+    });
+  }
+  if (first == arrived_to_) return std::nullopt;
+  const uint64_t first_lost = arrived_to_;
+  const uint64_t lost = first - first_lost;
+  if (seen_chunk_) {
+    return fail(FailureKind::Gap, first_lost, lost, [&] {
+      return std::format("gap: samples {} to {} ({} samples) never arrived; next chunk begins at sample {}", first_lost,
+                         first - 1, lost, first);
+    });
+  }
+  return fail(FailureKind::StartUpLoss, 0, lost, [&] {
+    return std::format("start-up loss: first chunk begins at sample {}, so samples 0 to {} ({} samples) were lost", first,
+                       lost - 1, lost);
+  });
+}
+
+std::optional<CaptureSession::Answer> CaptureSession::takeUnpacked(const host::ChunkView& chunk) {
+  if (arrives_as_runs_ == true) {
+    return reject(chunk, "unpacked chunk cannot join capture that began with channel-runs chunks", chunk.first_sample_index);
+  }
+  arrives_as_runs_ = false;
+  taking_ = true;
+  const auto accepted = assembler_.submit(chunk, on_window_);
+  taking_ = false;
+  if (accepted) return std::nullopt;
+  const auto wait_ended = assembler_.waitEnded();
+  if (!wait_ended) return reject(chunk, accepted.error(), chunk.first_sample_index);
+  if (*wait_ended == host::WaitEnd::TimedOut && !failure_) return recordStall(arrived_to_, accepted.error());
+  return std::unexpected(failure_ ? failure_->message : accepted.error());
+}
+
+std::optional<CaptureSession::Answer> CaptureSession::takeRuns(const host::ChunkView& chunk) {
+  if (arrives_as_runs_ == false) {
+    return reject(chunk, "channel-runs chunk cannot join capture that began with unpacked chunks", chunk.first_sample_index);
+  }
+  arrives_as_runs_ = true;
+  taking_ = true;
+  const auto added = addRuns(chunk);
+  taking_ = false;
+  if (added) return std::nullopt;
+  const uint64_t at = (std::max)(chunk.first_sample_index, runs_ ? runs_->windowStart() : 0);
+  if (auto rejected = reject(chunk, added.error(), at); !rejected) return rejected;
+  return std::nullopt;
+}
+
+CaptureSession::Answer CaptureSession::addRuns(const host::ChunkView& chunk) {
+  const CapturePlan& plan = buffer().plan();
+  if (chunk.num_channels != plan.channels()) {
+    return std::unexpected(std::format("chunk has {} channels, capture has {}", chunk.num_channels, plan.channels()));
+  }
+  if (!runs_) {
+    auto made = RunIntake::create(plan);
+    if (!made) return std::unexpected(made.error());
+    if (auto reserved = store_.reserveForRuns(); !reserved) return reserved;
+    runs_ = std::move(*made);
+  }
+  return runs_->add(chunk, config_.now_ms(), [this](const RunWindow& window) { return onRunWindow(window); });
+}
+
+CaptureSession::Answer CaptureSession::arrivedUpTo(uint64_t end) {
   seen_chunk_ = true;
   last_activity_ms_ = config_.now_ms();
-  const uint64_t end = chunk.first_sample_index + chunk.num_samples;
-  next_expected_ = end;
-  if (end > covered_) covered_ = end;
-  const bool reached_end = triggered()
-                               ? (absolute_end_.has_value() && covered_ >= *absolute_end_)
-                               : covered_ >= plan.totalSamples();
-  if (reached_end) reachEndLocked();
-  if (!window_failure_.empty()) {
-    return std::unexpected(std::exchange(window_failure_, std::string{}));
-  }
-  if (auto store_error = takeCommitErrorLocked()) return std::unexpected(std::move(*store_error));
+  arrived_to_ = end;
+  if (kept_ && arrived_to_ >= kept_->end) reachEndLocked();
+  if (!window_failure_.empty()) return std::unexpected(std::exchange(window_failure_, std::string{}));
+  if (auto not_stored = storeFailureNotYetToldLocked()) return std::unexpected(std::move(*not_stored));
   refreshTailLocked();
   return {};
+}
+
+void CaptureSession::onWindow(host::WindowLease lease) {
+  if (triggered() && (failure_ || waitsAbandoned())) return;
+  if (!kept_) {
+    const auto found = search_->scan(lease);
+    if (!found) return failTrigger(found.error());
+    store(lease);
+    return settleOnHit(*found);
+  }
+  host::WindowInfo& info = lease.info();
+  info.first_sample_index -= kept_->store_origin;
+  const uint64_t end = kept_->endInStore();
+  if (info.first_sample_index >= end) return;
+  const uint64_t room = end - info.first_sample_index;
+  if (info.num_samples > room) info.num_samples = static_cast<uint32_t>(room);
+  store(lease);
+}
+
+CaptureSession::Answer CaptureSession::onRunWindow(const RunWindow& window) {
+  if (triggered() && (failure_ || waitsAbandoned())) return {};
+  if (!kept_) return searchRunWindow(window);
+  const uint64_t origin = kept_->store_origin;
+  if (window.first_sample < origin) {
+    return std::unexpected(std::format("window at sample {} begins before kept range at sample {}", window.first_sample, origin));
+  }
+  const uint64_t end = kept_->endInStore();
+  RunWindow in_store = window;
+  in_store.first_sample -= origin;
+  if (in_store.first_sample >= end) return {};
+  const uint64_t room = end - in_store.first_sample;
+  if (window.num_samples > room) in_store.kept_samples = static_cast<uint32_t>(room);
+  store(in_store);
+  return {};
+}
+
+CaptureSession::Answer CaptureSession::searchRunWindow(const RunWindow& window) {
+  std::optional<uint64_t> hit;
+  {
+    const auto lines = search_->linesOf(window);
+    if (!lines) return std::unexpected(lines.error());
+    const auto found = search_->scan(*lines);
+    if (!found) {
+      failTrigger(found.error());
+      return {};
+    }
+    hit = *found;
+  }
+  store(window);
+  settleOnHit(hit);
+  return {};
+}
+
+void CaptureSession::store(host::WindowLease& lease) {
+  const uint64_t first = lease.info().first_sample_index;
+  afterStoring(first, store_.store(lease, wait_limit_));
+}
+
+void CaptureSession::store(const RunWindow& window) {
+  afterStoring(window.first_sample, store_.store(window, runs_->packing(), wait_limit_));
+}
+
+void CaptureSession::afterStoring(uint64_t first_in_store, const WindowStore::Waited& stored) {
+  if (store_.storesAtOnce()) return adoptStoreFailureLocked();
+  if (stored || stored.error() != host::WaitEnd::TimedOut) return;
+  const uint64_t first = first_in_store + storeOrigin();
+  (void)recordStall(first, std::format("no pack slot was freed within {} ms: window at "
+                                       "sample {} could not be handed to packers",
+                                       config_.inactivity_timeout_ms, first));
 }
 
 void CaptureSession::flushTailLocked() {
@@ -256,57 +312,59 @@ void CaptureSession::flushTailLocked() {
   taking_ = false;
 }
 
+void CaptureSession::flushRunsLocked() {
+  if (!runs_) return;
+  auto flushed = runs_->flush([this](const RunWindow& window) { return onRunWindow(window); });
+  if (flushed) return;
+  const uint64_t at = runs_->windowStart();
+  if (stopAsked() || keptEndsBeforeLocked(at)) return;
+  const uint64_t lost = (std::min)(arrived_to_, endOfKeptLocked().value_or(arrived_to_)) - at;
+  failInWindow({FailureKind::StoreError, at, lost, windowNotStoredText(at, lost, flushed.error())});
+}
+
 void CaptureSession::reachEndLocked() {
   flushTailLocked();
   if (taking_) return;
   reached_ = true;
 }
 
-void CaptureSession::failSource(uint64_t at_sample, uint64_t lost_samples,
-    std::string_view reason) {
+void CaptureSession::requestStop() {
+  stop_requested_.store(true, std::memory_order_release);
+  abandonWaits();
+}
+
+void CaptureSession::requestKeepStop() {
+  keep_stop_requested_.store(true, std::memory_order_release);
+  if (config_.block_supply) config_.block_supply->abandon();
+}
+
+void CaptureSession::abandonWaits() {
+  abandon_waits_.store(true, std::memory_order_release);
+  assembler_.wakeWaiters();
+  store_.wakeWaiters();
+}
+
+void CaptureSession::failSource(uint64_t at_sample, uint64_t lost_samples, std::string_view reason) {
   std::lock_guard lock(mutex_);
-  adoptCommitFailureLocked();
   (void)fail(FailureKind::Dropped, at_sample, lost_samples, [&] {
     const std::string lost =
         lost_samples == 0
             ? std::format("delivered nothing from sample {} on", at_sample)
             : std::format("lost samples {} to {} ({} samples) and delivered nothing after them",
                           at_sample, at_sample + lost_samples - 1, lost_samples);
-    return std::format("driver '{}' {}: {}", config_.driver_device_id, lost, display_text::displayText(reason));
+    return std::format("driver '{}' {}: {}", config_.driver_device_id, lost, reason);
   });
 }
 
 void CaptureSession::sourceEnded() {
   std::lock_guard lock(mutex_);
-  adoptCommitFailureLocked();
   if (finished_ || observeLocked() != CaptureStatus::Running) return;
-  (void)fail(FailureKind::EndedEarly, next_expected_, missingLocked(), [this] { return endedEarlyTextLocked(); });
-}
-
-uint64_t CaptureSession::missingLocked() const {
-  const std::optional<uint64_t> end = endOfKeptLocked();
-  return end && *end > next_expected_ ? *end - next_expected_ : 0;
-}
-
-std::string CaptureSession::endedEarlyTextLocked() const {
-  const uint64_t got = next_expected_;
-  const std::string arrived = std::format("{} samples in {} chunk(s)", got, chunks_received_);
-  const std::optional<uint64_t> end = endOfKeptLocked();
-  if (!end) {
-    return std::format("stream ended early: driver '{}' ended it after {}, while "
-                       "trigger was still waiting to fire{}",
-                       config_.driver_device_id, arrived,
-                       trigger_unanswered_ ? std::format(" ({})", *trigger_unanswered_) : std::string());
-  }
-  return std::format("stream ended early: driver '{}' ended it after {}, but capture "
-                     "runs to sample {}; samples {} to {} ({} samples) never arrived",
-                     config_.driver_device_id, arrived, *end - 1, got, *end - 1, missingLocked());
+  (void)fail(FailureKind::EndedEarly, arrived_to_, missingLocked(), [this] { return endedEarlyTextLocked(); });
 }
 
 void CaptureSession::sourceInvalid(std::string_view reason) {
   std::lock_guard lock(mutex_);
-  adoptCommitFailureLocked();
-  (void)fail(FailureKind::Rejected, next_expected_, 0, [&] {
+  (void)fail(FailureKind::Rejected, arrived_to_, 0, [&] {
     return std::format("bulk ring from driver '{}' is not valid: {}", config_.driver_device_id, reason);
   });
 }
@@ -314,541 +372,194 @@ void CaptureSession::sourceInvalid(std::string_view reason) {
 void CaptureSession::takingFailed(const std::exception_ptr& thrown, KeptSamples kept) noexcept {
   const bool in_doubt = kept == KeptSamples::InDoubt;
   std::lock_guard lock(mutex_);
-  const bool memory_may_yet_fill = !in_doubt && !allCommitted() && (!triggered() || trigger_fired_);
-  adoptCommitFailureLocked();
+  const bool memory_may_yet_fill = !in_doubt && !store_.allCommitted() && !searching();
+  adoptStoreFailureLocked();
   if (finished_ || failure_) return;
-  const bool ended_before = stream_end_ || reached_ || keepingStopAsked() || buffer_.overflowSamples() != 0;
+  const bool ended_before = stream_end_ || reached_ || stopAsked() || store_.memoryFull();
   if (ended_before && !in_doubt) return;
   std::optional<CaptureFailure>& ended = memory_may_yet_fill ? stream_end_ : failure_;
-  ended = CaptureFailure{in_doubt ? FailureKind::Dropped : FailureKind::StoreError, next_expected_, 0, std::string()};
+  ended = CaptureFailure{in_doubt ? FailureKind::Dropped : FailureKind::StoreError, arrived_to_, 0, std::string()};
   explain(*ended, [&] {
     if (in_doubt) {
       return std::format("driver '{}' failed, and what it lost could not be read: {}", config_.driver_device_id,
                          describeThrown(thrown, "reading it"));
     }
-    return std::format("samples from sample {} on could not be taken: {}", next_expected_,
-                       describeThrown(thrown, "taking them"));
+    return std::format("samples from sample {} on could not be taken: {}", arrived_to_, describeThrown(thrown, "taking them"));
   });
 }
 
-std::expected<CaptureSummary, std::string> CaptureSession::finish() {
-  std::lock_guard lock(mutex_);
-  if (finished_) return finish_result_;
-  hearTriggerLocked();
-  letSourcesGoLocked();
-  {
-    const bool armed_unfired = triggered() && !trigger_fired_;
-    if (!reached_ && !armed_unfired && !stream_end_) flushTailLocked();
-    if (pack_pool_) {
-      if (auto drained = pack_pool_->drain(wait_limit_); !drained) {
-        if (drained.error() == bitoscope::host::WaitEnd::TimedOut) {
-          (void)recordStall(next_expected_,
-                            std::format("packers did not commit windows in flight within "
-                                        "{} ms of end of capture",
-                                        config_.inactivity_timeout_ms));
-        }
-        pack_pool_->abandon();
-      }
-    }
-    judgeStreamEndLocked();
-    {
-      auto commits = commitLockAfterSessionLock();
-      publishSnapshotLocked();
-      auto done = buffer_.finalize();
-      if (!done) return std::unexpected(done.error());
-      arena_used_bytes_.store(buffer_.arenaUsedBytes(), std::memory_order_relaxed);
-      if (config_.block_supply) config_.block_supply->close();
-    }
-    end_ = statusLocked();
-    if (end_ == CaptureStatus::Running) end_ = CaptureStatus::Interrupted;
-    if (!latched_) {
-      timed_out_before_first_chunk_ = end_ == CaptureStatus::TimedOut && !seen_chunk_;
-    }
-    finished_ = true;
-    if (pack_pool_) pack_pool_->release();
-    assembler_.releaseWindows();
+uint64_t CaptureSession::missingLocked() const {
+  const std::optional<uint64_t> end = endOfKeptLocked();
+  return end && *end > arrived_to_ ? *end - arrived_to_ : 0;
+}
+
+std::string CaptureSession::endedEarlyTextLocked() const {
+  const std::string arrived = std::format("{} samples in {} chunk(s)", arrived_to_, chunks_received_);
+  const std::optional<uint64_t> end = endOfKeptLocked();
+  if (!end) {
+    const std::optional<std::string>& unanswered = search_->unanswered();
+    return std::format("stream ended early: driver '{}' ended it after {}, while "
+                       "trigger was still waiting to fire{}",
+                       config_.driver_device_id, arrived, unanswered ? std::format(" ({})", *unanswered) : std::string());
   }
-  auto commits = commitLockAfterSessionLock();
-  if (commitFailed() && commit_failure_kind_ == FailureKind::StoreError) {
-    finish_result_ = std::unexpected(commitErrorText());
-    return finish_result_;
-  }
-  CaptureSummary summary;
-  summary.end = end_;
-  summary.requested_samples =
-      config_.trigger ? config_.trigger->pre_trigger_samples +
-                            config_.trigger->post_trigger_samples
-                      : buffer_.plan().totalSamples();
-  summary.stored_samples = captureExtentLocked().count;
-  summary.not_stored_samples = buffer_.overflowSamples() + skipped_samples_;
-  summary.shortfall_samples = summary.requested_samples > summary.stored_samples
-                                  ? summary.requested_samples - summary.stored_samples
-                                  : 0;
-  summary.capture_id = config_.capture_id;
-  summary.foreign_chunks = foreign_chunks_;
-  finish_result_ = summary;
-  return finish_result_;
+  return std::format("stream ended early: driver '{}' ended it after {}, but capture "
+                     "runs to sample {}; samples {} to {} ({} samples) never arrived",
+                     config_.driver_device_id, arrived, *end - 1, arrived_to_, *end - 1, missingLocked());
 }
 
-CaptureProgress CaptureSession::progress() const {
-  std::lock_guard lock(mutex_);
-  CaptureProgress p;
-  p.requested_samples = config_.trigger ? config_.trigger->pre_trigger_samples +
-                                              config_.trigger->post_trigger_samples
-                                        : buffer_.plan().totalSamples();
-  const uint64_t first = triggered() ? trigger_origin_.value_or(covered_) : 0;
-  p.arrived_samples = (std::min)(covered_ - first, p.requested_samples);
-  p.stored_samples = published_.read().extent.count;
-  p.memory_used_bytes = arena_used_bytes_.load(std::memory_order_relaxed);
-  p.memory_bytes = buffer_.arenaBytes();
-  if (trigger_) p.counts = trigger_row::stepCounts(trigger_->reached());
-  p.armed = triggered() && !trigger_fired_;
-  if (p.armed) {
-    const uint64_t now = config_.now_ms();
-    p.armed_ms = armed_at_ms_ && now > *armed_at_ms_ ? now - *armed_at_ms_ : 0;
-    p.history_complete = covered_ >= config_.trigger->pre_trigger_samples;
-  }
-  return p;
-}
-
-CaptureSession::CaptureSession(RawCaptureBuffer&& buffer,
-    bitoscope::host::WindowAssembler&& assembler, SessionConfig config,
-    std::optional<trigger_row::RowEngine> trigger) : buffer_(std::move(buffer)), assembler_(std::move(assembler)), config_(std::move(config)), trigger_(std::move(trigger)), trigger_lines_(trigger_ ? trigger_->lines().size() : 0) {
-  if (trigger_) {
-    trigger_places_.assign(trigger_->lines().begin(), trigger_->lines().end());
-    sources_ = std::move(config_.trigger_sources);
-    source_news_.resize(sources_.size());
-    for (const auto& source : sources_) {
-      source_lines_.emplace_back(source->places().size());
-      for (const uint32_t place : source->places()) {
-        if (!std::ranges::contains(trigger_places_, place)) trigger_places_.push_back(place);
-      }
-    }
-  }
-  wait_limit_.abandon = &abandon_waits_;
-  wait_limit_.now_ms = config_.now_ms;
-  wait_limit_.timeout_ms = config_.inactivity_timeout_ms;
-  wait_limit_.poll = std::chrono::milliseconds(config_.buffer_wait_poll_ms);
-  assembler_.setWaitLimit(wait_limit_);
-  on_window_ = [this](bitoscope::host::WindowLease lease) {
-    if (triggered()) {
-      onTriggeredWindow(std::move(lease));
-    } else {
-      clipAndAppend(lease, buffer_.plan().totalSamples());
-    }
-  };
-}
-
-std::expected<void, std::string> CaptureSession::submitRuns(const bitoscope::host::ChunkView& chunk) {
-  const CapturePlan& plan = buffer_.plan();
-  if (chunk.num_channels != plan.channels()) {
-    return std::unexpected(std::format("chunk has {} channels, capture has {}", chunk.num_channels, plan.channels()));
-  }
-  if (!run_assembler_) {
-    auto made = RunWindowAssembler::create(plan.channels(), plan.samplesPerWindow());
-    if (!made) return std::unexpected(made.error());
-    if (pack_pool_) {
-      if (auto reserved = pack_pool_->reserveForRuns(); !reserved) return reserved;
-    }
-    run_assembler_.emplace(std::move(*made));
-    stream_lag_.emplace(plan.sampleRateMilliHz());
-  }
-  constexpr uint64_t kTooFarBehindMs = 100;
-  const uint64_t behind_ms = stream_lag_->behindMs(config_.now_ms(), chunk.first_sample_index + chunk.num_samples);
-  run_packing_ = behind_ms > kTooFarBehindMs ? RunPacking::AsTheyCame : RunPacking::AsPulses;
-  try {
-    run_segments_.resize(plan.channels());
-  } catch (const std::bad_alloc&) {
-    return std::unexpected(std::format("no memory for {} channel segments", plan.channels()));
-  }
-  if (auto split = bitoscope::plugin_ring::splitChannelRuns(chunk.payload, chunk.num_channels, run_segments_);
-      !split) {
-    return std::unexpected(split.error());
-  }
-  return run_assembler_->add(chunk.first_sample_index, chunk.num_samples, run_segments_,
-                             [this](const RunWindow& window) { return appendRunWindow(window); });
-}
-
-std::expected<void, std::string> CaptureSession::appendRunWindow(const RunWindow& window) {
-  if (!triggered()) return storeRunWindow(window, 0, buffer_.plan().totalSamples());
-  if (failure_ || abandon_waits_.load(std::memory_order_acquire)) return {};
-  if (store_origin_) return storeRunWindow(window, *store_origin_, store_end_);
-  return armRunWindow(window);
-}
-
-std::expected<void, std::string> CaptureSession::storeRunWindow(const RunWindow& window, uint64_t origin,
-    uint64_t end) {
-  if (window.first_sample < origin) {
-    return std::unexpected(std::format("window at sample {} begins before kept range at sample {}",
-                                       window.first_sample, origin));
-  }
-  const uint64_t first = window.first_sample - origin;
-  if (first >= end) return {};
-  RunWindow kept = window;
-  kept.first_sample = first;
-  if (window.num_samples > end - first) kept.kept_samples = static_cast<uint32_t>(end - first);
-  store(kept);
-  return {};
-}
-
-std::expected<bitoscope::host::WindowLease, std::string> CaptureSession::triggerChannelsOf(const RunWindow& window) {
-  const CapturePlan& plan = buffer_.plan();
-  if (!trigger_scan_pool_) {
-    try {
-      trigger_scan_pool_ = std::make_unique<bitoscope::host::WindowPool>(
-          1, plan.channels(), static_cast<uint32_t>(plan.samplesPerWindow()));
-    } catch (const std::bad_alloc&) {
-      return std::unexpected(
-          std::format("no memory to look for trigger in window at sample {}", window.first_sample));
-    }
-  }
-  std::optional<bitoscope::host::WindowLease> lease = trigger_scan_pool_->acquire();
-  if (!lease) return std::unexpected("buffer for looking for trigger is still in use");
-  const size_t bytes = (static_cast<size_t>(window.num_samples) + 7) / 8;
-  for (const uint32_t line : trigger_places_) {
-    const RunChannel& channel = window.channels[line];
-    const std::span<uint8_t> raw = lease->channel(line).first(bytes);
-    if (channel.codec == SegmentCodec::Runs) {
-      if (auto decoded = decodeRunSegment(channel.bytes, raw); !decoded) return std::unexpected(decoded.error());
-    } else if (channel.bytes.size() == bytes) {
-      std::copy(channel.bytes.begin(), channel.bytes.end(), raw.begin());
-    } else {
-      return std::unexpected(std::format("channel {} of window at sample {} holds {} bytes, not {}", line,
-                                         window.first_sample, channel.bytes.size(), bytes));
-    }
-  }
-  bitoscope::host::WindowInfo& info = lease->info();
-  info.first_sample_index = window.first_sample;
-  info.sample_rate_milli_hz = plan.sampleRateMilliHz();
-  info.num_channels = plan.channels();
-  info.num_samples = window.num_samples;
-  return std::move(*lease);
-}
-
-std::expected<void, std::string> CaptureSession::armRunWindow(const RunWindow& window) {
-  {
-    auto lease = triggerChannelsOf(window);
-    if (!lease) return std::unexpected(lease.error());
-    if (const auto scanned = scanForTrigger(*lease); !scanned) {
-      failTrigger(scanned.error());
-      return {};
-    }
-  }
-  store(window);
-  settleOnNews();
-  return {};
-}
-
-void CaptureSession::flushRunsLocked() {
-  if (!run_assembler_) return;
-  auto flushed = run_assembler_->flush([this](const RunWindow& window) { return appendRunWindow(window); });
-  if (flushed) return;
-  const uint64_t at = run_assembler_->windowStart();
-  if (keepingStopAsked() || keptEndsBeforeLocked(at)) return;
-  const uint64_t lost = (std::min)(next_expected_, endOfKeptLocked().value_or(next_expected_)) - at;
-  failInWindow(FailureKind::StoreError, at, lost,
-               commitFailureText(FailureKind::StoreError, at, lost, flushed.error()));
-}
-
-void CaptureSession::clipAndAppend(bitoscope::host::WindowLease& lease, uint64_t end) {
-  bitoscope::host::WindowInfo& info = lease.info();
-  if (info.first_sample_index >= end) return;
-  const uint64_t room = end - info.first_sample_index;
-  if (info.num_samples > room) info.num_samples = static_cast<uint32_t>(room);
-  store(lease);
-}
-
-template <typename Dispatch>
-void CaptureSession::handToPackers(uint64_t first_sample, const Dispatch& dispatch) {
-  if (abandon_waits_.load(std::memory_order_acquire)) return;
-  const uint64_t first = first_sample + store_origin_.value_or(0);
-  const auto dispatched = dispatch();
-  if (dispatched || dispatched.error() != bitoscope::host::WaitEnd::TimedOut) return;
-  (void)recordStall(first, std::format("no pack slot was freed within {} ms: window at "
-                                       "sample {} could not be handed to packers",
-                                       config_.inactivity_timeout_ms, first));
-}
-
-void CaptureSession::store(bitoscope::host::WindowLease& lease) {
-  const bitoscope::host::WindowInfo info = lease.info();
-  if (pack_pool_) {
-    return handToPackers(info.first_sample_index, [&] { return pack_pool_->dispatch(std::move(lease), wait_limit_); });
-  }
-  commitInline(info, [&] { return buffer_.packForAppend(lease); });
-}
-
-void CaptureSession::store(const RunWindow& window) {
-  if (pack_pool_) {
-    return handToPackers(window.first_sample, [&] { return pack_pool_->dispatch(window, run_packing_, wait_limit_); });
-  }
-  bitoscope::host::WindowInfo info;
-  info.first_sample_index = window.first_sample;
-  info.num_samples = window.kept_samples;
-  commitInline(info, [&] { return buffer_.packForAppend(window, run_packing_); });
-}
-
-template <typename Pack>
-void CaptureSession::commitInline(const bitoscope::host::WindowInfo& info, const Pack& pack) {
-  const uint64_t seq = inline_seq_++;
-  commitWindow(info, [&] {
-    auto packed = pack();
-    if (config_.pack_hooks_for_test.alter_packed) config_.pack_hooks_for_test.alter_packed(seq, packed);
-    return packed;
-  });
-  adoptCommitFailureLocked();
-}
-
-void CaptureSession::commitPacked(const bitoscope::host::WindowInfo& info,
-    const std::expected<PackedWindow, std::string>& packed) {
-  commitWindow(info, [&packed]() -> const auto& { return packed; });
-}
-
-template <typename Pack>
-void CaptureSession::commitWindow(const bitoscope::host::WindowInfo& info, const Pack& pack) {
-  const bool would_leave_gap = buffer_.overflowSamples() != 0;
-  if (would_leave_gap || cut_by_stop_) {
-    skipped_samples_ += info.num_samples;
-    return;
-  }
-  if (commitFailed()) return;
-  bool packed_whole = false;
-  try {
-    const std::expected<PackedWindow, std::string>& packed = pack();
-    packed_whole = packed.has_value();
-    if (packed_whole) {
-      recordOutcome(info, buffer_.storeMode() == StoreMode::Armed
-                              ? buffer_.appendArmed(*packed)
-                              : buffer_.appendPacked(*packed, config_.block_supply.get()));
-    } else {
-      recordPackingFailure(info, packed.error());
-    }
-  } catch (...) {
-    const std::string why = describeThrown(std::current_exception(), packed_whole ? "storing it" : "packing it");
-    if (packed_whole) {
-      recordCommitFailure(FailureKind::StoreError, info, why);
-    } else {
-      recordPackingFailure(info, why);
-    }
-  }
-  publishSnapshotLocked();
-}
-
-void CaptureSession::recordOutcome(const bitoscope::host::WindowInfo& info,
-    const std::expected<AppendOutcome, std::string>& stored) {
-  if (!stored) {
-    recordCommitFailure(FailureKind::StoreError, info, stored.error());
-  } else if (*stored == AppendOutcome::NoRoomWhileArmed) {
-    recordCommitFailure(FailureKind::TriggerShortfall, info, {});
-  } else if (*stored == AppendOutcome::Stopped) {
-    cut_by_stop_ = true;
-  }
-}
-
-void CaptureSession::recordPackingFailure(const bitoscope::host::WindowInfo& info, std::string_view why) {
-  if (!keepingStopAsked()) return recordCommitFailure(FailureKind::StoreError, info, why);
-  cut_by_stop_ = true;
-  skipped_samples_ += info.num_samples;
-}
-
-void CaptureSession::recordCommitFailure(FailureKind kind, const bitoscope::host::WindowInfo& info,
-    std::string_view why) {
-  commit_failed_.store(true, std::memory_order_release);
-  commit_failure_kind_ = kind;
-  const uint64_t first = info.first_sample_index + commit_origin_;
-  try {
-    commit_failure_ = CaptureFailure{kind, first, info.num_samples,
-                                     commitFailureText(kind, first, info.num_samples, why)};
-    commit_error_ = commit_failure_->message;
-  } catch (...) {
-    if (!commit_failure_) commit_failure_.emplace();
-    commit_failure_->kind = kind;
-    commit_failure_->sample_index = first;
-    commit_failure_->lost_samples = info.num_samples;
-  }
-}
-
-std::string CaptureSession::commitFailureText(FailureKind kind, uint64_t sample, uint64_t samples,
-    std::string_view why) const {
-  if (kind == FailureKind::TriggerShortfall) {
-    return std::format(
-        "memory for capture cannot hold pre-trigger history: window at sample "
-        "{} ({} samples) found no room in it while trigger was awaited, so {} samples "
-        "before trigger cannot be kept whatever data; nothing is saved - use shorter "
-        "pre-trigger, lower rate, fewer channels, or larger memory budget",
-        sample, samples, config_.trigger ? config_.trigger->pre_trigger_samples : 0);
-  }
-  return std::format(
-      "window at sample {} ({} samples) could not be stored, so nothing from it on is: {}",
-      sample, samples, why.empty() ? std::string_view("no memory was left to say why") : why);
-}
-
-void CaptureSession::adoptCommitFailureLocked() const {
-  if (commitFailed()) {
-    auto commits = commitLockAfterSessionLock();
-    if (commit_failure_ && !failure_) failure_ = std::move(*commit_failure_);
-    commit_failure_.reset();
-  }
-  if (failure_) nameFailure(*failure_);
-}
-
-template <typename Text>
-void CaptureSession::explain(CaptureFailure& failure, const Text& text) noexcept {
-  try {
-    failure.message = text();
-  } catch (...) {
-  }
-}
-
-void CaptureSession::nameFailure(CaptureFailure& failure) noexcept {
-  if (!failure.message.empty()) return;
-  explain(failure, [&failure] {
-    const uint64_t at = failure.sample_index;
-    const uint64_t samples = failure.lost_samples;
-    switch (failure.kind) {
-      case FailureKind::TriggerShortfall:
-        return std::format("memory for capture cannot hold pre-trigger history: window at sample {} ({} samples) "
-                           "found no room in it", at, samples);
-      case FailureKind::StoreError:
-        if (samples == 0) return std::format("samples from sample {} on could not be taken", at);
-        return std::format("window at sample {} ({} samples) could not be stored, so nothing from it on is", at, samples);
-      case FailureKind::StartUpLoss:
-      case FailureKind::Gap:
-      case FailureKind::Dropped:
-      case FailureKind::EndedEarly:
-        if (samples == 0) return std::format("nothing arrived from sample {} on", at);
-        return std::format("samples {} to {} ({} samples) never arrived", at, at + samples - 1, samples);
-      case FailureKind::Rejected:
-        return std::format("chunk at sample {} was refused", at);
-      case FailureKind::DriverIgnoresId:
-      case FailureKind::Trigger:
-      case FailureKind::Stalled:
-        break;
-    }
-    return std::format("capture could not go on at sample {}", at);
-  });
-}
-
-std::optional<std::string> CaptureSession::takeCommitErrorLocked() {
-  if (!commitFailed()) return std::nullopt;
-  adoptCommitFailureLocked();
-  auto commits = commitLockAfterSessionLock();
-  if (commit_error_reported_) return std::nullopt;
-  commit_error_reported_ = true;
-  return commitErrorText();
-}
-
-void CaptureSession::onTriggeredWindow(bitoscope::host::WindowLease lease) {
-  if (failure_ || abandon_waits_.load(std::memory_order_acquire)) return;
-
-  if (store_origin_) {
-    lease.info().first_sample_index -= *store_origin_;
-    clipAndAppend(lease, store_end_);
-    return;
-  }
-
-  if (const auto scanned = scanForTrigger(lease); !scanned) return failTrigger(scanned.error());
-
-  store(lease);
-  settleOnNews();
-}
-
-std::expected<void, trigger_row::Problem> CaptureSession::scanForTrigger(const bitoscope::host::WindowLease& window) {
-  if (sources_used_ && sources_.empty()) return {};
-  const uint64_t first = window.info().first_sample_index;
-  const uint64_t samples = window.info().num_samples;
-  const std::span<const uint32_t> lines = trigger_->lines();
-  for (size_t i = 0; i < lines.size(); ++i) trigger_lines_[i] = window.channel(lines[i]);
-  if (!sources_.empty()) giveToSources(window);
-  const auto scanned = trigger_->scan(trigger_lines_, first, samples, takeFromSources());
-  trigger_scanned_to_ = first + samples;
-  if (!scanned) return std::unexpected(scanned.error());
-  trigger_hit_ = *scanned;
-  return {};
-}
-
-void CaptureSession::giveToSources(const bitoscope::host::WindowLease& window) {
-  sources_used_ = true;
-  for (size_t i = 0; i < sources_.size(); ++i) {
-    const std::span<const uint32_t> places = sources_[i]->places();
-    for (size_t l = 0; l < places.size(); ++l) source_lines_[i][l] = window.channel(places[l]);
-    sources_[i]->give(source_lines_[i], window.info().first_sample_index, window.info().num_samples);
-  }
-}
-
-std::span<const trigger_items::SourceNews> CaptureSession::takeFromSources() {
-  for (size_t i = 0; i < sources_.size(); ++i) {
-    source_news_[i] = sources_[i]->take();
-    if (!trigger_told_after_end_) trigger_told_after_end_ = source_news_[i].toldAfterEnd;
-  }
-  return source_news_;
-}
-
-void CaptureSession::letSourcesGoLocked() {
-  const bool next_attempt_may_use_them = !sources_used_;
-  if (!next_attempt_may_use_them) {
-    for (const auto& source : sources_) source->letGo();
-  }
-  sources_.clear();
-  source_news_.clear();
-}
-
-bool CaptureSession::settleOnNews() {
-  const auto hit = std::exchange(trigger_hit_, std::nullopt);
-  if (!hit) return false;
-  if (latched_timeout_ && !end_told_ && *hit < scanned_to_at_timeout_) {
+void CaptureSession::settleOnHit(std::optional<uint64_t> hit) {
+  if (!hit) return;
+  const bool hit_before_time_was_over = scanned_to_at_timeout_ && *hit < *scanned_to_at_timeout_;
+  if (hit_before_time_was_over && !end_told_) {
     latched_.reset();
-    latched_timeout_ = false;
+    scanned_to_at_timeout_.reset();
   }
-  trigger_fired_ = true;
-  letSourcesGoLocked();
-  settleOnHit(*hit);
-  return true;
+  search_->fire();
+  keepAround(*hit);
+}
+
+void CaptureSession::keepAround(uint64_t trigger) {
+  if (const auto drained = store_.drain(wait_limit_); !drained) {
+    if (drained.error() == host::WaitEnd::TimedOut) {
+      (void)recordStall(trigger, std::format("packers did not commit pre-trigger "
+                                             "history within {} ms of trigger at sample {}",
+                                             config_.inactivity_timeout_ms, trigger));
+    }
+    return;
+  }
+  adoptStoreFailureLocked();
+  if (failure_) return;
+
+  const AskedAroundTrigger asked{config_.trigger->pre_trigger_samples, config_.trigger->post_trigger_samples};
+  if (auto reaches = checkHistoryReaches(trigger, asked, store_.liveHistory()); !reaches) {
+    return failInWindow(std::move(reaches.error()));
+  }
+  const uint64_t begin = trigger - asked.before;
+  const auto origin = store_.settleHistory(begin, trigger + asked.after);
+  if (!origin) {
+    return failInWindow({FailureKind::TriggerShortfall, begin, 0,
+                         std::format("pre-trigger history for trigger at sample {} could not be "
+                                     "settled: {}",
+                                     trigger, origin.error())});
+  }
+  auto kept = keptAroundTrigger(trigger, asked, *origin, buffer().plan());
+  if (!kept) return failInWindow(std::move(kept.error()));
+  {
+    auto commits = store_.lockCommits();
+    kept_ = *kept;
+    publishSnapshotLocked();
+  }
+  store_.summarizeHistory();
 }
 
 void CaptureSession::hearTriggerLocked() {
-  if (sources_.empty() || trigger_fired_ || end_told_ || failure_ || stop_requested_) return;
-  const auto heard = trigger_->hear(takeFromSources());
+  adoptStoreFailureLocked();
+  if (!searching() || !search_->hasSources() || end_told_ || failure_ || stop_requested_) return;
+  const auto heard = search_->hearSources();
   if (!heard) return sourceFailedLocked(heard.error());
-  trigger_hit_ = *heard;
-  if (!settleOnNews() || !absolute_end_ || covered_ < *absolute_end_) return;
+  settleOnHit(*heard);
+  const bool everything_kept_had_arrived = kept_ && arrived_to_ >= kept_->end;
+  if (!everything_kept_had_arrived) return;
   reachEndLocked();
   if (stream_end_ && keptEndsBeforeLocked(stream_end_->sample_index)) stream_end_.reset();
   if (latched_ == CaptureStatus::TimedOut) latched_.reset();
 }
 
 void CaptureSession::sourceFailedLocked(const trigger_row::Problem& problem) {
-  if (last_word_due_ms_ && triggerDecidedLocked()) {
-    letSourcesGoLocked();
-  } else if (keepingStopAsked()) {
-    trigger_unanswered_ = trigger_row::problemText(problem);
-    letSourcesGoLocked();
-  } else if (stream_end_) {
-    trigger_unanswered_ = trigger_row::problemText(problem);
-    judgeStreamEndLocked();
-  } else {
-    failTrigger(problem);
+  const bool last_word_not_needed = search_->askedForLastWord() && search_->knownTo() >= answerNeededUpToLocked();
+  if (last_word_not_needed) return search_->letSourcesGo();
+  if (stopAsked()) {
+    search_->leaveUnanswered(trigger_row::problemText(problem));
+    return search_->letSourcesGo();
   }
+  if (!stream_end_) return failTrigger(problem);
+  search_->leaveUnanswered(trigger_row::problemText(problem));
+  judgeStreamEndLocked();
 }
 
-bool CaptureSession::triggerDecidedLocked() const {
-  return trigger_->knownTo() >= (latched_timeout_ ? scanned_to_at_timeout_ : trigger_scanned_to_);
+void CaptureSession::failTrigger(const trigger_row::Problem& problem) {
+  const uint64_t sample = search_->knownTo();
+  failInWindow({FailureKind::Trigger, sample, 0,
+                std::format("trigger cannot go on at sample {}: {}", display_text::withThousands(sample),
+                            trigger_row::problemText(problem))});
 }
 
-bool CaptureSession::awaitsTriggerLocked() const {
-  if (!triggered() || trigger_fired_ || failure_ || finished_ || stop_requested_ || trigger_unanswered_) return false;
-  const uint64_t now = config_.now_ms();
-  if (triggerDecidedLocked()) return false;
-  if (!last_word_due_ms_ || now < *last_word_due_ms_) return true;
-  trigger_unanswered_ = std::format("decoder '{}' had not answered within {} ms", trigger_->slowestDecoder(), kTriggerLagMs);
-  return false;
+uint64_t CaptureSession::answerNeededUpToLocked() const { return scanned_to_at_timeout_.value_or(search_->scannedTo()); }
+
+bool CaptureSession::awaitsTriggerLocked() {
+  if (!searching() || failure_ || finished_ || stop_requested_) return false;
+  return search_->awaitsAnswerUpTo(answerNeededUpToLocked(), config_.now_ms());
 }
 
 bool CaptureSession::awaitsEndOfDecodersLocked() const {
-  if (!triggered() || trigger_fired_ || failure_ || stream_end_ || finished_ || stop_requested_) return false;
-  if (!sources_used_ || sources_.empty() || trigger_unanswered_) return false;
-  if (!last_word_due_ms_) return true;
-  const auto over = [this](const trigger_items::SourceNews& news) { return news.knownTo > sources_ended_at_; };
-  return config_.now_ms() < *last_word_due_ms_ && !std::ranges::all_of(source_news_, over);
+  if (!searching() || failure_ || stream_end_ || finished_ || stop_requested_) return false;
+  return search_->awaitsEndOfSources(config_.now_ms());
+}
+
+template <typename Text>
+CaptureSession::Answer CaptureSession::fail(FailureKind kind, uint64_t sample_index, uint64_t lost, const Text& text) {
+  const bool all_stored_before_outcome_is_read = store_.allCommitted();
+  adoptStoreFailureLocked();
+  const bool touches_nothing_kept = keptEndsBeforeLocked(sample_index);
+  if (finished_ || failure_ || touches_nothing_kept) return {};
+  CaptureFailure loss{kind, sample_index, lost, std::string()};
+  explain(loss, text);
+  std::optional<CaptureFailure>& told =
+      awaitsTriggerLocked() || !all_stored_before_outcome_is_read ? stream_end_ : failure_;
+  if (told && told->sample_index <= sample_index) return std::unexpected(std::move(loss.message));
+  told = std::move(loss);
+  return std::unexpected(told->message);
+}
+
+CaptureSession::Answer CaptureSession::reject(const host::ChunkView& chunk, std::string_view why, uint64_t at) {
+  return fail(FailureKind::Rejected, at, 0,
+              [&] { return std::format("chunk at sample {} rejected: {}", chunk.first_sample_index, why); });
+}
+
+void CaptureSession::failInWindow(CaptureFailure failure) {
+  if (window_failure_.empty()) window_failure_ = failure.message;
+  if (!failure_) failure_ = std::move(failure);
+}
+
+std::unexpected<std::string> CaptureSession::recordStall(uint64_t sample, const std::string& what) {
+  abandonWaits();
+  failInWindow({FailureKind::Stalled, sample, 0, std::format("internal stall: {}; nothing more can be stored", what)});
+  return std::unexpected(failure_->message);
+}
+
+void CaptureSession::adoptStoreFailureLocked() {
+  std::optional<CaptureFailure> of_store = store_.takeFailure();
+  if (of_store && !failure_) failure_ = std::move(of_store);
+  if (failure_) nameFailure(*failure_);
+}
+
+std::string CaptureSession::storeFailureTextLocked() const {
+  if (!store_.failureText().empty()) return std::string(store_.failureText());
+  if (failure_ && failure_->kind == store_.failureKind()) return failure_->message;
+  return "window could not be stored, so nothing from it on is";
+}
+
+std::optional<std::string> CaptureSession::storeFailureNotYetToldLocked() {
+  if (!store_.failed()) return std::nullopt;
+  adoptStoreFailureLocked();
+  if (std::exchange(store_failure_told_, true)) return std::nullopt;
+  auto commits = store_.lockCommits();
+  return storeFailureTextLocked();
+}
+
+bool CaptureSession::memoryFullBeforeLocked(uint64_t sample) const {
+  const std::optional<uint64_t> stored = store_.storedWhenMemoryFilled();
+  return stored && (taking_ || storeOrigin() + *stored <= sample);
+}
+
+std::optional<uint64_t> CaptureSession::endOfKeptLocked() const {
+  return kept_ ? std::optional<uint64_t>(kept_->end) : std::nullopt;
+}
+
+bool CaptureSession::keptEndsBeforeLocked(uint64_t sample) const {
+  if (kept_ && kept_->end <= sample) return true;
+  if (reached_) return false;
+  return (stopAsked() && arrived_to_ <= sample) || memoryFullBeforeLocked(sample);
 }
 
 void CaptureSession::judgeStreamEndLocked() {
@@ -864,277 +575,244 @@ void CaptureSession::judgeStreamEndLocked() {
   stream_end_.reset();
 }
 
-void CaptureSession::failTrigger(const trigger_row::Problem& problem) {
-  const uint64_t sample = trigger_->knownTo();
-  failInWindow(FailureKind::Trigger, sample, 0,
-               std::format("trigger cannot go on at sample {}: {}", display_text::withThousands(sample),
-                           trigger_row::problemText(problem)));
+CaptureStatus CaptureSession::status() {
+  std::lock_guard lock(mutex_);
+  hearTriggerLocked();
+  if (observeLocked() == CaptureStatus::Running) return CaptureStatus::Running;
+  if (store_.allCommitted()) judgeStreamEndLocked();
+  if (search_) search_->letSourcesGo();
+  return statusLocked();
 }
 
-void CaptureSession::settleOnHit(uint64_t trigger) {
-  if (pack_pool_) {
-    if (auto drained = pack_pool_->drain(wait_limit_); !drained) {
-      if (drained.error() == bitoscope::host::WaitEnd::TimedOut) {
-        (void)recordStall(trigger, std::format("packers did not commit pre-trigger "
-                                               "history within {} ms of trigger at sample {}",
-                                               config_.inactivity_timeout_ms, trigger));
-      }
-      return;
-    }
+CaptureStatus CaptureSession::statusLocked() {
+  if (finished_) return end_;
+  const bool all_stored_before_outcome_is_read = (reached_ || stream_end_) && store_.allCommitted();
+  adoptStoreFailureLocked();
+  const bool full_before_stop_is_read = store_.memoryFull();
+  StatusFacts facts;
+  facts.data_failed = failure_.has_value();
+  facts.stream_ended = stream_end_.has_value();
+  facts.memory_full_before_stream_end = stream_end_ && memoryFullBeforeLocked(stream_end_->sample_index);
+  facts.every_window_stored = all_stored_before_outcome_is_read;
+  facts.abandon_asked = stop_requested_;
+  facts.stop_asked = keep_stop_requested_.load(std::memory_order_acquire);
+  facts.end_noticed_before = latched_;
+  facts.memory_full = full_before_stop_is_read;
+  facts.every_sample_arrived = reached_;
+  facts.session_stop_asked = session_stop_requested_.load(std::memory_order_acquire);
+  const bool time_may_decide = !facts.data_failed && !facts.abandon_asked && !facts.stop_asked && !facts.end_noticed_before;
+  if (time_may_decide) {
+    const uint64_t now = config_.now_ms();
+    facts.trigger_time_over = search_ && search_->timeIsOver(now);
+    facts.silent_too_long = last_activity_ms_ && now - *last_activity_ms_ >= config_.inactivity_timeout_ms;
   }
-  adoptCommitFailureLocked();
-  if (failure_) return;
+  return statusOf(facts);
+}
 
-  const uint64_t window = buffer_.plan().samplesPerWindow();
-  const uint64_t pre = config_.trigger->pre_trigger_samples;
-  const uint64_t post = config_.trigger->post_trigger_samples;
+CaptureStatus CaptureSession::observeLocked() {
+  const CaptureStatus now = statusLocked();
+  if (now == CaptureStatus::Running) return now;
+  if (now != CaptureStatus::Failed && !latched_ && !finished_) latchLocked(now);
+  end_told_ = end_told_ || !(awaitsTriggerLocked() || awaitsEndOfDecodersLocked());
+  if (end_told_) return now;
+  search_->askForLastWord(config_.now_ms());
+  return CaptureStatus::Running;
+}
 
-  LiveHistory live;
+void CaptureSession::latchLocked(CaptureStatus end) {
+  latched_ = end;
+  timed_out_before_first_chunk_ = end == CaptureStatus::TimedOut && !seen_chunk_;
+  const bool time_was_over = end == CaptureStatus::Interrupted && !stop_requested_ && search_ &&
+                             search_->timeIsOver(config_.now_ms());
+  if (time_was_over) scanned_to_at_timeout_ = search_->scannedTo();
+}
+
+std::expected<CaptureSummary, std::string> CaptureSession::finish() {
+  std::lock_guard lock(mutex_);
+  if (finished_) return finish_result_;
+  hearTriggerLocked();
+  if (search_) search_->letSourcesGo();
+  if (!reached_ && !searching() && !stream_end_) flushTailLocked();
+  drainStoreLocked();
+  judgeStreamEndLocked();
   {
-    auto commits = commitLockAfterSessionLock();
-    live = buffer_.liveHistory();
-  }
-  if (trigger < pre) {
-    failInWindow(FailureKind::TriggerShortfall, trigger, pre - trigger,
-                 std::format("trigger at sample {} asked for {} samples before it, but "
-                             "stream began only {} samples before it",
-                             trigger, pre, trigger));
-    return;
-  }
-  const uint64_t begin = trigger - pre;
-  if (live.windows == 0 || live.first_sample > begin) {
-    const uint64_t held_from = live.windows == 0 ? trigger : live.first_sample;
-    failInWindow(FailureKind::TriggerShortfall, begin, held_from - begin,
-                 std::format("trigger at sample {} asked for {} samples back to sample "
-                             "{} before it, but pre-trigger history holds only from sample "
-                             "{}: {} samples of it are missing",
-                             trigger, pre, begin, held_from, held_from - begin));
-    return;
-  }
-  if (live.end_sample <= trigger) {
-    failInWindow(FailureKind::TriggerShortfall, live.end_sample, trigger + 1 - live.end_sample,
-                 std::format("trigger at sample {} is not in pre-trigger history, which "
-                             "ends at sample {}",
-                             trigger, live.end_sample));
-    return;
-  }
-
-  std::expected<uint64_t, std::string> settled;
-  {
-    auto commits = commitLockAfterSessionLock();
-    settled = buffer_.settleHistory(begin, trigger + post);
-    if (settled) commit_origin_ = *settled;
-  }
-  if (!settled) {
-    failInWindow(FailureKind::TriggerShortfall, begin, 0,
-                 std::format("pre-trigger history for trigger at sample {} could not be "
-                             "settled: {}",
-                             trigger, settled.error()));
-    return;
-  }
-  const uint64_t origin = *settled;
-
-  if (origin % window != 0) {
-    failInWindow(FailureKind::TriggerShortfall, origin, 0,
-                 std::format("pre-trigger window begins at sample {}, which is not "
-                             "whole window of {} samples from start of capture",
-                             origin, window));
-    return;
-  }
-
-  if (begin < origin || begin - origin >= window) {
-    failInWindow(FailureKind::TriggerShortfall, origin, 0,
-                 std::format("pre-trigger history kept for trigger at sample {} begins "
-                             "at sample {}, which is not whole window of {} samples "
-                             "holding sample {} (T - pre)",
-                             trigger, origin, window, begin));
-    return;
-  }
-  const uint64_t d = begin - origin;
-
-  const uint64_t store_end = d + pre + post;
-  const uint64_t plan_total = buffer_.plan().totalSamples();
-  if (store_end > plan_total) {
-    const uint64_t missing = store_end - plan_total;
-    failInWindow(FailureKind::TriggerShortfall, origin + plan_total, missing,
-                 std::format("capture would end at sample {}, but {} samples asked "
-                             "for after trigger at sample {} run to sample {}: last "
-                             "{} post-trigger samples would be missing",
-                             origin + plan_total, post, trigger, trigger + post, missing));
-    return;
-  }
-
-  {
-    auto commits = commitLockAfterSessionLock();
-    store_origin_ = origin;
-    front_offset_ = d;
-    store_end_ = store_end;
-    absolute_end_ = trigger + post;
-    trigger_origin_ = begin;
-    trigger_sample_index_ = trigger;
+    auto commits = store_.lockCommits();
     publishSnapshotLocked();
+    if (auto done = store_.finalize(); !done) return std::unexpected(done.error());
+    arena_used_bytes_.store(buffer().arenaUsedBytes(), std::memory_order_relaxed);
   }
+  end_ = statusLocked();
+  if (end_ == CaptureStatus::Running) end_ = CaptureStatus::Interrupted;
+  if (!latched_) timed_out_before_first_chunk_ = end_ == CaptureStatus::TimedOut && !seen_chunk_;
+  finished_ = true;
+  store_.releasePackers();
+  assembler_.releaseWindows();
+  if (store_.failed() && store_.failureKind() == FailureKind::StoreError) {
+    finish_result_ = std::unexpected(storeFailureTextLocked());
+  } else {
+    finish_result_ = summaryLocked();
+  }
+  return finish_result_;
+}
 
-  if (buffer_.hasPyramid()) {
-    try {
-      history_pass_ = std::thread([this] {
-        if (config_.before_history_summary_for_test) config_.before_history_summary_for_test();
-        (void)buffer_.summarizeHistory(history_stop_);
-      });
-    } catch (const std::system_error& e) {
-      (void)buffer_.failHistorySummary(std::format("its thread could not start: {}", e.what()));
-    }
+void CaptureSession::drainStoreLocked() {
+  const auto drained = store_.drain(wait_limit_);
+  if (drained) return;
+  if (drained.error() == host::WaitEnd::TimedOut) {
+    (void)recordStall(arrived_to_, std::format("packers did not commit windows in flight within "
+                                               "{} ms of end of capture",
+                                               config_.inactivity_timeout_ms));
   }
+  store_.dropWindowsInFlight();
+}
+
+CaptureSummary CaptureSession::summaryLocked() const {
+  CaptureSummary summary;
+  summary.end = end_;
+  summary.requested_samples = requestedSamples();
+  summary.stored_samples = captureExtentLocked().count;
+  summary.not_stored_samples = store_.samplesNotStored();
+  summary.shortfall_samples = summary.requested_samples > summary.stored_samples
+                                  ? summary.requested_samples - summary.stored_samples
+                                  : 0;
+  summary.capture_id = config_.capture_id;
+  summary.foreign_chunks = foreign_chunks_;
+  return summary;
+}
+
+std::expected<uint64_t, std::string> CaptureSession::releaseUnusedMemory() {
+  std::lock_guard lock(mutex_);
+  if (!finished_) return std::unexpected("capture session is not finished");
+  return store_.releaseUnusedBlocks();
+}
+
+std::expected<Reservation, std::string> CaptureSession::releaseReservation() {
+  std::lock_guard lock(mutex_);
+  if (!finished_) return std::unexpected("capture session is not finished");
+  return store_.releaseReservation();
+}
+
+uint64_t CaptureSession::requestedSamples() const {
+  if (!config_.trigger) return buffer().plan().totalSamples();
+  return config_.trigger->pre_trigger_samples + config_.trigger->post_trigger_samples;
+}
+
+CaptureProgress CaptureSession::progress() const {
+  std::lock_guard lock(mutex_);
+  CaptureProgress p;
+  p.requested_samples = requestedSamples();
+  p.arrived_samples = kept_ ? (std::min)(arrived_to_ - kept_->begin, p.requested_samples) : 0;
+  p.stored_samples = published_.read().extent.count;
+  p.memory_used_bytes = arena_used_bytes_.load(std::memory_order_relaxed);
+  p.memory_bytes = buffer().arenaBytes();
+  if (search_) p.counts = search_->counts();
+  p.armed = searching();
+  if (p.armed) {
+    p.armed_ms = search_->searchedMs(config_.now_ms());
+    p.history_complete = arrived_to_ >= config_.trigger->pre_trigger_samples;
+  }
+  return p;
+}
+
+std::optional<CaptureFailure> CaptureSession::failure() const {
+  std::lock_guard lock(mutex_);
+  std::optional<CaptureFailure> told = failure_ ? failure_ : store_.failureNotTaken();
+  if (told) nameFailure(*told);
+  return told;
+}
+
+bool CaptureSession::timedOutBeforeFirstChunk() {
+  std::lock_guard lock(mutex_);
+  return observeLocked() == CaptureStatus::TimedOut && timed_out_before_first_chunk_;
+}
+
+bool CaptureSession::triggerTimedOut() const {
+  std::lock_guard lock(mutex_);
+  if (stop_requested_) return false;
+  if (latched_) return scanned_to_at_timeout_.has_value();
+  return search_ && search_->timeIsOver(config_.now_ms());
+}
+
+uint64_t CaptureSession::chunksReceived() const {
+  std::lock_guard lock(mutex_);
+  return chunks_received_;
+}
+
+uint64_t CaptureSession::foreignChunks() const {
+  std::lock_guard lock(mutex_);
+  return foreign_chunks_;
+}
+
+std::optional<uint64_t> CaptureSession::triggerOrigin() const {
+  std::lock_guard lock(mutex_);
+  return triggerOriginLocked();
+}
+
+std::optional<uint64_t> CaptureSession::triggerSampleIndex() const {
+  std::lock_guard lock(mutex_);
+  return triggerSampleLocked();
+}
+
+std::vector<uint64_t> CaptureSession::triggerReached() const {
+  std::lock_guard lock(mutex_);
+  if (!search_) return {};
+  return {search_->reached().begin(), search_->reached().end()};
+}
+
+std::optional<std::string> CaptureSession::triggerUnanswered() const {
+  std::lock_guard lock(mutex_);
+  return search_ ? search_->unanswered() : std::nullopt;
+}
+
+std::optional<std::string> CaptureSession::triggerToldAfterEnd() const {
+  std::lock_guard lock(mutex_);
+  return search_ ? search_->toldAfterEnd() : std::nullopt;
+}
+
+bool CaptureSession::triggerSourcesUsed() const {
+  std::lock_guard lock(mutex_);
+  return search_ && search_->usedSources();
+}
+
+void CaptureSession::letTriggerSourcesGo() {
+  std::lock_guard lock(mutex_);
+  if (search_) search_->letSourcesGo();
+}
+
+CaptureExtent CaptureSession::captureExtent() const {
+  std::lock_guard lock(mutex_);
+  auto commits = store_.lockCommits();
+  return captureExtentLocked();
+}
+
+CaptureExtent CaptureSession::captureExtentLocked() const {
+  return kept_ ? kept_->extentOf(buffer().storedSamples()) : CaptureExtent{};
+}
+
+std::optional<uint64_t> CaptureSession::triggerSampleLocked() const { return kept_ ? kept_->trigger : std::nullopt; }
+
+std::optional<uint64_t> CaptureSession::triggerOriginLocked() const {
+  return triggerSampleLocked() ? std::optional<uint64_t>(kept_->begin) : std::nullopt;
+}
+
+void CaptureSession::publishSnapshotLocked() {
+  published_.publish(captureExtentLocked(), triggerOriginLocked(), triggerSampleLocked());
+  arena_used_bytes_.store(buffer().arenaUsedBytes(), std::memory_order_relaxed);
+  if (config_.memory) config_.memory->holdsBuffers(store_.bytesBesideBlocks() + assembler_.usedBufferBytes());
 }
 
 void CaptureSession::refreshTailLocked() {
   if (!tail_enabled_) return;
   if (tail_refreshed_ms_ && *last_activity_ms_ - *tail_refreshed_ms_ < kTailRefreshMs) return;
-  if (triggered() && !store_origin_) return;
-  if (!allCommitted()) return;
-  auto commits = commitLockAfterSessionLock();
+  if (!kept_ || !store_.allCommitted()) return;
+  auto commits = store_.lockCommits();
   const CaptureExtent extent = captureExtentLocked();
-  const uint64_t extent_end = extent.first_sample + extent.count;
-  const uint64_t filling_first = assembler_.fillingFirstSample() - store_origin_.value_or(0);
-  if (filling_first != extent_end) return;
-  if (published_.publishTail(extent, trigger_origin_, trigger_sample_index_, assembler_.fillingWindow(),
+  const uint64_t filling_first = assembler_.fillingFirstSample() - kept_->store_origin;
+  if (filling_first != extent.first_sample + extent.count) return;
+  if (published_.publishTail(extent, triggerOriginLocked(), triggerSampleLocked(), assembler_.fillingWindow(),
                              assembler_.filledSamples())) {
     tail_refreshed_ms_ = last_activity_ms_;
   }
-}
-
-CaptureExtent CaptureSession::captureExtentLocked() const {
-  const uint64_t stored = buffer_.storedSamples();
-  if (!triggered()) return CaptureExtent{0, stored};
-  if (!store_origin_) return CaptureExtent{0, 0};
-  const uint64_t held = stored > front_offset_ ? stored - front_offset_ : 0;
-  const uint64_t requested =
-      config_.trigger->pre_trigger_samples + config_.trigger->post_trigger_samples;
-  return CaptureExtent{front_offset_, (std::min)(held, requested)};
-}
-
-void CaptureSession::failInWindow(FailureKind kind, uint64_t sample_index, uint64_t lost,
-    std::string message) {
-  if (!failure_) failure_ = CaptureFailure{kind, sample_index, lost, message};
-  if (window_failure_.empty()) window_failure_ = std::move(message);
-}
-
-void CaptureSession::abandonWaits() {
-  abandon_waits_.store(true, std::memory_order_release);
-  history_stop_.store(true, std::memory_order_relaxed);
-  assembler_.wakeWaiters();
-  if (pack_pool_) pack_pool_->wakeWaiters();
-  if (config_.block_supply) config_.block_supply->abandon();
-}
-
-std::unexpected<std::string> CaptureSession::recordStall(uint64_t sample,
-    const std::string& what) {
-  abandonWaits();
-  failInWindow(FailureKind::Stalled, sample, 0,
-               std::format("internal stall: {}; nothing more can be stored", what));
-  return std::unexpected(failure_->message);
-}
-
-bool CaptureSession::memoryFullBeforeLocked(uint64_t sample) const {
-  if (buffer_.overflowSamples() == 0) return false;
-  auto commits = commitLockAfterSessionLock();
-  return !cut_by_stop_ && (taking_ || store_origin_.value_or(0) + buffer_.storedSamples() <= sample);
-}
-
-std::optional<uint64_t> CaptureSession::endOfKeptLocked() const {
-  if (triggered()) return absolute_end_;
-  return buffer_.plan().totalSamples();
-}
-
-bool CaptureSession::keptEndsBeforeLocked(uint64_t sample) const {
-  const std::optional<uint64_t> end = endOfKeptLocked();
-  if (reached_ || (end && *end <= sample)) return *end <= sample;
-  return (keepingStopAsked() && next_expected_ <= sample) || memoryFullBeforeLocked(sample);
-}
-
-template <typename Text>
-std::expected<void, std::string> CaptureSession::fail(FailureKind kind, uint64_t sample_index, uint64_t lost,
-    const Text& text) {
-  const bool all_stored_before_outcome_is_read = allCommitted();
-  const bool touches_nothing_kept = keptEndsBeforeLocked(sample_index);
-  if (finished_ || failure_ || touches_nothing_kept) return {};
-  CaptureFailure loss{kind, sample_index, lost, std::string()};
-  explain(loss, text);
-  std::optional<CaptureFailure>& told =
-      awaitsTriggerLocked() || !all_stored_before_outcome_is_read ? stream_end_ : failure_;
-  if (told && told->sample_index <= sample_index) return std::unexpected(std::move(loss.message));
-  told = std::move(loss);
-  return std::unexpected(told->message);
-}
-
-std::expected<void, std::string> CaptureSession::reject(const bitoscope::host::ChunkView& chunk,
-    std::string_view why, uint64_t at) {
-  return fail(FailureKind::Rejected, at, 0,
-              [&] { return std::format("chunk at sample {} rejected: {}", chunk.first_sample_index, why); });
-}
-
-CaptureStatus CaptureSession::status() {
-  std::lock_guard lock(mutex_);
-  hearTriggerLocked();
-  if (observeLocked() == CaptureStatus::Running) return CaptureStatus::Running;
-  if (allCommitted()) judgeStreamEndLocked();
-  letSourcesGoLocked();
-  return statusLocked();
-}
-
-CaptureStatus CaptureSession::statusLocked() const {
-  if (finished_) return end_;
-  const bool all_stored_before_outcome_is_read = (reached_ || stream_end_) && allCommitted();
-  adoptCommitFailureLocked();
-  if (failure_) return CaptureStatus::Failed;
-  if (stream_end_ && !latched_) {
-    if (!all_stored_before_outcome_is_read) return CaptureStatus::Running;
-    if (!memoryFullBeforeLocked(stream_end_->sample_index)) return CaptureStatus::Failed;
-  }
-  const bool full_before_stop_is_read = buffer_.overflowSamples() != 0;
-  if (stop_requested_) return CaptureStatus::Interrupted;
-  if (keep_stop_requested_.load(std::memory_order_acquire)) return CaptureStatus::Stopped;
-  if (latched_) return *latched_;
-  if (triggerTimedOutLocked()) return CaptureStatus::Interrupted;
-  if (full_before_stop_is_read) return CaptureStatus::Full;
-  if (reached_) {
-    if (!all_stored_before_outcome_is_read) return CaptureStatus::Running;
-    return session_stop_requested_.load(std::memory_order_acquire) ? CaptureStatus::Stopped : CaptureStatus::Complete;
-  }
-  if (last_activity_ms_ && config_.now_ms() - *last_activity_ms_ >= config_.inactivity_timeout_ms) {
-    return CaptureStatus::TimedOut;
-  }
-  if (session_stop_requested_.load(std::memory_order_acquire)) return CaptureStatus::Stopped;
-  return CaptureStatus::Running;
-}
-
-CaptureStatus CaptureSession::observeLocked() const {
-  const CaptureStatus now = statusLocked();
-  if (!latched_ && now != CaptureStatus::Running && now != CaptureStatus::Failed &&
-      !finished_) {
-    latched_ = now;
-    latched_timeout_ = now == CaptureStatus::Interrupted && !stop_requested_ &&
-                       triggerTimedOutLocked();
-    timed_out_before_first_chunk_ = now == CaptureStatus::TimedOut && !seen_chunk_;
-    if (latched_timeout_) scanned_to_at_timeout_ = trigger_scanned_to_;
-  }
-  if (now == CaptureStatus::Running) return now;
-  end_told_ = end_told_ || !(awaitsTriggerLocked() || awaitsEndOfDecodersLocked());
-  if (end_told_) return now;
-  if (!last_word_due_ms_) {
-    last_word_due_ms_ = config_.now_ms() + kTriggerLagMs;
-    sources_ended_at_ = trigger_scanned_to_;
-    for (const auto& source : sources_) source->end();
-  }
-  return CaptureStatus::Running;
-}
-
-bool CaptureSession::triggerTimedOutLocked() const {
-  if (!config_.trigger || trigger_fired_ || !armed_at_ms_) return false;
-  const uint64_t timeout_s = config_.trigger->timeout_s;
-  if (timeout_s == 0) return false;
-  if (timeout_s > std::numeric_limits<uint64_t>::max() / 1000) return false;
-  return config_.now_ms() - *armed_at_ms_ >= timeout_s * 1000;
 }
 
 }

@@ -8,7 +8,8 @@
 #include <format>
 #include <limits>
 
-#include "bulk_ring.h"
+#include "block_clearing.h"
+#include "ring_layout.h"
 #include "mul_div.h"
 
 namespace bitoscope::acquisition {
@@ -90,13 +91,11 @@ uint64_t captureBytesPerSecond(uint32_t channels, uint64_t sample_rate_milli_hz)
 }
 
 uint32_t defaultPackWorkers(uint32_t hardware_threads, uint64_t bytes_per_second) {
-  const uint32_t machine = defaultClearingWorkers(hardware_threads);
+  const uint32_t machine = bitoscope::capture::defaultClearingWorkers(hardware_threads);
   const uint64_t per_rate = bytes_per_second / kPackWorkerBytesPerSecond +
                             (bytes_per_second % kPackWorkerBytesPerSecond != 0 ? 1 : 0) + 1;
   const uint64_t wanted = (std::max)(per_rate, uint64_t{kMinPackWorkers});
   return static_cast<uint32_t>((std::min)(wanted, uint64_t{machine}));
 }
-
-uint32_t defaultClearingWorkers(uint32_t hardware_threads) { return hardware_threads > 3 ? hardware_threads - 2 : 1; }
 
 }

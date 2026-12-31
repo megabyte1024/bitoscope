@@ -12,6 +12,8 @@
 #include <format>
 #include <utility>
 
+#include "capture_events.h"
+#include "device_events.h"
 #include "device_properties.h"
 #include "failure_as_error.h"
 #include "generator_facet.h"
@@ -163,10 +165,10 @@ void DeviceQueue::endCapture(uint64_t run, gc::RunEnding ending) {
       if (waiting == entries_.end()) return;
       entries_.erase(waiting);
       const bool stopped = ending == gc::RunEnding::Stop;
-      events_.post([run, stopped](const gui_events::GuiEventHandlers& handlers) {
-        if (stopped && handlers.onStoppedEmpty) handlers.onStoppedEmpty(run);
-        if (handlers.onCaptureFinished) {
-          handlers.onCaptureFinished(run, std::unexpected(std::string(
+      events_.tell<gc::CaptureEvents>([run, stopped](const gc::CaptureEvents& listener) {
+        if (stopped && listener.onStoppedEmpty) listener.onStoppedEmpty(run);
+        if (listener.onCaptureFinished) {
+          listener.onCaptureFinished(run, std::unexpected(std::string(
                                               stopped ? acquisition::stoppedBeforeStart()
                                                       : "interrupted before start; nothing was saved")));
         }
@@ -295,9 +297,7 @@ std::shared_ptr<host::DeviceLink> DeviceQueue::linkFor(uint64_t opening) const {
 void DeviceQueue::execute(OpenAfresh&) {
   closeLink();
   const auto opened = openLink();
-  events_.post([driver = driver_, deviceId = deviceId_, opened](const gui_events::GuiEventHandlers& handlers) {
-    if (handlers.onDeviceOpened) handlers.onDeviceOpened(driver, deviceId, opened);
-  });
+  events_.tell(&DeviceEvents::onDeviceOpened, driver_, deviceId_, opened);
 }
 
 void DeviceQueue::execute(OpenIfClosed&) {
@@ -310,9 +310,7 @@ void DeviceQueue::execute(OpenIfClosed&) {
     opened = openLink();
     openedForFirmware_ = opened.has_value();
   }
-  events_.post([id = id_, opened](const gui_events::GuiEventHandlers& handlers) {
-    if (handlers.onFirmwareDeviceOpened) handlers.onFirmwareDeviceOpened(id, opened);
-  });
+  events_.tell(&DeviceEvents::onFirmwareDeviceOpened, id_, opened);
 }
 
 void DeviceQueue::execute(GiveBack&) {
@@ -366,9 +364,7 @@ void DeviceQueue::giveUpOverdue(std::unique_lock<std::mutex>& lock) {
 }
 
 void DeviceQueue::refused(const std::string& facet, const std::string& reason) {
-  events_.post([id = id_, facet, reason](const gui_events::GuiEventHandlers& handlers) {
-    if (handlers.onPropertiesRefused) handlers.onPropertiesRefused(id, facet, reason);
-  });
+  events_.tell(&DeviceEvents::onPropertiesRefused, id_, facet, reason);
 }
 
 void DeviceQueue::execute(Stops& stops) {
@@ -379,10 +375,7 @@ void DeviceQueue::execute(Stops& stops) {
     then.facet = stops.stops.generators.front().facet;
     then.values = std::move(stops.stops.then);
   }
-  events_.post([id = id_, answer = std::make_shared<const gp::StopOutputs>(std::move(stops.stops))](
-                   const gui_events::GuiEventHandlers& handlers) {
-    if (handlers.onOutputsStopped) handlers.onOutputsStopped(id, *answer);
-  });
+  events_.tell(&DeviceEvents::onOutputsStopped, id_, std::move(stops.stops));
   if (!then.values.empty()) execute(then);
 }
 
@@ -392,7 +385,7 @@ void DeviceQueue::execute(Task& task) {
     return {};
   });
   if (done) return;
-  events_.post([failed = std::move(task.failed), why = done.error()](const gui_events::GuiEventHandlers&) { failed(why); });
+  events_.post([failed = std::move(task.failed), why = done.error()] { failed(why); });
 }
 
 void DeviceQueue::execute(Capture& capture) {

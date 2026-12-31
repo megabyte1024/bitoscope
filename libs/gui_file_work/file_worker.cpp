@@ -111,7 +111,7 @@ void FileWorker::start(Job& job, Task task) {
     ended->store(true);
     const std::lock_guard lock(shared->mutex);
     if (shared->queue == nullptr) return;
-    shared->queue->post([shared, this, at, then = std::move(then)](const gui_events::GuiEventHandlers&) {
+    shared->queue->post([shared, this, at, then = std::move(then)] {
       if (shared->queue != nullptr) finished(at, then);
     });
   });

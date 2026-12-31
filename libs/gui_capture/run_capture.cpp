@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "capture_events.h"
 #include "failure_as_error.h"
 #include "posting_acquisition_events.h"
 
@@ -35,11 +36,7 @@ void runCapture(const CaptureRunSetup& setup, const RunControl& control, bitosco
 
       bitoscope::acquisition::AcquisitionSeams seams{*setup.memory, *setup.blocks};
       seams.samples_per_window = setup.request.samplesPerWindow;
-      seams.now_ms = setup.nowMs ? setup.nowMs : [] {
-        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                         std::chrono::steady_clock::now().time_since_epoch())
-                                         .count());
-      };
+      if (setup.nowMs) seams.now_ms = setup.nowMs;
       seams.sleep_ms = setup.sleepMs ? setup.sleepMs
                                      : [](uint64_t ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
       seams.stop = control.stop.get_token();
@@ -51,7 +48,7 @@ void runCapture(const CaptureRunSetup& setup, const RunControl& control, bitosco
       seams.on_memory_planned = [memory = setup.memory](std::shared_ptr<const bitoscope::capture::ArenaMemory> arena) {
         memory->takes(std::move(arena));
       };
-      bitoscope::gui_events::PostingAcquisitionEvents events(queue, run);
+      PostingAcquisitionEvents events(queue, run);
       result = acquire(devices, session, seams, events);
     }
   } catch (...) {
@@ -61,8 +58,8 @@ void runCapture(const CaptureRunSetup& setup, const RunControl& control, bitosco
   slot.set(nullptr);
   if (setup.memory) setup.memory->ended();
   auto shared = std::make_shared<const Result>(std::move(result));
-  queue.post([run, shared](const bitoscope::gui_events::GuiEventHandlers& handlers) {
-    if (handlers.onCaptureFinished) handlers.onCaptureFinished(run, *shared);
+  queue.tell<CaptureEvents>([run, shared](const CaptureEvents& listener) {
+    if (listener.onCaptureFinished) listener.onCaptureFinished(run, *shared);
   });
 }
 

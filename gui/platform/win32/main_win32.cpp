@@ -10,9 +10,9 @@
 #include <imgui_impl_dx11.h>
 #include <imgui_impl_win32.h>
 
-#include <display_text_file.h>
 #include <paste_into_field.h>
 #include <preferences_file.h>
+#include <settings_directory.h>
 #include <window_placement.h>
 
 #include <frame_loop.h>
@@ -521,7 +521,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
   }
 
   const std::filesystem::path configDir =
-    bitoscope::display_text_file::settingsDirectory(bitoscope::display_text_file::systemSettingsFacts());
+    bitoscope::program_config::settingsDirectory(bitoscope::program_config::systemSettingsFacts());
   std::filesystem::path preferencesFile = configDir.empty() ? configDir : configDir / "preferences.json";
   std::string preferencesNote;
 #ifdef BITOSCOPE_GUI_TEST_HOOK

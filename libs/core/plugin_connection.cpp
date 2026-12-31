@@ -4,7 +4,6 @@
 
 #include "plugin_connection.h"
 
-#include "display_text.h"
 
 #include <algorithm>
 #include <format>
@@ -12,6 +11,7 @@
 #include <utility>
 #include <variant>
 
+#include "host_messages.h"
 #include "ipc_frame.h"
 #include "memory_exhausted.h"
 #include "numbers_as_text.h"
@@ -23,12 +23,11 @@ using display_text::withThousands;
 
 namespace {
 
-std::string envelopeKind(const ipc::Body& body) {
-  static constexpr const char* kNames[] = {"Handshake",      "HandshakeReply", "FacetCommand",  "FacetReply",
-                                           "FacetEvent",     "LogEvent",       "DeviceList",    "DeviceListed",
-                                           "DeviceDetached", "Refusal",        "SetProperties", "WatchFailed",
-                                           "ListAgain",      "OpenProgress"};
-  static_assert(std::size(kNames) == std::variant_size_v<ipc::Body>);
+std::string messageKind(const ipc::PluginBody& body) {
+  static constexpr const char* kNames[] = {"HandshakeReply", "FacetReply",     "FacetEvent", "LogEvent",
+                                           "DeviceList",     "DeviceListed",   "DeviceDetached", "Refusal",
+                                           "WatchFailed",    "OpenProgress"};
+  static_assert(std::size(kNames) == std::variant_size_v<ipc::PluginBody>);
   return kNames[body.index()];
 }
 
@@ -111,16 +110,16 @@ void PluginConnection::close(std::chrono::milliseconds grace) {
   if (link_->shutdown(grace) && events_.onEndedByHost) events_.onEndedByHost(name());
 }
 
-std::expected<void, RequestError> PluginConnection::send(const ipc::Envelope& envelope, std::string_view what,
+std::expected<void, RequestError> PluginConnection::send(const ipc::HostMessage& message, std::string_view what,
                                                          Deadline until) {
   const auto notSent = [&](RequestFailure kind, std::string_view why) {
     return std::unexpected(RequestError{kind, std::format("{}: {} could not be sent: {}", name(), what, why)});
   };
   try {
-    auto bytes = ipc::encodeEnvelope(envelope);
-    if (!bytes) return notSent(RequestFailure::SendFailed, std::format("message could not be encoded: {}",
-                                                                       bytes.error()));
-    auto wrote = writeFrame(*link_, *bytes, until);
+    auto frame = ipc::encodeFrame(message);
+    if (!frame) return notSent(RequestFailure::SendFailed, std::format("message could not be encoded: {}",
+                                                                       frame.error()));
+    auto wrote = writeFrame(*link_, *frame, until);
     if (wrote) return {};
     if (wrote.error().kind == WriteFailure::TimedOut) return notSent(RequestFailure::TimedOut, wrote.error().message);
     if (wrote.error().kind == WriteFailure::Cut) {
@@ -156,7 +155,7 @@ class PluginConnection::Awaited {
   uint64_t id_ = 0;
 };
 
-std::expected<ipc::Envelope, RequestError> PluginConnection::request(ipc::Body body, std::string_view what,
+std::expected<ipc::PluginMessage, RequestError> PluginConnection::request(ipc::HostBody body, std::string_view what,
                                                                      std::chrono::milliseconds timeout, Wait wait) {
   Deadline until = std::chrono::steady_clock::now() + timeout;
   Awaited awaited(*this);
@@ -168,7 +167,7 @@ std::expected<ipc::Envelope, RequestError> PluginConnection::request(ipc::Body b
     id = awaited.registerLocked();
   }
 
-  if (auto sent = send(ipc::Envelope{id, std::move(body)}, what, until); !sent) {
+  if (auto sent = send(ipc::HostMessage{id, std::move(body)}, what, until); !sent) {
     std::unique_lock lock(mutex_);
     if (pending.done) return std::move(pending.result);
     if (sent.error().kind == RequestFailure::TimedOut) {
@@ -221,29 +220,13 @@ std::expected<ipc::HandshakeReply, RequestError> PluginConnection::handshake(con
   auto* reply = std::get_if<ipc::HandshakeReply>(&answer->body);
   if (reply == nullptr) {
     return std::unexpected(RequestError{
-        RequestFailure::Unexpected, std::format("{} answered handshake with {}", name(), envelopeKind(answer->body))});
+        RequestFailure::Unexpected, std::format("{} answered handshake with {}", name(), messageKind(answer->body))});
   }
   if (!reply->accepted) {
     return std::unexpected(RequestError{
         RequestFailure::Rejected,
         reply->message.empty() ? std::format("{} refused handshake without giving reason", name()) : reply->message, {},
         reply->unavailable});
-  }
-  if (!reply->abbreviations.empty()) {
-    std::vector<display_text::Abbreviation> usable;
-    for (const ipc::Abbreviation& a : reply->abbreviations) {
-      const display_text::Abbreviation entry{a.upper, a.shown, a.alsoWord};
-      if (const auto problem = display_text::problemWith(entry)) {
-        if (events_.onLog) {
-          events_.onLog(ipc::LogEvent{ipc::LogLevel::warning,
-                                      std::format("{} declares abbreviation that cannot be used: {}", name(), *problem),
-                                      "handshake"});
-        }
-        continue;
-      }
-      usable.push_back(entry);
-    }
-    display_text::addAbbreviations(usable);
   }
   return std::move(*reply);
 }
@@ -273,7 +256,7 @@ std::expected<ipc::Bytes, RequestError> PluginConnection::command(std::string_vi
   if (reply == nullptr) {
     return std::unexpected(
         RequestError{RequestFailure::Unexpected, std::format("{} answered {} with {}", name(), what,
-                                                             envelopeKind(answer->body))});
+                                                             messageKind(answer->body))});
   }
   if (!reply->ok) {
     return std::unexpected(RequestError{
@@ -306,7 +289,7 @@ std::expected<void, RequestError> PluginConnection::takesProperties(std::string_
   return {};
 }
 
-std::expected<void, RequestError> PluginConnection::propertiesAnswer(std::expected<ipc::Envelope, RequestError> answer,
+std::expected<void, RequestError> PluginConnection::propertiesAnswer(std::expected<ipc::PluginMessage, RequestError> answer,
                                                                      const std::string& what) const {
   if (!answer) return std::unexpected(std::move(answer.error()));
   if (auto* refusal = std::get_if<ipc::Refusal>(&answer->body)) {
@@ -318,7 +301,7 @@ std::expected<void, RequestError> PluginConnection::propertiesAnswer(std::expect
   if (reply == nullptr) {
     return std::unexpected(
         RequestError{RequestFailure::Unexpected, std::format("{} answered {} with {}", name(), what,
-                                                             envelopeKind(answer->body))});
+                                                             messageKind(answer->body))});
   }
   if (!reply->ok) {
     return std::unexpected(RequestError{
@@ -349,12 +332,12 @@ uint64_t PluginConnection::postProperties(std::string_view facet, const std::vec
   {
     std::lock_guard lock(mutex_);
     id = nextId_++;
-    posted_[id] = Posted{what, [this, what, answered = std::move(answered)](std::expected<ipc::Envelope, RequestError> answer) {
+    posted_[id] = Posted{what, [this, what, answered = std::move(answered)](std::expected<ipc::PluginMessage, RequestError> answer) {
                            answered(propertiesAnswer(std::move(answer), what));
                          }};
   }
   const Deadline until = std::chrono::steady_clock::now() + kDefaultRequestTimeout;
-  const auto sent = send(ipc::Envelope{id, ipc::props::SetProperties{std::string(facet), values}}, what, until);
+  const auto sent = send(ipc::HostMessage{id, ipc::props::SetProperties{std::string(facet), values}}, what, until);
   if (!sent && !leavesUnanswered(sent.error().kind)) {
     complete(id, std::unexpected(sent.error()));
     return 0;
@@ -373,7 +356,7 @@ std::optional<RequestError> PluginConnection::giveUp(uint64_t request, std::chro
   return error;
 }
 
-bool PluginConnection::complete(uint64_t id, std::expected<ipc::Envelope, RequestError> result) {
+bool PluginConnection::complete(uint64_t id, std::expected<ipc::PluginMessage, RequestError> result) {
   std::optional<Posted> posted;
   {
     std::lock_guard lock(mutex_);
@@ -474,9 +457,9 @@ void PluginConnection::readMessages() {
       closeWith(endedWords(""));
       return;
     }
-    auto envelope = ipc::decodeEnvelope(**frame);
-    if (!envelope) {
-      const ipc::DecodeError& error = envelope.error();
+    auto message = ipc::decodePluginMessage(**frame);
+    if (!message) {
+      const ipc::DecodeError& error = message.error();
       if (error.kind == ipc::DecodeErrorKind::unknownMember) {
         const uint64_t id = error.requestId.value_or(0);
         const std::string what = std::format("message this host does not know (envelope member {}; plugin is newer)",
@@ -492,12 +475,12 @@ void PluginConnection::readMessages() {
       link_->shutdown(kShutdownGrace);
       return;
     }
-    dispatch(std::move(*envelope));
+    dispatch(std::move(*message));
   }
 }
 
-void PluginConnection::dispatch(ipc::Envelope envelope) {
-  const uint64_t id = envelope.requestId;
+void PluginConnection::dispatch(ipc::PluginMessage message) {
+  const uint64_t id = message.requestId;
   std::visit(
       [&](auto& body) {
         using T = std::decay_t<decltype(body)>;
@@ -509,14 +492,14 @@ void PluginConnection::dispatch(ipc::Envelope envelope) {
               pluginVersion_ = body.pluginVersion;
             }
           }
-          if (!complete(id, std::move(envelope))) {
+          if (!complete(id, std::move(message))) {
             notice(std::format("answer to request {}, which nothing waits for (it timed out)", id));
           }
         } else if constexpr (std::is_same_v<T, ipc::Refusal>) {
-          const std::string message = body.message;
-          if (id == 0 || !complete(id, std::move(envelope))) {
+          const std::string why = body.message;
+          if (id == 0 || !complete(id, std::move(message))) {
             notice(std::format("plugin refused message{}: {}",
-                               id == 0 ? std::string() : std::format(" (request {})", id), message));
+                               id == 0 ? std::string() : std::format(" (request {})", id), why));
           }
         } else if constexpr (std::is_same_v<T, ipc::OpenProgress>) {
           bool handshaking = false;
@@ -548,18 +531,11 @@ void PluginConnection::dispatch(ipc::Envelope envelope) {
           }
           if (lost && events_.onDeviceLost) events_.onDeviceLost(body.reason);
           if (events_.onDeviceDetached) events_.onDeviceDetached(body);
-        } else if constexpr (std::is_same_v<T, ipc::Handshake> || std::is_same_v<T, ipc::FacetCommand> ||
-                             std::is_same_v<T, ipc::props::SetProperties>) {
-          const Deadline until = std::chrono::steady_clock::now() + kDefaultRequestTimeout;
-          if (auto sent = send(ipc::Envelope{id, ipc::Refusal{"host does not take requests"}}, "refusal", until);
-              !sent) {
-            notice(std::format("request from plugin could not be refused: {}", sent.error().message));
-          }
         } else {
-          notice(std::format("skipped unexpected {}", envelopeKind(envelope.body)));
+          notice(std::format("skipped unexpected {}", messageKind(message.body)));
         }
       },
-      envelope.body);
+      message.body);
 }
 
 }

@@ -13,6 +13,7 @@
 
 #include "message_text.h"
 #include "numbers_as_text.h"
+#include "typed_numbers.h"
 
 namespace bitoscope::trigger_file {
 
@@ -26,7 +27,7 @@ std::unexpected<std::string> tooLong() {
                              display_text::withThousands(kMost / kTimeUnits.back().picoseconds)));
 }
 
-std::expected<uint64_t, std::string> picosecondsOf(const display_text::TypedNumber& number, uint64_t unit) {
+std::expected<uint64_t, std::string> picosecondsOf(const typed_text::TypedNumber& number, uint64_t unit) {
   const std::string_view digits = number.digits;
   const size_t whole = digits.size() - number.decimals;
   uint64_t count = 0;
@@ -48,7 +49,7 @@ std::expected<uint64_t, std::string> picosecondsOf(const display_text::TypedNumb
 }
 
 std::expected<trigger_row::Duration, std::string> parseDuration(std::string_view text) {
-  const auto number = display_text::readNumber(text, "time");
+  const auto number = typed_text::readNumber(text, "time");
   if (!number) return std::unexpected(number.error());
   if (number->negative) return refused("time cannot be negative");
   if (number->digits.empty()) return refused("time needs number before unit, such as 5 ms");

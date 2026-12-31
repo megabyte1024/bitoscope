@@ -14,6 +14,7 @@
 #include "path_text.h"
 #include "repeat_limits.h"
 #include "save_name.h"
+#include "typed_path.h"
 
 namespace bitoscope::cli {
 
@@ -31,7 +32,7 @@ struct Tally {
 enum class Next { Go, Wait, End };
 
 std::expected<std::string, std::string> nextOutput(const CliOptions& opts, Tally& tally) {
-  const auto next = save_name::nextNumberedFile(display_text::pathOf(opts.output_file), tally.last_number);
+  const auto next = save_name::nextNumberedFile(typed_text::pathOf(opts.output_file), tally.last_number);
   if (!next) return std::unexpected(next.error());
   return display_text::pathText(next->path);
 }

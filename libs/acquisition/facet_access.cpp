@@ -3,6 +3,7 @@
  */
 
 #include "facet_access.h"
+#include "joined_text.h"
 
 #include <algorithm>
 #include <format>
@@ -10,22 +11,6 @@
 #include <vector>
 
 namespace bitoscope::acquisition {
-
-namespace {
-
-std::string joinSorted(std::vector<std::string> names) {
-  std::sort(names.begin(), names.end());
-  std::string joined;
-  for (const std::string& name : names) {
-    if (!joined.empty()) {
-      joined += ", ";
-    }
-    joined += name;
-  }
-  return joined;
-}
-
-}
 
 std::expected<const ipc::FacetInfo*, std::string> findFacet(const host::pipe::DriverDevice& session,
                                                             std::string_view name) {
@@ -40,9 +25,10 @@ std::expected<const ipc::FacetInfo*, std::string> findFacet(const host::pipe::Dr
     }
     advertised.push_back(facet.name);
   }
+  std::ranges::sort(advertised);
   return std::unexpected(std::format(
       "driver '{}' has no '{}' facet ({})", session.driver_device_id, name,
-      advertised.empty() ? "it advertises none" : std::format("it advertises: {}", joinSorted(advertised))));
+      advertised.empty() ? "it advertises none" : std::format("it advertises: {}", joined_text::joined(advertised))));
 }
 
 std::expected<host::pipe::LaAcquisitionClient, std::string> makeLaClient(const host::pipe::DriverDevice& session,

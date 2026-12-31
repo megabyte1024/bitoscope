@@ -4,7 +4,6 @@
 
 #include "property_editor_model.h"
 
-#include "display_text.h"
 
 #include <format>
 #include <type_traits>
@@ -13,6 +12,7 @@
 
 #include "device_properties.h"
 #include "generator_facet.h"
+#include "property_text.h"
 
 namespace bitoscope::gui_properties {
 
@@ -27,7 +27,7 @@ namespace {
 std::optional<std::string> boundText(const props::Property& property, const props::Bound& bound) {
   const auto* v = std::get_if<int64_t>(&bound);
   if (v == nullptr) return std::nullopt;
-  auto formatted = dp::formatValue(property, PropertyValue{property.id, *v});
+  auto formatted = property_text::formatValue(property, PropertyValue{property.id, *v});
   if (!formatted.has_value()) return std::nullopt;
   return *formatted;
 }
@@ -35,8 +35,8 @@ std::optional<std::string> boundText(const props::Property& property, const prop
 PropertyDisplay describeProperty(const props::Property& property) {
   PropertyDisplay d;
   d.id = property.id;
-  d.label = display_text::displayText(property.name);
-  d.help = display_text::displayText(property.help);
+  d.label = property.name;
+  d.help = property.help;
   d.changeableDuringCapture = property.changeableDuringCapture;
   d.unitSymbol = std::string(dp::unitSymbol(property.unit));
 
@@ -57,7 +57,7 @@ PropertyDisplay describeProperty(const props::Property& property) {
           d.kind = PropertyKind::Enumeration;
           d.choices.reserve(spec.items.size());
           for (size_t i = 0; i < spec.items.size(); ++i) {
-            auto text = dp::formatValue(property, PropertyValue{property.id, props::EnumIndex{static_cast<uint32_t>(i)}});
+            auto text = property_text::formatValue(property, PropertyValue{property.id, props::EnumIndex{static_cast<uint32_t>(i)}});
             d.choices.push_back(EnumerationChoice{text.value_or(std::string("(unknown)"))});
           }
         } else {
@@ -67,7 +67,7 @@ PropertyDisplay describeProperty(const props::Property& property) {
       property.type);
 
   if (auto def = dp::effectiveDefault(property); def.has_value()) {
-    auto text = dp::formatValue(property, *def);
+    auto text = property_text::formatValue(property, *def);
     d.defaultText = text.value_or(std::string());
   }
   return d;
@@ -83,7 +83,7 @@ PropertyDisplay unknownNodePlaceholder() {
 PropertyTreeNode describeNode(const props::PropertyNode& node) {
   if (const auto* group = std::get_if<props::PropertyGroup>(&node.node)) {
     PropertyGroupDisplay g;
-    g.name = display_text::displayText(group->name);
+    g.name = group->name;
     g.children.reserve(group->nodes.size());
     for (const auto& child : group->nodes) g.children.push_back(describeNode(child));
     return PropertyTreeNode{std::move(g)};
@@ -121,7 +121,7 @@ std::string FacetPropertiesModel::textOf(std::string_view id) const {
   const props::Property* property = dp::findProperty(tree_, id);
   const PropertyValue* value = valueOf(id);
   if (property == nullptr || value == nullptr) return "";
-  auto formatted = dp::formatValue(*property, *value);
+  auto formatted = property_text::formatValue(*property, *value);
   return formatted.value_or(std::string());
 }
 
@@ -148,7 +148,7 @@ std::expected<void, std::string> FacetPropertiesModel::setText(std::string_view 
   if (property == nullptr) {
     return std::unexpected(std::format("no property has id '{}'", id));
   }
-  auto parsed = dp::parseValue(*property, text);
+  auto parsed = property_text::parseValue(*property, text);
   if (!parsed.has_value()) {
     errors_[std::string(id)] = parsed.error();
     return std::unexpected(parsed.error());

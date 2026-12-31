@@ -291,7 +291,7 @@ std::vector<BindingCandidate> bindingCandidates(std::span<const DecoderConfig> c
       BindingCandidate candidate{j, source.id(), output.name, binding, decode::resolveOutputCarries(decoder, output),
                                  std::nullopt};
       if (candidate.carries && !decode::protocolAllows(**reader, *candidate.carries)) {
-        if (auto fits = decode::checkProtocolFit(**reader, binding, decoder, output); !fits) {
+        if (auto fits = decode::checkProtocolFit(**reader, binding, decoder, output, registry); !fits) {
           candidate.notDesignedFor = std::move(fits.error());
         }
       }

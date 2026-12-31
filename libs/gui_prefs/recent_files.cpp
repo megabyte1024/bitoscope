@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "path_text.h"
+#include "typed_path.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -23,7 +24,7 @@
 
 namespace bitoscope::gui_prefs {
 
-using display_text::pathOf;
+using typed_text::pathOf;
 using display_text::pathText;
 
 namespace {

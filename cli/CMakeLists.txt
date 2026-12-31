@@ -9,11 +9,9 @@ add_library(bitoscope_cli_ring_summary STATIC
 
 target_include_directories(bitoscope_cli_ring_summary PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/libs/core
-    ${CMAKE_SOURCE_DIR}/libs/sample_chunks
 )
 target_link_libraries(bitoscope_cli_ring_summary PUBLIC
-    bitoscope_bulk_ring
+    bitoscope_ring_consumer
     bitoscope_chunk_summary
     bitoscope_driver_ipc
     Threads::Threads
@@ -54,10 +52,10 @@ add_library(bitoscope_cli_status_line STATIC
 )
 
 target_include_directories(bitoscope_cli_status_line
-    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/libs/acquisition
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
 )
 target_link_libraries(bitoscope_cli_status_line PRIVATE bitoscope_capture_plan)
-target_link_libraries(bitoscope_cli_status_line PUBLIC bitoscope_trigger_row)
+target_link_libraries(bitoscope_cli_status_line PUBLIC bitoscope_acquisition bitoscope_trigger_row)
 target_compile_features(bitoscope_cli_status_line PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_cli_status_line)
 
@@ -67,14 +65,13 @@ add_library(bitoscope_cli_settings STATIC
 
 target_include_directories(bitoscope_cli_settings PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/libs/core
-    ${CMAKE_SOURCE_DIR}/libs/sample_chunks
 )
 target_link_libraries(bitoscope_cli_settings PUBLIC
     bitoscope_driver_ipc
+    bitoscope_pipe_clients
     bitoscope_device_properties
 )
-target_link_libraries(bitoscope_cli_settings PRIVATE bitoscope_display_text)
+target_link_libraries(bitoscope_cli_settings PRIVATE bitoscope_display_text bitoscope_property_text)
 target_compile_features(bitoscope_cli_settings PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_cli_settings)
 
@@ -84,7 +81,7 @@ add_library(bitoscope_cli_units STATIC
 
 target_include_directories(bitoscope_cli_units PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(bitoscope_cli_units PUBLIC bitoscope_capture bitoscope_trigger
-                      PRIVATE bitoscope_display_text bitoscope_fixed_math)
+                      PRIVATE bitoscope_display_text bitoscope_typed_text bitoscope_fixed_math)
 target_compile_features(bitoscope_cli_units PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_cli_units)
 
@@ -104,7 +101,7 @@ add_library(bitoscope_cli_trigger_file STATIC
 
 target_include_directories(bitoscope_cli_trigger_file PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(bitoscope_cli_trigger_file PUBLIC bitoscope_cli_args bitoscope_trigger_items)
-target_link_libraries(bitoscope_cli_trigger_file PRIVATE bitoscope_trigger_file bitoscope_trigger_row)
+target_link_libraries(bitoscope_cli_trigger_file PRIVATE bitoscope_joined_text bitoscope_trigger_file bitoscope_trigger_row)
 target_compile_features(bitoscope_cli_trigger_file PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_cli_trigger_file)
 
@@ -116,6 +113,8 @@ target_include_directories(bitoscope_cli_open PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(bitoscope_cli_open PUBLIC bitoscope_cli_args bitoscope_cli_run_stop bitoscope_cli_trigger_file)
 target_link_libraries(bitoscope_cli_open PRIVATE
     bitoscope_display_text
+    bitoscope_typed_text
+    bitoscope_measured_text
     bitoscope_hdf5_reader
     bitoscope_capture_line_source
     bitoscope_trigger_file
@@ -135,8 +134,6 @@ add_library(bitoscope_cli_acquire STATIC
 
 target_include_directories(bitoscope_cli_acquire PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/libs/core
-    ${CMAKE_SOURCE_DIR}/libs/sample_chunks
 )
 
 target_link_libraries(bitoscope_cli_acquire PUBLIC
@@ -150,6 +147,7 @@ target_link_libraries(bitoscope_cli_acquire PUBLIC
     bitoscope_cli_settings
     bitoscope_cli_annotation_filter
     bitoscope_pipe_clients
+    bitoscope_typed_text
 )
 target_link_libraries(bitoscope_cli_acquire PRIVATE bitoscope_trigger_row)
 target_compile_features(bitoscope_cli_acquire PUBLIC cxx_std_23)
@@ -169,7 +167,7 @@ target_link_libraries(bitoscope_cli_decode PUBLIC
     bitoscope_cli_args
     bitoscope_decode
 )
-target_link_libraries(bitoscope_cli_decode PRIVATE bitoscope_decoder_host bitoscope_display_text)
+target_link_libraries(bitoscope_cli_decode PRIVATE bitoscope_decoder_host)
 target_compile_features(bitoscope_cli_decode PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_cli_decode)
 
@@ -189,6 +187,7 @@ target_link_libraries(bitoscope_cli_save PRIVATE
     bitoscope_cli_trigger_file
     bitoscope_decoder_host
     bitoscope_display_text
+    bitoscope_typed_text
     bitoscope_saved_properties
 )
 target_compile_features(bitoscope_cli_save PUBLIC cxx_std_23)
@@ -206,6 +205,7 @@ target_link_libraries(bitoscope_cli_repeat PUBLIC
 target_link_libraries(bitoscope_cli_repeat PRIVATE
     bitoscope_save_name
     bitoscope_display_text
+    bitoscope_typed_text
 )
 target_compile_features(bitoscope_cli_repeat PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_cli_repeat)
@@ -216,7 +216,6 @@ add_library(bitoscope_cli_annotation_filter STATIC
 
 target_include_directories(bitoscope_cli_annotation_filter PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(bitoscope_cli_annotation_filter PUBLIC bitoscope_decode)
-target_link_libraries(bitoscope_cli_annotation_filter PRIVATE bitoscope_display_text)
 target_compile_features(bitoscope_cli_annotation_filter PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_cli_annotation_filter)
 
@@ -225,7 +224,7 @@ add_library(bitoscope_cli_drivers STATIC
 )
 
 target_include_directories(bitoscope_cli_drivers PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(bitoscope_cli_drivers PRIVATE bitoscope_display_text)
+target_link_libraries(bitoscope_cli_drivers PRIVATE bitoscope_display_text bitoscope_driver_ipc_host bitoscope_typed_text bitoscope_property_text)
 target_link_libraries(bitoscope_cli_drivers PUBLIC
     bitoscope_plugin_host
     bitoscope_pipe_clients
@@ -244,7 +243,7 @@ target_link_libraries(bitoscope_cli_firmware PUBLIC
     bitoscope_acquisition_facets
     bitoscope_pipe_clients
 )
-target_link_libraries(bitoscope_cli_firmware PRIVATE bitoscope_display_text bitoscope_firmware_file)
+target_link_libraries(bitoscope_cli_firmware PRIVATE bitoscope_display_text bitoscope_driver_ipc_host bitoscope_typed_text bitoscope_measured_text bitoscope_firmware_file)
 target_compile_features(bitoscope_cli_firmware PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_cli_firmware)
 
@@ -257,7 +256,7 @@ target_link_libraries(bitoscope_cli_decoder_plugins PUBLIC
     bitoscope_decoder_host
     bitoscope_plugin_host
 )
-target_link_libraries(bitoscope_cli_decoder_plugins PRIVATE bitoscope_display_text)
+target_link_libraries(bitoscope_cli_decoder_plugins PRIVATE bitoscope_display_text bitoscope_typed_text bitoscope_joined_text)
 target_compile_features(bitoscope_cli_decoder_plugins PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_cli_decoder_plugins)
 
@@ -270,13 +269,32 @@ target_link_libraries(bitoscope_cli_check_driver PRIVATE bitoscope_display_text 
 target_compile_features(bitoscope_cli_check_driver PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_cli_check_driver)
 
+add_library(bitoscope_cli_commands STATIC
+    cli_commands.cpp
+)
+
+target_include_directories(bitoscope_cli_commands PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(bitoscope_cli_commands PUBLIC
+    bitoscope_acquisition_facets
+    bitoscope_acquisition_host_ring
+    bitoscope_cli_args
+    bitoscope_cli_ring_summary
+    bitoscope_pipe_clients
+)
+target_link_libraries(bitoscope_cli_commands PRIVATE bitoscope_cli_settings bitoscope_display_text)
+target_compile_features(bitoscope_cli_commands PUBLIC cxx_std_23)
+bitoscope_enable_warnings(bitoscope_cli_commands)
+
 add_library(bitoscope_cli_run STATIC
+    cli_devices.cpp
+    cli_print.cpp
     cli_run.cpp
 )
 
 target_include_directories(bitoscope_cli_run PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(bitoscope_cli_run PUBLIC
     bitoscope_cli_check_driver
+    bitoscope_cli_commands
     bitoscope_cli_firmware
     bitoscope_cli_drivers
     bitoscope_cli_acquire
@@ -296,7 +314,7 @@ target_link_libraries(bitoscope_cli_run PUBLIC
     bitoscope_cli_run_stop
     bitoscope_program_config
 )
-target_link_libraries(bitoscope_cli_run PRIVATE bitoscope_display_text bitoscope_trigger_file)
+target_link_libraries(bitoscope_cli_run PRIVATE bitoscope_display_text bitoscope_typed_text bitoscope_joined_text bitoscope_trigger_file)
 target_compile_features(bitoscope_cli_run PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_cli_run)
 
@@ -309,7 +327,6 @@ target_link_libraries(bitoscope_cli PRIVATE
     bitoscope_cli_last_handler
     bitoscope_cli_status_line
     bitoscope_console_code_page
-    bitoscope_display_text_file
     bitoscope_program_config
 )
 

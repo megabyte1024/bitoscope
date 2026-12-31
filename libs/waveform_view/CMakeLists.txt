@@ -28,7 +28,6 @@ add_library(bitoscope_waveform_view STATIC
     flag.cpp
     extent_waveform_source.cpp
     live_view.cpp
-    annotation_lane_layout.cpp
     annotation_lane_index.cpp
     annotation_row_summary.cpp
     error_lines.cpp
@@ -51,7 +50,7 @@ add_library(bitoscope_waveform_view STATIC
 
 target_include_directories(bitoscope_waveform_view PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
-target_link_libraries(bitoscope_waveform_view PUBLIC bitoscope_annotation_groups bitoscope_display_text bitoscope_trigger bitoscope_decode)
+target_link_libraries(bitoscope_waveform_view PUBLIC bitoscope_annotation_groups bitoscope_display_text bitoscope_measured_text bitoscope_trigger bitoscope_decode)
 target_link_libraries(bitoscope_waveform_view PRIVATE bitoscope_fixed_math)
 
 target_compile_features(bitoscope_waveform_view PUBLIC cxx_std_23)

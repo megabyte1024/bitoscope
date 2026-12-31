@@ -10,9 +10,10 @@
 #include <limits>
 
 #include "decoder_labels.h"
-#include "display_text.h"
 #include "numbers_as_text.h"
 #include "option_text.h"
+#include "spec_display.h"
+#include "typed_numbers.h"
 
 namespace bitoscope::gui_decode {
 
@@ -42,10 +43,9 @@ std::string_view trimmed(std::string_view s) {
 
 OptionWidget widgetFor(const decode::OptionSpec& spec) {
   OptionWidget widget;
-  for (const std::string& value : spec.allowed_values) {
-    if (std::find(spec.unsupported_values.begin(), spec.unsupported_values.end(), value) ==
-            spec.unsupported_values.end()) {
-      widget.choices.push_back(value);
+  for (const decode::AllowedValue& allowed : spec.allowed_values) {
+    if (std::ranges::find(spec.unsupported_values, allowed.value) == spec.unsupported_values.end()) {
+      widget.choices.push_back(allowed.value);
     }
   }
   if (!widget.choices.empty()) {
@@ -86,11 +86,9 @@ std::optional<std::size_t> choiceIndex(const OptionWidget& widget, std::string_v
   return static_cast<std::size_t>(it - widget.choices.begin());
 }
 
-std::string optionValueText(const decode::OptionSpec&, std::string_view value) {
-  std::string shown = display_text::displayText(value);
-  if (shown == value) return shown;
-  std::replace(shown.begin(), shown.end(), '-', ' ');
-  return shown;
+std::string optionValueText(const decode::OptionSpec& spec, std::string_view value) {
+  const auto allowed = std::ranges::find(spec.allowed_values, value, &decode::AllowedValue::value);
+  return allowed == spec.allowed_values.end() ? std::string(value) : decode::displayOf(*allowed);
 }
 
 std::optional<bool> checkboxState(std::string_view text) {
@@ -102,7 +100,7 @@ std::optional<bool> checkboxState(std::string_view text) {
 std::string checkboxText(bool checked) { return checked ? "yes" : "no"; }
 
 std::string groupedIntegerText(std::string_view text) {
-  const auto number = display_text::readWholeNumber(text, "value");
+  const auto number = typed_text::readWholeNumber(text, "value");
   if (!number || !number->magnitude) return std::string(text);
   return std::format("{}{}", number->negative ? "-" : "", display_text::withThousands(*number->magnitude));
 }
@@ -110,7 +108,7 @@ std::string groupedIntegerText(std::string_view text) {
 std::expected<std::string, std::string> clampedIntegerText(const decode::OptionSpec& spec, std::string_view text) {
   std::string_view typed = trimmed(text);
   if (typed.starts_with('+')) typed.remove_prefix(1);
-  const auto number = display_text::readWholeNumber(typed, "value");
+  const auto number = typed_text::readWholeNumber(typed, "value");
   if (!number) return std::unexpected(number.error());
 
   constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
@@ -131,11 +129,11 @@ std::expected<std::string, std::string> clampedIntegerText(const decode::OptionS
 }
 
 FieldLine channelLine(const decode::ChannelSpec& spec) {
-  return {humanLabel(spec.name, spec.display), spec.required, channelTooltip(spec)};
+  return {decode::displayOf(spec), spec.required, channelTooltip(spec)};
 }
 
 FieldLine optionLine(const decode::OptionSpec& spec) {
-  return {humanLabel(spec.name, spec.display), false, optionTooltip(spec)};
+  return {decode::displayOf(spec), false, optionTooltip(spec)};
 }
 
 }

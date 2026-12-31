@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <deque>
-#include <exception>
 #include <format>
 #include <iterator>
 #include <map>
@@ -20,7 +19,6 @@
 #include "capture_plan.h"
 #include "decoded_results.h"
 #include "derived_row_run.h"
-#include "display_text.h"
 #include "job_memory.h"
 #include "result_budget.h"
 #include "spec_display.h"
@@ -36,19 +34,6 @@ using bitoscope::capture::plan_detail::withThousands;
 
 constexpr std::size_t kPieceBytes = std::size_t{64} << 10;
 constexpr std::string_view kResultsOutOfMemory = "out of memory";
-
-template <typename Run>
-dec::ChainOutcome guarded(Run&& run) {
-  try {
-    return run();
-  } catch (const std::bad_alloc&) {
-    throw;
-  } catch (const std::exception& e) {
-    return std::unexpected(std::format("decoder failed: {}", e.what()));
-  } catch (...) {
-    return std::unexpected(std::string("decoder failed with unknown error"));
-  }
-}
 
 class PieceWriter {
  public:
@@ -80,7 +65,7 @@ class LineLabels {
       };
       if (std::ranges::count_if(offered, holds) < 2) continue;
       for (const dec::AnnotationRow& row : offered | std::views::filter(holds)) {
-        if (!row.name.empty()) with_row_[{cls.id, row.id}] = std::format("{} {}", id, display_text::displayText(row.name));
+        if (!row.name.empty()) with_row_[{cls.id, row.id}] = std::format("{} {}", id, row.name);
       }
     }
   }
@@ -123,7 +108,7 @@ class ChainRun {
     hooks.before_instance = [this](std::size_t i) { return begin(i); };
     hooks.decode = [](std::size_t, dec::Decoder& decoder, const dec::Reading& reading, dec::AnnotationSink& sink,
                       dec::StreamOutputs* outputs) {
-      return guarded([&] { return decoder.decode(reading, sink, outputs); });
+      return dec::withThrownAsOutcome([&] { return decoder.decode(reading, sink, outputs); });
     };
     hooks.after_instance = [this](std::size_t i, const dec::ChainOutcome& outcome) { end(i, outcome); };
     return hooks;
@@ -172,7 +157,7 @@ class ChainRun {
 
   dec::ChainOutcome print(std::size_t i) {
     const ConfiguredDecoder& entry = decoders_[i];
-    const std::vector<dec::AnnotationClass> classes = dec::displayClassesOf(*entry.decoder);
+    const std::vector<dec::AnnotationClass> classes = entry.decoder->annotationClasses();
     const dec::OptionMap& options = entry.decoder->resolvedOptions();
     const std::vector<dec::AnnotationRow> names = entry.decoder->rows();
     const std::vector<dec::RowSource> host_rows = dec::hostDerivedRows(entry.decoder->rowSources());

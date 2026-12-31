@@ -5,11 +5,9 @@
 #include "assets.h"
 
 #include <format>
-#include <fstream>
-#include <iterator>
-#include <new>
 
 #include "path_text.h"
+#include "whole_file.h"
 
 namespace bitoscope::gui {
 
@@ -17,32 +15,13 @@ using display_text::pathText;
 
 namespace {
 
-template <typename Container>
-std::optional<std::string> readWholeFile(const std::filesystem::path& path, Container& out) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) {
-    return std::format("cannot open {}", pathText(path));
-  }
-  try {
-    out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-  } catch (const std::bad_alloc&) {
-    return std::format("out of memory reading {}", pathText(path));
-  }
-  if (in.bad()) {
-    return std::format("cannot read {}", pathText(path));
-  }
-  return std::nullopt;
-}
-
-bool looksLikeFont(const std::vector<std::uint8_t>& bytes) {
-  if (bytes.size() < 12) {
+bool looksLikeFont(std::string_view file) {
+  constexpr std::size_t kHeaderBytes = 12;
+  constexpr std::string_view kTrueType{"\0\1\0\0", 4};
+  if (file.size() < kHeaderBytes) {
     return false;
   }
-  const auto tagIs = [&](std::uint8_t a, std::uint8_t b, std::uint8_t c, std::uint8_t d) {
-    return bytes[0] == a && bytes[1] == b && bytes[2] == c && bytes[3] == d;
-  };
-  return tagIs(0x00, 0x01, 0x00, 0x00) || tagIs('t', 'r', 'u', 'e') || tagIs('O', 'T', 'T', 'O') ||
-         tagIs('t', 't', 'c', 'f');
+  return file.starts_with(kTrueType) || file.starts_with("true") || file.starts_with("OTTO") || file.starts_with("ttcf");
 }
 
 }
@@ -118,19 +97,18 @@ IconAssets loadIcons(const std::filesystem::path& assetDir, std::uint32_t iconPi
   for (std::size_t i = 0; i < kIconCount; ++i) {
     const auto icon = static_cast<Icon>(i);
     const std::filesystem::path path = assetDir / "icons" / iconFileName(icon);
-    std::string& svg = assets.svg[i];
-    if (auto problem = readWholeFile(path, svg)) {
-      assets.problems.push_back(std::format("Icon not loaded: {}", *problem));
-      svg.clear();
+    auto svg = whole_file::wholeTextOrReason(path);
+    if (!svg) {
+      assets.problems.push_back(std::format("Icon not loaded: {}", svg.error()));
       continue;
     }
-    auto image = svg_raster::rasterize(svg, iconPixelSize, iconColor);
+    auto image = svg_raster::rasterize(*svg, iconPixelSize, iconColor);
     if (!image) {
       assets.problems.push_back(std::format("Icon not drawn: {}: {}", pathText(path),
                                             svg_raster::describe(image.error())));
-      svg.clear();
       continue;
     }
+    assets.svg[i] = std::move(*svg);
     assets.images[i] = std::move(*image);
   }
   return assets;
@@ -138,17 +116,17 @@ IconAssets loadIcons(const std::filesystem::path& assetDir, std::uint32_t iconPi
 
 FontAsset loadFontFile(const std::filesystem::path& fontPath, std::string_view label) {
   FontAsset asset;
-  if (auto problem = readWholeFile(fontPath, asset.bytes)) {
-    asset.problem = std::format("Font not loaded: {}", *problem);
-    asset.bytes.clear();
+  const auto file = whole_file::wholeTextOrReason(fontPath);
+  if (!file) {
+    asset.problem = std::format("Font not loaded: {}", file.error());
     return asset;
   }
-  if (!looksLikeFont(asset.bytes)) {
+  if (!looksLikeFont(*file)) {
     asset.problem =
       std::format("Font not loaded: {} is not TrueType or OpenType font", pathText(fontPath));
-    asset.bytes.clear();
     return asset;
   }
+  asset.bytes.assign(file->begin(), file->end());
   asset.label = std::string(label);
   return asset;
 }

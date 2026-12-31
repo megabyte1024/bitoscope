@@ -15,7 +15,6 @@
 #include <utility>
 
 #include "bitoscope_decoder_testing.h"
-#include "display_text.h"
 #include "numbers_as_text.h"
 #include "out_of_memory.h"
 #include "stream.h"
@@ -23,8 +22,7 @@
 namespace pr = bitoscope::plugin_ring;
 namespace decode = bitoscope::decode;
 namespace sdk = bitoscope::plugin_c_sdk;
-namespace display_text = bitoscope::display_text;
-using display_text::withThousands;
+using bitoscope::display_text::withThousands;
 
 namespace {
 
@@ -41,7 +39,7 @@ std::string describe(const bitoscope_annotation& a) {
 
 std::string hostStreamFailed(uint64_t at_sample, uint64_t lost_samples, std::string_view reason) {
   return std::format("host's stream failed at sample {} ({} samples lost): {}", withThousands(at_sample),
-                     withThousands(lost_samples), bitoscope::display_text::displayText(reason));
+                     withThousands(lost_samples), reason);
 }
 
 }

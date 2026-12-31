@@ -14,7 +14,7 @@
 #include <hdf5_capture_writer.h>
 #include <save_name.h>
 
-#include "path_text.h"
+#include "typed_path.h"
 
 namespace bitoscope::gui_session_file {
 
@@ -176,7 +176,7 @@ InPlaceResult saveInPlace(const gui_capture::KnownFile& file, const gui_capture:
                           whole_file::Existing existingEdits) {
   using End = InPlaceResult::End;
   using Reason = hdf5::NotUpdated::Reason;
-  const std::filesystem::path path = display_text::pathOf(file.path);
+  const std::filesystem::path path = typed_text::pathOf(file.path);
   std::error_code ec;
   if (!std::filesystem::is_regular_file(path, ec)) return {End::FileGone};
   try {
@@ -251,7 +251,7 @@ std::expected<SavedFile, whole_file::NotWritten> writeSession(const SaveTarget& 
   SavedFile saved{target.path};
   std::optional<NewFolder> newFolder;
   if (!target.newFolder.empty()) {
-    const auto folder = save_name::makeNewFolder(target.path.parent_path() / display_text::pathOf(target.newFolder));
+    const auto folder = save_name::makeNewFolder(target.path.parent_path() / typed_text::pathOf(target.newFolder));
     if (!folder) return std::unexpected(folder.error());
     newFolder.emplace(*folder);
     saved.path = *folder / target.path.filename();

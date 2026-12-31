@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 add_library(bitoscope_gui_devices STATIC
+    device_events.h
     device_host.h
     device_catalog.cpp
     device_catalog.h
@@ -14,12 +15,16 @@ add_library(bitoscope_gui_devices STATIC
     device_status.h
     device_worker.cpp
     device_worker.h
+    device_watcher_adapter.cpp
+    device_watcher_adapter.h
     driver_ends.cpp
     driver_ends.h
     driver_version.cpp
     driver_version.h
     driver_watch_mark.cpp
     driver_watch_mark.h
+    host_device_lost_adapter.cpp
+    host_device_lost_adapter.h
     job_thread.cpp
     job_thread.h
     list_again.cpp

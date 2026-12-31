@@ -8,23 +8,13 @@
 #include <system_error>
 
 #include "decoder_launch.h"
+#include "joined_text.h"
 #include "path_text.h"
 #include "plugin_process.h"
 
 namespace bitoscope::gui_decode {
 
-namespace {
-
-std::string joined(const std::vector<std::string>& names) {
-  std::string out;
-  for (const std::string& name : names) {
-    if (!out.empty()) out += ", ";
-    out += name;
-  }
-  return out;
-}
-
-}
+using joined_text::joined;
 
 std::filesystem::path guiDecoderDirectory(const std::filesystem::path& gui_executable) {
   return decoder_host::defaultDecoderDirectory(gui_executable);

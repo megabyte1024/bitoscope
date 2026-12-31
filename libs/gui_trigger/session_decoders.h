@@ -14,6 +14,7 @@
 
 #include "decoder_registry.h"
 #include "saved_triggers.h"
+#include "setting_names.h"
 #include "translator.h"
 #include "trigger_json.h"
 #include "trigger_places.h"
@@ -40,6 +41,7 @@ struct SessionDecoder {
   std::map<std::string, std::string> options;
   std::vector<std::string> rows;
   std::map<std::string, Read> reads{};
+  decode::SettingNames names{};
   bool operator==(const SessionDecoder&) const = default;
 };
 

@@ -10,6 +10,7 @@
 #include <numbers_as_text.h>
 
 #include "fixed_time.h"
+#include "measured_text.h"
 
 namespace bitoscope::waveform_view {
 
@@ -107,7 +108,7 @@ std::optional<MarkerId> referenceMarker(std::optional<MarkerId> selectedId, std:
 
 std::string formatMarkerRelativeTime(std::int64_t picoseconds) {
   if (picoseconds == 0) return "0";
-  const std::string body = display_text::formatTimePs(picoseconds);
+  const std::string body = measured_text::formatTimePs(picoseconds);
   return picoseconds > 0 ? std::format("+{}", body) : body;
 }
 

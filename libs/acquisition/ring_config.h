@@ -43,6 +43,5 @@ std::expected<uint64_t, std::string> acquisitionHeldBackBytes(uint64_t capture_h
 uint64_t captureBytesPerSecond(uint32_t channels, uint64_t sample_rate_milli_hz);
 
 uint32_t defaultPackWorkers(uint32_t hardware_threads, uint64_t bytes_per_second);
-uint32_t defaultClearingWorkers(uint32_t hardware_threads);
 
 }

@@ -10,6 +10,7 @@
 #include <recent_files.h>
 
 #include "path_text.h"
+#include "typed_path.h"
 
 namespace bitoscope::gui_session_file {
 
@@ -30,7 +31,7 @@ bool saveAsksWhere(SaveCommand command, const std::optional<KnownFile>& file) {
 SaveDialogStart saveDialogStart(const std::optional<KnownFile>& file, const std::filesystem::path& lastFolder,
                                 std::string suggestedName) {
   if (file) {
-    const std::filesystem::path path = display_text::pathOf(file->path);
+    const std::filesystem::path path = typed_text::pathOf(file->path);
     return {path.parent_path(), display_text::pathText(path.filename())};
   }
   return {lastFolder, std::move(suggestedName)};

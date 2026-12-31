@@ -188,7 +188,7 @@ const wv::LanePicture& GuiApp::DecoderLanes::pictureOf(std::size_t d, float lane
   sources.labels = &ui.laneLabels.at(d);
   sources.hexStyle = frame_.app.prefs_.hexStyle;
   sources.captureSerial = ui.laneViewSerial;
-  sources.fontSerial = frame_.app.fontSerial_;
+  sources.fontSerial = frame_.app.look_.fontSerial();
   sources.watermark = progress != nullptr ? progress->watermark : 0;
   sources.columns = time_.axis.columns();
   sources.columnCount = frame_.places.columnCount;

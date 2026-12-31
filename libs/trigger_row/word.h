@@ -22,6 +22,7 @@ inline constexpr Word kAll = ~Word{0};
 
 using BlockWords = std::array<Word, kBlockWords>;
 inline constexpr BlockWords kNoWords{};
+inline constexpr size_t kSmallestPageBytes = 4096;
 
 struct Limits {
   uint64_t least = 1;

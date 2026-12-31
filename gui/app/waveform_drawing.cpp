@@ -26,9 +26,9 @@
 #include "decoder_lanes.h"
 #include "lane_dragging.h"
 #include "signal_lanes.h"
-#include "theme.h"
 #include "tr.h"
 #include "waveform_overlays.h"
+#include "window_style.h"
 
 namespace bitoscope::gui {
 
@@ -303,7 +303,7 @@ void GuiApp::WaveformDrawing::commitDecoderNameNowThatLanesAreDrawn(const std::o
     waveform_.decoderNameRefusal =
       SessionWaveform::DecoderNameRefusal{oldId, committed.error(), ImGui::GetFrameCount()};
     app.logger_.logf(log::LogLevel::warning, "decode", "decoder '{}' not renamed: {}",
-                     gd::displayInstanceName(oldId, decoders[typed->decoder].decoderName()), committed.error());
+                     gd::displayInstanceName(decoders[typed->decoder], app.decoderRegistry()), committed.error());
   } else if (*committed) {
     DecoderSettingsChange change;
     change.setup = true;

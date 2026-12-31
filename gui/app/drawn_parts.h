@@ -7,6 +7,7 @@
 #include <imgui.h>
 
 #include <color_choice.h>
+#include <session_list.h>
 
 #include <cfloat>
 #include <cstdint>
@@ -26,6 +27,8 @@ void boldText(const std::string& text, float wrapWidth = kNeverWrap);
 void drawBoldText(ImVec2 at, const char* text, float right = FLT_MAX);
 
 void fieldRefusal(std::string_view why, bool dark);
+
+void drawSessionOfQuestion(const gui_session::SessionList& sessions, gui_session::SessionId id);
 
 float channelChipWidth();
 

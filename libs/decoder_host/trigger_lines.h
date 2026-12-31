@@ -13,7 +13,6 @@
 #include <span>
 #include <string>
 
-#include "bulk_ring.h"
 #include "decoder_plugin_client.h"
 
 namespace bitoscope::decoder_host {

@@ -13,6 +13,7 @@
 
 #include "cli_args.h"
 #include "path_text.h"
+#include "typed_path.h"
 
 namespace bitoscope::cli {
 
@@ -31,7 +32,7 @@ inline std::expected<void, std::string> checkOutputTarget(const CliOptions& opts
   namespace fs = std::filesystem;
   if (opts.output_file.empty()) return {};
 
-  const fs::path target = display_text::pathOf(opts.output_file);
+  const fs::path target = typed_text::pathOf(opts.output_file);
   const std::string shown = std::format("'{}'", opts.output_file);
   std::error_code ec;
 

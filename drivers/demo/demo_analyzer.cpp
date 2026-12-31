@@ -12,7 +12,6 @@
 #include <utility>
 
 #include "demo_pacer.h"
-#include "display_text.h"
 #include "numbers_as_text.h"
 
 namespace display_text = bitoscope::display_text;
@@ -72,7 +71,7 @@ std::vector<bitoscope::plugin::ChannelPreset> demoChannelPresets() {
       "UART 115200 8N1", "UART 57600 8E1", "UART 38400 8N2",
       "SPI A CS", "SPI A SCLK mode 0", "SPI A MOSI", "SPI A MISO",
       "SPI B CS", "SPI B SCLK mode 3", "SPI B MOSI", "SPI B MISO",
-      "I2C 0 SCL", "I2C 0 SDA", "I2C 1 SCL", "I2C 1 SDA",
+      "I\xC2\xB2" "C 0 SCL", "I\xC2\xB2" "C 0 SDA", "I\xC2\xB2" "C 1 SCL", "I\xC2\xB2" "C 1 SDA",
       "Strobe 1024 us",
       "Counter bit 0", "Counter bit 1", "Counter bit 2", "Counter bit 3",
       "Counter bit 4", "Counter bit 5", "Counter bit 6", "Counter bit 7",
@@ -81,7 +80,7 @@ std::vector<bitoscope::plugin::ChannelPreset> demoChannelPresets() {
   };
   std::vector<bitoscope::plugin::ChannelPreset> presets;
   for (uint32_t c = 0; c < sim::kDemoChannels; ++c) {
-    presets.push_back({c, bitoscope::display_text::displayText(names[c]), {}});
+    presets.push_back({c, std::string(names[c]), {}});
   }
   return presets;
 }
@@ -99,9 +98,8 @@ std::vector<PropertyNode> demoProperties() {
       node("chunk_samples", "Chunk samples", IntegerType{0, int64_t{sim::kDemoMaxChunkSamples}, d.chunk_samples},
            Unit::samples, "Samples per chunk, multiple of 8; 0: as many as fill ring slot"),
       node("source", "Source", EnumerationType{kSources, {}, 0, 0}, Unit::none,
-           bitoscope::display_text::displayText(
-               "structured: UART, SPI, I2C and PWM traffic; random: seeded generator; pattern: seeded pulse train per "
-               "channel; noise: seeded incompressible bytes per channel")),
+           "structured: UART, SPI, I\xC2\xB2" "C and PWM traffic; random: seeded generator; pattern: seeded pulse train "
+           "per channel; noise: seeded incompressible bytes per channel"),
       node("seed", "Seed", IntegerType{0, INT64_MAX, static_cast<int64_t>(d.seed)}, Unit::none,
            "Seed of random, pattern and noise sources"),
       node("marker", "Marker", BooleanType{d.marker, bitoscope::plugin::BooleanStyle::onOff}, Unit::none,

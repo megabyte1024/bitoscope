@@ -38,7 +38,8 @@ add_library(bitoscope_gui_test_input STATIC
 target_include_directories(bitoscope_gui_test_input PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 find_package(Threads REQUIRED)
-target_link_libraries(bitoscope_gui_test_input PUBLIC bitoscope_gui_frame_probe PRIVATE bitoscope_display_text Threads::Threads)
+target_link_libraries(bitoscope_gui_test_input PUBLIC bitoscope_gui_frame_probe bitoscope_gui_trigger
+    PRIVATE bitoscope_display_text bitoscope_typed_text Threads::Threads)
 
 target_compile_features(bitoscope_gui_test_input PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_gui_test_input)

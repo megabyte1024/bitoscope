@@ -69,6 +69,7 @@ class RunDecoders {
 
 std::vector<std::string> decoderWindowWarnings(std::span<const decode::ChainInstance> decoders);
 
-std::string describeDecoderPlugin(std::string_view name, const ipc::decoder::DecoderFacetInfo& info);
+std::string describeDecoderPlugin(std::string_view name, const ipc::decoder::DecoderFacetInfo& info,
+                                  std::span<const decoder_host::ListedDecoderPlugin> installed);
 
 }

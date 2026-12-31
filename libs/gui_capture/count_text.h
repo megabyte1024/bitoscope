@@ -4,10 +4,10 @@
 
 #pragma once
 
-#include "numbers_as_text.h"
+#include "typed_numbers.h"
 
 namespace bitoscope::gui_capture {
 
-using display_text::parseCount;
+using typed_text::parseCount;
 
 }

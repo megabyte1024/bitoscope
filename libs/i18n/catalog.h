@@ -44,6 +44,4 @@ class Catalog {
   PluralRule plural_rule_ = PluralRule::germanicDefault();
 };
 
-std::expected<Catalog, std::string> loadCatalogFile(std::string_view path);
-
 }

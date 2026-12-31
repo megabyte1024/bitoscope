@@ -24,10 +24,10 @@
 #include <hdf5.h>
 
 #include "arena_growth.h"
+#include "block_clearing.h"
 #include "chunk_inflate.h"
 #include "pack_pool.h"
 #include "path_text.h"
-#include "ring_config.h"
 #include "stored_channel.h"
 #include "system_memory_probe.h"
 
@@ -366,7 +366,7 @@ LoadShape loadShape(const Hdf5ReaderOptions& options, const CapturePlan& plan) {
   constexpr uint64_t kInFlightBytes = 64ULL << 20;
   constexpr uint64_t kBuffersPerWindow = 3;
   const uint32_t machine =
-      (std::min)(bitoscope::acquisition::defaultClearingWorkers(std::thread::hardware_concurrency()), kMostWorkers);
+      (std::min)(bitoscope::capture::defaultClearingWorkers(std::thread::hardware_concurrency()), kMostWorkers);
   const uint64_t workers = (std::max)(options.pack_workers.value_or(machine), uint32_t{1});
   const uint64_t window_bytes = uint64_t{plan.channels()} * (plan.samplesPerWindow() / 8);
   const uint64_t by_bytes = (std::max)(kInFlightBytes / (kBuffersPerWindow * window_bytes), uint64_t{2});
@@ -392,7 +392,7 @@ std::expected<RawCaptureBuffer, std::string> buildBuffer(const ReadFile& file, c
   settings.arena_block_bytes = options.arena_block_bytes;
   settings.reread_every_blocks = 1;
   settings.clearing_workers = options.clearing_workers.value_or(
-      bitoscope::acquisition::defaultClearingWorkers(std::thread::hardware_concurrency()));
+      bitoscope::capture::defaultClearingWorkers(std::thread::hardware_concurrency()));
   settings.clearing_threads = options.clearing_threads;
 
   auto budget = bitoscope::capture::computeBudget(probe, settings.budget);

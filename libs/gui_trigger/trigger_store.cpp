@@ -12,10 +12,11 @@
 
 #include "disk_file.h"
 #include "path_text.h"
+#include "typed_path.h"
 
 namespace bitoscope::gui_trigger {
 
-using display_text::pathOf;
+using typed_text::pathOf;
 using display_text::pathText;
 
 namespace {

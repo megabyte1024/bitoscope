@@ -14,10 +14,14 @@ void GuiEventQueue::setWakeCallback(std::function<void()> wake) {
 }
 
 void GuiEventQueue::wakeWithNothingToTell() {
-  post([](const GuiEventHandlers&) {});
+  post([] {});
 }
 
-void GuiEventQueue::post(Event event) {
+void GuiEventQueue::post(std::function<void()> work) {
+  add([work = std::move(work)](const Listeners&) { work(); });
+}
+
+void GuiEventQueue::add(Event event) {
   std::function<void()> wake;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -30,14 +34,14 @@ void GuiEventQueue::post(Event event) {
   }
 }
 
-std::size_t GuiEventQueue::drain(const GuiEventHandlers& handlers) {
+std::size_t GuiEventQueue::drainInto(const Listeners& listeners) {
   std::deque<Event> taken;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     taken.swap(queue_);
   }
   for (Event& event : taken) {
-    event(handlers);
+    event(listeners);
   }
   return taken.size();
 }

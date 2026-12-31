@@ -13,7 +13,6 @@
 
 #include "acquisition.h"
 #include "cli_args.h"
-#include "cli_commands.h"
 #include "cli_exit_codes.h"
 #include "cli_output_check.h"
 #include "facet_client.h"

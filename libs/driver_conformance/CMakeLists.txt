@@ -5,7 +5,10 @@ add_library(bitoscope_driver_conformance STATIC
     driver_runs.cpp
 )
 target_include_directories(bitoscope_driver_conformance PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(bitoscope_driver_conformance PUBLIC bitoscope_plugin_host bitoscope_plugin_ipc)
+target_link_libraries(bitoscope_driver_conformance
+    PUBLIC bitoscope_plugin_host bitoscope_plugin_ipc
+    PRIVATE bitoscope_plugin_ipc_host
+)
 target_compile_features(bitoscope_driver_conformance PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_driver_conformance)
 

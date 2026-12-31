@@ -13,8 +13,8 @@
 #include <cstdint>
 #include <vector>
 
-#include "theme.h"
 #include "tr.h"
+#include "window_style.h"
 
 namespace bitoscope::gui {
 

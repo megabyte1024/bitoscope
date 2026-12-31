@@ -17,23 +17,18 @@
 
 namespace bitoscope::gui_decode {
 
-std::string decoderDisplay(const bitoscope::decode::DecoderRegistry& registry, std::string_view decoderName);
-
 std::string decoderListName(std::span<const DecoderConfig> configs, std::size_t index,
                             const bitoscope::decode::DecoderRegistry& registry);
 
-std::string displayInstanceName(std::string_view id, std::string_view decoderName);
+std::string displayInstanceName(const DecoderConfig& config, const bitoscope::decode::DecoderRegistry& registry);
 
-std::string storedInstanceId(std::string_view typed, std::string_view decoderName);
+std::string storedInstanceId(std::string_view typed, std::string_view decoderName,
+                             const bitoscope::decode::DecoderRegistry& registry);
 
 std::string decoderBarName(std::span<const DecoderConfig> configs, std::size_t index,
                            const bitoscope::decode::DecoderRegistry& registry);
 
-
-std::string humanLabel(std::string_view id, std::string_view display);
-
 std::string inputLabel(const bitoscope::decode::InputSpec& spec);
-std::string optionLabel(const bitoscope::decode::OptionSpec& spec);
 
 std::string channelTooltip(const bitoscope::decode::ChannelSpec& spec);
 std::string optionTooltip(const bitoscope::decode::OptionSpec& spec);

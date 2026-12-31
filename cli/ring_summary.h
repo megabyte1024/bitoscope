@@ -16,7 +16,7 @@
 #include <string>
 #include <thread>
 
-#include "bulk_ring.h"
+#include "ring_consumer.h"
 #include "chunk_print_policy.h"
 #include "chunk_summary.h"
 
@@ -50,7 +50,7 @@ class RingSummary {
  public:
   using LineFn = std::function<void(const std::string& line)>;
 
-  static std::expected<std::unique_ptr<RingSummary>, std::string> start(bitoscope::bulk_ring::BulkRing& ring,
+  static std::expected<std::unique_ptr<RingSummary>, std::string> start(bitoscope::bulk_ring::RingConsumer& ring,
                                                                         std::string driver_device_id, LineFn emit,
                                                                         RingSummaryConfig config = {});
 
@@ -63,10 +63,9 @@ class RingSummary {
 
   void stop();
 
-  RingSummaryTotals totals() const;
 
  private:
-  RingSummary(bitoscope::bulk_ring::BulkRing& ring, std::string driver_device_id, LineFn emit,
+  RingSummary(bitoscope::bulk_ring::RingConsumer& ring, std::string driver_device_id, LineFn emit,
               RingSummaryConfig config);
 
   void run() noexcept;
@@ -75,7 +74,7 @@ class RingSummary {
   std::string countLineLocked();
   std::chrono::steady_clock::time_point now() const;
 
-  bitoscope::bulk_ring::BulkRing& ring_;
+  bitoscope::bulk_ring::RingConsumer& ring_;
   const std::string driver_device_id_;
   const LineFn emit_;
   const RingSummaryConfig config_;

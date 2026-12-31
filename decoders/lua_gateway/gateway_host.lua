@@ -52,21 +52,20 @@ end
 
 local DECLARATION_KEYS = set({ "name", "version", "channels", "inputs", "outputs", "options", "unsupported_options",
                                "classes", "rows", "row_sources", "told_late_rows", "allows_shared_channels", "check",
-                               "look_ahead_samples", "late_samples", "decode", "display", "abbreviations",
-                               "protocols" })
+                               "look_ahead_samples", "late_samples", "decode", "display", "protocols" })
 local CHANNEL_KEYS = set({ "name", "description", "optional", "display" })
 local INPUT_KEYS = set({ "name", "description", "type", "width", "optional", "display" })
 local OUTPUT_KEYS = set({ "name", "description", "type", "width", "width_option", "requires_channel", "display",
                           "carries", "carries_input" })
 local OPTION_KEYS = set({ "name", "description", "type", "default_value", "allowed_values", "min", "max",
                           "unsupported_values", "display" })
+local ALLOWED_VALUE_KEYS = set({ "value", "display" })
 local CLASS_KEYS = set({ "id", "name", "format", "hex_digits", "hex_digits_option", "role", "rows" })
 local ROW_KEYS = set({ "id", "name", "requires_channel" })
 local ROW_SOURCE_KEYS = set({ "row", "cls", "source_row", "source_classes", "enable_option", "grid", "edges",
                               "word_list" })
 local GRID_KEYS = set({ "rate_option", "offset_bits", "count_option", "order_option" })
 local EDGES_KEYS = set({ "clock_channel", "data_channel", "count_option", "count" })
-local ABBREVIATION_KEYS = set({ "upper", "shown", "also_word" })
 
 local FORMER = {
   default = "default_value", values = "allowed_values", digits = "hex_digits", digits_option = "hex_digits_option",
@@ -285,7 +284,15 @@ local function options_of(decl)
     if rawget(o, "default_value") == nil then fail(where, "'default_value' is missing") end
     r.default_value = value(rawget(o, "default_value"), "'default_value'")
     for j, x in ipairs(list(o, "allowed_values", where, false)) do
-      r.allowed_values[j] = value(x, "allowed_values[" .. j .. "]")
+      local what = "allowed_values[" .. j .. "]"
+      local typed, display = x, nil
+      if type(x) == "table" then
+        local at = where .. ": " .. what
+        keys(x, ALLOWED_VALUE_KEYS, at)
+        typed, display = rawget(x, "value"), text(x, "display", at, false)
+        if typed == nil then fail(at, "'value' is missing") end
+      end
+      r.allowed_values[j] = { value = value(typed, what), display = display }
     end
     for j, x in ipairs(list(o, "unsupported_values", where, false)) do
       r.unsupported_values[j] = value(x, "unsupported_values[" .. j .. "]")
@@ -302,30 +309,12 @@ local function options_of(decl)
   return out
 end
 
-local function abbreviations_of(decl)
-  local out = {}
-  for i, v in ipairs(list(decl, "abbreviations", "declaration", false)) do
-    local where = "abbreviations[" .. i .. "]"
-    if type(v) == "string" then
-      out[i] = { upper = v, shown = "", also_word = false }
-    elseif type(v) == "table" then
-      keys(v, ABBREVIATION_KEYS, where)
-      out[i] = { upper = text(v, "upper", where, true), shown = text(v, "shown", where, false) or "",
-                 also_word = flag(v, "also_word", where) }
-    else
-      fail(where, "must be string or table, not " .. type(v))
-    end
-  end
-  return out
-end
-
 local function normalize(decl)
   if type(decl) ~= "table" then fail("declaration", "must be table, not " .. type(decl)) end
   keys(decl, DECLARATION_KEYS, "declaration")
   local d = { name = text(decl, "name", "declaration", true) }
   d.version = text(decl, "version", "declaration", false)
   d.display = text(decl, "display", "declaration", false) or ""
-  d.abbreviations = abbreviations_of(decl)
 
   d.channels = {}
   for i, v in ipairs(list(decl, "channels", "declaration", false)) do

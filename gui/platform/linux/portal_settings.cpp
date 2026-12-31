@@ -74,7 +74,6 @@ std::expected<PortalValue, std::string> call(DBusConnection* connection, const c
   if (!value) {
     return std::unexpected("answer holds no uint32 or string");
   }
-  value->method = method;
   return *value;
 }
 

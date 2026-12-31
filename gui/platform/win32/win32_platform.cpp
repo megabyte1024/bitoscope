@@ -19,7 +19,7 @@
 #ifdef BITOSCOPE_GUI_TEST_HOOK
 #include <save_name.h>
 
-#include "path_text.h"
+#include "typed_path.h"
 #endif
 
 namespace bitoscope::gui::win32 {
@@ -464,7 +464,7 @@ std::expected<std::optional<std::filesystem::path>, std::string> answeredByTestH
   const std::string path = kind == bitoscope::gui_test_input::DialogKind::Save
                              ? bitoscope::save_name::withExtension(*decision.path, extension)
                              : *decision.path;
-  return display_text::pathOf(path);
+  return typed_text::pathOf(path);
 }
 
 }

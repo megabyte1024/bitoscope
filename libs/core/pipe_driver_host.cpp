@@ -11,6 +11,7 @@
 #include <utility>
 #include <variant>
 
+#include "host_messages.h"
 #include "ipc_firmware_update.h"
 #include "ipc_frame.h"
 #include "ipc_la_acquisition.h"
@@ -38,7 +39,7 @@ std::expected<ipc::DeviceList, std::string> readDeviceList(PluginProcess& proces
   if (!frame->has_value()) {
     return std::unexpected(std::format("{}: --list wrote no device list; driver {}", who, endingText(process)));
   }
-  auto envelope = ipc::decodeEnvelope(**frame);
+  auto envelope = ipc::decodePluginMessage(**frame);
   if (!envelope) {
     return std::unexpected(std::format("{}: protocol error: its --list output does not decode ({})", who,
                                        envelope.error().message));

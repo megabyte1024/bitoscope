@@ -258,7 +258,7 @@ system-wide install).
   `~/.config/bitoscope/` (or under `$XDG_CONFIG_HOME`) on Linux and `%APPDATA%\bitoscope\` on Windows.
 - **Plugin SDK.** Drivers and decoders link a small SDK with a C interface (`bitoscope_driver.h`,
   `bitoscope_decoder.h`) and a thin C++ layer. A driver for a USB device also links the USB
-  library (`libs/driver_usb_sdk`), which finds the device and talks to it through libusb.
+  library (`sdk/libs/driver_usb_sdk`), which finds the device and talks to it through libusb.
   Bitoscope itself does not need libusb.
 
 ### Source layout

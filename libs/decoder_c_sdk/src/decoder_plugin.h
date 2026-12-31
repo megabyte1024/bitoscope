@@ -27,6 +27,6 @@ std::expected<void, std::string> checkPluginVersion(std::string_view version);
 std::expected<ipc::decoder::DecoderInfo, std::string> declarationOf(const bitoscope_decoder* decoder, size_t size);
 
 int runDecoderPlugin(std::span<const std::string> args, ipc::ByteSource& in, ipc::ByteSink& out,
-                     bitoscope_list_decoders_fn listDecoders, void* user, SessionOptions options = {});
+                     bitoscope_list_decoders_fn listDecoders, void* user);
 
 }

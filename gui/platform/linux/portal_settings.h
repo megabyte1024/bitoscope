@@ -30,7 +30,6 @@ struct BusError {
 struct PortalValue {
   std::optional<std::uint32_t> number;
   std::optional<std::string> text;
-  const char* method = "ReadOne";
 };
 
 std::expected<PortalValue, std::string> readPortalSetting(DBusConnection* connection, const char* ns,

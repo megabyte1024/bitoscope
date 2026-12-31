@@ -40,11 +40,6 @@ const char* schemeName(gui_linux::ColorScheme scheme) {
   return "no preference";
 }
 
-std::string busErrorText(const DBusError& error) {
-  return dbus_error_is_set(&error) != 0 ? std::format("{}: {}", error.name, error.message)
-                                        : std::string("no error");
-}
-
 }
 
 ColorSchemeWatcher::ColorSchemeWatcher(std::function<void()> onChange)
@@ -118,12 +113,10 @@ void ColorSchemeWatcher::publish(gui_linux::ColorScheme scheme) {
 }
 
 void ColorSchemeWatcher::run() {
-  DBusError error;
-  dbus_error_init(&error);
-  DBusConnection* connection = dbus_bus_get_private(DBUS_BUS_SESSION, &error);
+  BusError connectError;
+  DBusConnection* connection = dbus_bus_get_private(DBUS_BUS_SESSION, &connectError.error);
   if (connection == nullptr) {
-    note(std::format("Desktop theme: no session D-Bus ({}); using light theme", busErrorText(error)));
-    dbus_error_free(&error);
+    note(std::format("Desktop theme: no session D-Bus ({}); using light theme", connectError.text()));
     publish(gui_linux::ColorScheme::NoPreference);
     return;
   }
@@ -132,12 +125,12 @@ void ColorSchemeWatcher::run() {
   const std::string rule = std::format(
     "type='signal',sender='{}',path='{}',interface='{}',member='SettingChanged',arg0='{}',arg1='{}'",
     kPortalService, kPortalPath, kPortalSettingsInterface, kNamespace, kKey);
-  dbus_bus_add_match(connection, rule.c_str(), &error);
-  const bool subscribed = dbus_error_is_set(&error) == 0;
+  BusError matchError;
+  dbus_bus_add_match(connection, rule.c_str(), &matchError.error);
+  const bool subscribed = !matchError.set();
   if (!subscribed) {
-    note(std::format("Desktop theme: changes cannot be followed ({})", busErrorText(error)));
+    note(std::format("Desktop theme: changes cannot be followed ({})", matchError.text()));
   }
-  dbus_error_free(&error);
 
   const std::expected<PortalValue, std::string> value = readPortalSetting(connection, kNamespace, kKey);
   if (value && value->number) {

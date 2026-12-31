@@ -66,6 +66,8 @@ bool isValidDecoderId(std::string_view id);
 
 using ChainOutcome = std::expected<void, std::string>;
 
+ChainOutcome withThrownAsOutcome(const std::function<ChainOutcome()>& run);
+
 struct ChainRunHooks {
   std::function<ChainOutcome(std::size_t instance, Decoder& decoder, const Reading& reading, AnnotationSink& sink,
                              StreamOutputs* outputs)>

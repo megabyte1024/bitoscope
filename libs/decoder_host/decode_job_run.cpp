@@ -12,9 +12,10 @@
 #include <stop_token>
 #include <utility>
 
-#include "bulk_ring.h"
-#include "display_text.h"
+#include "attached_ring.h"
 #include "numbers_as_text.h"
+#include "ring_creation.h"
+#include "ring_layout.h"
 #include "work_placement.h"
 
 namespace bitoscope::decoder_host {
@@ -204,7 +205,7 @@ void DecodeJobRun::feedRing() {
       fed = std::unexpected(FeedError{FeedFailure::Failed, ended.error().message});
     }
   } else if (fed.error().kind == FeedFailure::Failed || fed.error().kind == FeedFailure::OutOfMemory) {
-    (void)ring_->fail(display_text::asciiText(fed.error().message));
+    (void)ring_->fail(fed.error().message);
   } else if (fed.error().kind == FeedFailure::Stopped) {
     (void)ring_->fail("host stopped decode job");
   }

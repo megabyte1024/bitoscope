@@ -9,7 +9,6 @@
 #include <decoder_save.h>
 #include <decoder_versions.h>
 #include <default_channel_colors.h>
-#include <dialog_folder.h>
 #include <numbers_as_text.h>
 #include <plugin_decoder.h>
 #include <popup.h>
@@ -17,6 +16,7 @@
 #include <save_command.h>
 #include <save_name.h>
 #include <saved_triggers.h>
+#include <unsaved_captures.h>
 
 #include <algorithm>
 #include <chrono>
@@ -32,12 +32,14 @@
 #include "path_text.h"
 #include "platform_services.h"
 #include "session_waveform.h"
-#include "theme.h"
 #include "tr.h"
+#include "typed_path.h"
+#include "widgets.h"
+#include "window_style.h"
 
 namespace bitoscope::gui {
 
-using display_text::pathOf;
+using typed_text::pathOf;
 using display_text::pathText;
 
 namespace {
@@ -52,12 +54,6 @@ using whole_file::Existing;
 bool fileExists(const std::filesystem::path& path) {
   std::error_code ec;
   return std::filesystem::is_regular_file(path, ec);
-}
-
-void tooltipAnyway(const char* text) {
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip("%s", text);
-  }
 }
 
 }
@@ -130,7 +126,7 @@ void GuiApp::requestSave(gui_session::SessionId id, gsf::SaveCommand command) {
   }
   const std::optional<gc::KnownFile>& known = ui->second.capture.knownFile();
   if (gsf::saveAsksWhere(command, known)) {
-    askFileFor(std::move(*job), FileRequest::Kind::Save);
+    askWhereToSave(std::move(*job), SaveInto::OneFile);
   } else {
     saveOntoKnownFile(std::move(*job), pathOf(known->path), Existing::Keep);
   }
@@ -158,104 +154,50 @@ void GuiApp::saveNextUnsaved(gui_session::SessionId id) {
     break;
   }
   case gc::FileOfSave::ToBeAsked:
-    askFileFor(std::move(*job), FileRequest::Kind::Save);
+    askWhereToSave(std::move(*job), SaveInto::OneFile);
     break;
   case gc::FileOfSave::Numbered:
     if (ui.filesOfSaveAll) {
       saveNumbered(std::move(*job), &SessionUi::filesOfSaveAll);
     } else {
-      askFileFor(std::move(*job), FileRequest::Kind::SaveEach);
+      askWhereToSave(std::move(*job), SaveInto::NumberedFiles);
     }
     break;
   }
 }
 
-void GuiApp::askFileFor(SaveJob job, FileRequest::Kind kind) {
-  FileRequest request{kind, job.session};
-  request.job = std::move(job);
-  askForFile(std::move(request));
+void GuiApp::askWhereToSave(SaveJob job, SaveInto into) {
+  const gui_session::SessionId id = job.session;
+  const auto held = std::make_shared<SaveJob>(std::move(job));
+  fileDialogs_.ask({.savesCaptureOf = id,
+                    .folder = [this, held] {
+                      const std::optional<gc::KnownFile>& file = held->entry.capture->saving->file();
+                      return gsf::saveDialogStart(file, pathOf(prefs_.lastFileFolder), {}).folder;
+                    },
+                    .show = [this, id, held, into](const std::filesystem::path& folder) {
+                      showSaveDialog(id, held.get(), into, folder);
+                    }});
 }
 
-void GuiApp::askForFile(FileRequest request) {
-  const bool asksAgain = !request.job && std::ranges::any_of(fileRequests_, [&request](const FileRequest& other) {
-    return !other.job && other.kind == request.kind && other.session == request.session;
-  });
-  if (!asksAgain) fileRequests_.push_back(std::move(request));
+void GuiApp::askWhereToRepeat(gui_session::SessionId id) {
+  fileDialogs_.ask({.onlyOnceAs = std::format("repeat/{}", id),
+                    .folder = [this] { return pathOf(prefs_.lastFileFolder); },
+                    .show = [this, id](const std::filesystem::path& folder) {
+                      showSaveDialog(id, nullptr, SaveInto::NumberedFiles, folder);
+                    }});
 }
 
-void GuiApp::requestOpen() { askForFile({FileRequest::Kind::Open}); }
-
-std::filesystem::path GuiApp::dialogFolderOf(const FileRequest& request) {
-  switch (request.kind) {
-    case FileRequest::Kind::OpenTrigger:
-    case FileRequest::Kind::SaveTriggerAs:
-      return triggerFolder();
-    case FileRequest::Kind::Save:
-    case FileRequest::Kind::SaveEach:
-      return gsf::saveDialogStart(request.job->entry.capture->saving->file(), pathOf(prefs_.lastFileFolder), {}).folder;
-    case FileRequest::Kind::Open:
-    case FileRequest::Kind::RepeatName:
-    case FileRequest::Kind::SaveMatches:
-      break;
-  }
-  return pathOf(prefs_.lastFileFolder);
+void GuiApp::requestOpen() {
+  fileDialogs_.ask({.onlyOnceAs = "open",
+                    .folder = [this] { return pathOf(prefs_.lastFileFolder); },
+                    .show = [this](const std::filesystem::path& folder) { showOpenDialog(folder); }});
 }
 
-void GuiApp::lookForDialogFolder(FileRequest& request) {
-  request.folderAskedAt = std::chrono::steady_clock::now();
-  request.number = ++foldersAsked_;
-  const bool make = request.kind == FileRequest::Kind::OpenTrigger || request.kind == FileRequest::Kind::SaveTriggerAs;
-  fileWorker_->read([this, number = request.number, make, folder = dialogFolderOf(request)]() -> Then {
-    std::error_code error;
-    if (make) std::filesystem::create_directories(folder, error);
-    const bool there = !folder.empty() && std::filesystem::is_directory(folder, error);
-    return [this, number, found = there ? folder : std::filesystem::path()] { dialogFolderFound(number, found); };
-  }, [this, number = request.number](const std::string&) { dialogFolderFound(number, {}); });
-}
-
-void GuiApp::dialogFolderFound(std::uint64_t number, const std::filesystem::path& folder) {
-  const auto request = std::ranges::find(fileRequests_, number, &FileRequest::number);
-  if (request != fileRequests_.end()) request->folder = folder;
-}
-
-bool GuiApp::runFileRequest() {
-  if (fileRequests_.empty()) {
-    return false;
-  }
-  FileRequest& first = fileRequests_.front();
-  if (!first.folderAskedAt) lookForDialogFolder(first);
-  const bool answered = first.folder.has_value();
-  const auto waited = std::chrono::steady_clock::now() - *first.folderAskedAt;
-  first.folder = gui_file_work::dialogFolder(first.folder, std::chrono::floor<std::chrono::milliseconds>(waited));
-  if (!first.folder) {
-    return false;
-  }
-  if (!answered) {
-    logger_.logf(log::LogLevel::warning, "file", "{} does not answer: file dialog starts in other folder",
-                 pathText(dialogFolderOf(first)));
-  }
-  FileRequest request = std::move(first);
-  fileRequests_.erase(fileRequests_.begin());
-  switch (request.kind) {
-  case FileRequest::Kind::OpenTrigger:
-  case FileRequest::Kind::SaveTriggerAs:
-    runTriggerDialog(request);
-    return true;
-  case FileRequest::Kind::SaveMatches:
-    runMatchTableDialog(request);
-    return true;
-  case FileRequest::Kind::Save:
-  case FileRequest::Kind::SaveEach:
-  case FileRequest::Kind::RepeatName:
-    runSaveDialog(std::move(request));
-    return true;
-  case FileRequest::Kind::Open:
-    break;
-  }
+void GuiApp::showOpenDialog(const std::filesystem::path& folder) {
   PlatformServices::FileDialog dialog;
   dialog.fileTypeName = tr("bitoscope session");
   dialog.allFilesName = tr("All files");
-  dialog.folder = *request.folder;
+  dialog.folder = folder;
   dialog.title = tr("Open session");
   const auto chosen = platform_.askOpenPath(dialog);
   if (!chosen) {
@@ -264,33 +206,32 @@ bool GuiApp::runFileRequest() {
   } else if (*chosen) {
     openFile(**chosen, OpenedBy::Dialog);
   }
-  return true;
 }
 
-void GuiApp::runSaveDialog(FileRequest request) {
-  const gui_session::Session* session = sessions_.find(request.session);
-  const auto ui = sessionUi_.find(request.session);
+void GuiApp::showSaveDialog(gui_session::SessionId id, SaveJob* job, SaveInto into, const std::filesystem::path& folder) {
+  const gui_session::Session* session = sessions_.find(id);
+  const auto ui = sessionUi_.find(id);
   if (session == nullptr || ui == sessionUi_.end()) {
     return;
   }
-  const bool each = request.kind != FileRequest::Kind::Save;
+  const bool each = into == SaveInto::NumberedFiles;
   const auto suggested = [&](std::chrono::system_clock::time_point when) {
     return gsf::suggestedFileName(session->name, gsf::localCivilTime(when));
   };
   PlatformServices::FileDialog dialog;
   dialog.fileTypeName = tr("bitoscope session");
   dialog.allFilesName = tr("All files");
-  dialog.folder = *request.folder;
+  dialog.folder = folder;
   dialog.title = each ? trf("Save each capture of {}", session->name) : trf("Save {}", session->name);
-  dialog.fileName = request.job ? gsf::saveDialogStart(request.job->entry.capture->saving->file(), dialog.folder,
-                                                       suggested(request.job->entry.at))
-                                    .fileName
-                                : gsf::suggestedRunFileName(session->name);
+  dialog.fileName = job != nullptr ? gsf::saveDialogStart(job->entry.capture->saving->file(), dialog.folder,
+                                                          suggested(job->entry.at))
+                                       .fileName
+                                   : gsf::suggestedRunFileName(session->name);
   const auto chosen = platform_.askSavePath(dialog);
   if (!chosen) {
     const std::string message = trf("Save dialog could not be shown: {}", chosen.error());
-    if (request.job) {
-      captureNotSaved(*request.job, message, message);
+    if (job != nullptr) {
+      captureNotSaved(*job, message, message);
     } else {
       logger_.log(log::LogLevel::error, "file", message);
       tell(message);
@@ -299,19 +240,19 @@ void GuiApp::runSaveDialog(FileRequest request) {
   }
   if (!*chosen) {
     logger_.logf(log::LogLevel::info, "file", "{}: {}", session->name,
-                 request.job ? "Save cancelled; capture is not saved" : "no file name chosen: Repeat was not started");
+                 job != nullptr ? "Save cancelled; capture is not saved" : "no file name chosen: Repeat was not started");
     return;
   }
   if (!each) {
-    saveAsChosen(std::move(*request.job), **chosen);
+    saveAsChosen(std::move(*job), **chosen);
     return;
   }
   prefs_.lastFileFolder = pathText((*chosen)->path.parent_path());
-  if (request.job) {
+  if (job != nullptr) {
     ui->second.filesOfSaveAll = NumberedFiles{{.path = (*chosen)->path, .numberedAfter = 0}};
-    saveNumbered(std::move(*request.job), &SessionUi::filesOfSaveAll);
+    saveNumbered(std::move(*job), &SessionUi::filesOfSaveAll);
   } else {
-    pressStart(request.session, true, (*chosen)->path);
+    pressStart(id, true, (*chosen)->path);
   }
 }
 
@@ -332,7 +273,7 @@ void GuiApp::saveAsChosen(SaveJob job, const gui_file_work::ChosenFile& chosen) 
         }
       };
       if (toBeAsked) {
-        askToReplace(std::move(*held), path, ReplaceReason::FileExists,
+        askToReplace(std::move(*held), path, ReplaceQuestions::Reason::FileExists,
                      [save](SaveJob agreedTo) { save(std::move(agreedTo), Existing::Replace); });
       } else {
         save(std::move(*held), agreed ? Existing::Replace : Existing::Keep);
@@ -341,21 +282,10 @@ void GuiApp::saveAsChosen(SaveJob job, const gui_file_work::ChosenFile& chosen) 
   }, [this, held](const std::string& why) { captureNotSaved(*held, why, trf("Capture was not saved: {}", why)); });
 }
 
-void GuiApp::askToReplace(gui_session::SessionId session, const std::filesystem::path& path, ReplaceReason reason,
-                          ReplaceAnswer answered) {
-  if (closeFlow_.forced()) {
-    logger_.logf(log::LogLevel::error, "file", "NOT saved to {}: file exists and nobody is asked any more",
-                 pathText(path));
-    answered(false);
-    return;
-  }
-  replaceQuestions_.push_back({++questionsAsked_, session, path, reason, std::move(answered)});
-}
-
-void GuiApp::askToReplace(SaveJob job, const std::filesystem::path& path, ReplaceReason reason,
+void GuiApp::askToReplace(SaveJob job, const std::filesystem::path& path, ReplaceQuestions::Reason reason,
                           std::function<void(SaveJob job)> save) {
   const auto held = std::make_shared<SaveJob>(std::move(job));
-  askToReplace(held->session, path, reason, [held, save = std::move(save)](bool replace) {
+  replaceQuestions_.ask(held->session, path, reason, [held, save = std::move(save)](bool replace) {
     if (replace) save(std::move(*held));
   });
 }
@@ -451,7 +381,7 @@ void GuiApp::saveWhole(SaveJob job, gsf::SaveTarget target, std::string replaced
     if (result) {
       captureSaved(*held, *result, replacedRecent);
     } else if (result.error().existsAlready && !numbered) {
-      askToReplace(std::move(*held), path, ReplaceReason::FileExists, [this, path](SaveJob again) {
+      askToReplace(std::move(*held), path, ReplaceQuestions::Reason::FileExists, [this, path](SaveJob again) {
         saveWhole(std::move(again), {path, std::nullopt, Existing::Replace});
       });
     } else {
@@ -591,7 +521,7 @@ void GuiApp::inPlaceSaveEnded(SaveJob job, const gc::KnownFile& file, const gsf:
   }
   const std::filesystem::path path = pathOf(file.path);
   if (result.end == End::ChangedMeanwhile) {
-    askToReplace(std::move(job), path, ReplaceReason::ChangedMeanwhile,
+    askToReplace(std::move(job), path, ReplaceQuestions::Reason::ChangedMeanwhile,
                  [this, path](SaveJob again) { saveOntoKnownFile(std::move(again), path, Existing::Replace); });
     return;
   }
@@ -601,7 +531,7 @@ void GuiApp::inPlaceSaveEnded(SaveJob job, const gc::KnownFile& file, const gsf:
       saveWhole(std::move(job), {path});
       return;
     }
-    askToReplace(std::move(job), path, ReplaceReason::HoldsOtherCapture, [this, path](SaveJob again) {
+    askToReplace(std::move(job), path, ReplaceQuestions::Reason::HoldsOtherCapture, [this, path](SaveJob again) {
       saveWhole(std::move(again), {path, std::nullopt, Existing::Replace});
     });
     return;
@@ -709,7 +639,7 @@ void GuiApp::opened(const std::filesystem::path& path,
     const gui_session::SessionId id = sessions_.add(
       [&base](std::uint64_t n) { return n == 1 ? base : std::format("{} ({})", base, n); });
     sessions_.setOpenedFrom(id, pathText(path));
-    SessionUi& ui = sessionUi_[id];
+    SessionUi& ui = uiOf(id);
     ui.device = pathText(path.filename());
     ui.openedFrom = pathText(path);
     ui.openedInfo = trf("Opened from {}", pathText(path));
@@ -763,15 +693,15 @@ void GuiApp::opened(const std::filesystem::path& path,
 }
 
 void GuiApp::takeTriggerOfCapture(SessionUi& ui, const std::string& name) {
-  auto taken = gui_trigger::takeKeptTrigger(ui.trigger, ui.capture.kept()->triggerText);
+  auto taken = gui_trigger::takeKeptTrigger(ui.edited.trigger, ui.capture.kept()->triggerText);
   if (!taken) {
     logger_.logf(log::LogLevel::warning, "file", "{}: trigger kept in capture cannot be read: {}", name, taken.error());
     ui.keptTriggerProblem = std::move(taken.error());
     return;
   }
   if (!*taken) return;
-  ui.trigger = std::move((*taken)->trigger);
-  ui.triggerHome = std::move((*taken)->home);
+  ui.edited.trigger = std::move((*taken)->trigger);
+  ui.edited.home = std::move((*taken)->home);
 }
 
 void GuiApp::bringBackDecoders(gui_session::SessionId id, SessionUi& ui) {
@@ -893,9 +823,9 @@ void GuiApp::drawOpenRecentMenu() {
     }
     if (!entry.exists) {
       ImGui::PopStyleColor();
-      tooltipAnyway(trf("{}\nNot found: choose it to remove it from this list", entry.path).c_str());
+      tooltip(trf("{}\nNot found: choose it to remove it from this list", entry.path).c_str());
     } else {
-      tooltipAnyway(entry.path.c_str());
+      tooltip(entry.path.c_str());
     }
     ImGui::PopID();
   }

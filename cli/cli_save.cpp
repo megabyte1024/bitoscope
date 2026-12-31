@@ -13,9 +13,9 @@
 #include "capture_plan.h"
 #include "cli_annotation_filter.h"
 #include "cli_trigger_file.h"
-#include "path_text.h"
 #include "plugin_decoder.h"
 #include "saved_properties.h"
+#include "typed_path.h"
 
 namespace bitoscope::cli {
 
@@ -61,7 +61,7 @@ std::string savedText(const CliOptions& opts, const acquisition::AcquireResult& 
                         pd::withThousands(result.shortfall->requested_samples));
   }
   std::error_code ec;
-  const auto bytes = std::filesystem::file_size(display_text::pathOf(opts.output_file), ec);
+  const auto bytes = std::filesystem::file_size(typed_text::pathOf(opts.output_file), ec);
   if (!ec) text += std::format(" ({} bytes)", pd::withThousands(bytes));
   return text;
 }

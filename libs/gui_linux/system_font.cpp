@@ -9,23 +9,11 @@
 #include <cctype>
 #include <vector>
 
+#include "config_text.h"
+
 namespace bitoscope::gui_linux {
 
 namespace {
-
-bool isSpace(char c) {
-  return c == ' ' || c == '\t' || c == '\r' || c == '\n';
-}
-
-std::string_view trim(std::string_view text) {
-  while (!text.empty() && isSpace(text.front())) {
-    text.remove_prefix(1);
-  }
-  while (!text.empty() && isSpace(text.back())) {
-    text.remove_suffix(1);
-  }
-  return text;
-}
 
 std::string lowerAscii(std::string_view text) {
   std::string out(text);
@@ -110,7 +98,7 @@ std::optional<std::string> pangoFontFamily(std::string_view description) {
   const char* begin = tokens.front().data();
   const char* end = tokens.back().data() + tokens.back().size();
   std::string_view families(begin, static_cast<std::size_t>(end - begin));
-  const std::string_view first = trim(families.substr(0, families.find(',')));
+  const std::string_view first = trimmed(families.substr(0, families.find(',')));
   if (first.empty()) {
     return std::nullopt;
   }
@@ -118,39 +106,9 @@ std::optional<std::string> pangoFontFamily(std::string_view description) {
 }
 
 std::optional<std::string> kdeglobalsFontFamily(std::string_view kdeglobals) {
-  bool inGeneral = false;
-  std::optional<std::string> family;
-  while (!kdeglobals.empty()) {
-    const std::size_t newline = kdeglobals.find('\n');
-    std::string_view line = trim(kdeglobals.substr(0, newline));
-    kdeglobals.remove_prefix(newline == std::string_view::npos ? kdeglobals.size() : newline + 1);
-    if (line.empty() || line.front() == '#') {
-      continue;
-    }
-    if (line.front() == '[') {
-      inGeneral = line.starts_with("[General]");
-      continue;
-    }
-    const std::size_t equals = line.find('=');
-    if (!inGeneral || equals == std::string_view::npos) {
-      continue;
-    }
-    std::string_view key = trim(line.substr(0, equals));
-    if (const std::size_t bracket = key.find('['); bracket != std::string_view::npos) {
-      if (key.substr(bracket).starts_with("[$")) {
-        key = key.substr(0, bracket);
-      } else {
-        continue;
-      }
-    }
-    if (key != "font") {
-      continue;
-    }
-    const std::string_view value = trim(line.substr(equals + 1));
-    const std::string_view name = trim(value.substr(0, value.find(',')));
-    family = name.empty() ? std::nullopt : std::optional<std::string>(name);
-  }
-  return family;
+  const std::string_view font = kdeConfigValue(kdeglobals, "[General]", "font").value_or("");
+  const std::string_view family = trimmed(font.substr(0, font.find(',')));
+  return family.empty() ? std::nullopt : std::optional<std::string>(family);
 }
 
 std::string systemFontFamily(std::optional<std::string_view> portalFontName,

@@ -11,8 +11,8 @@
 #include <utility>
 
 #include "match_width.h"
+#include "measured_text.h"
 #include "mul_div.h"
-#include "numbers_as_text.h"
 #include "path_text.h"
 
 namespace bitoscope::match_table {
@@ -36,7 +36,7 @@ unsigned decimalsOfSample(uint64_t rateMilliHz) {
 std::string MatchTime::shown(uint64_t sample) const {
   const auto ps =
       static_cast<int64_t>(fixed_math::mulDivFloor(magnitude(sample), kPsPerSecondTimesMilli, rateMilliHz));
-  return display_text::formatTimePs(before(sample) ? -ps : ps);
+  return measured_text::formatTimePs(before(sample) ? -ps : ps);
 }
 
 MatchTable::MatchTable(std::filesystem::path target, MatchTime time)

@@ -12,36 +12,63 @@ add_library(bitoscope_gui_app STATIC
     app/assets.cpp
     app/assets.h
     app/capture_panel.cpp
+    app/property_rows.cpp
+    app/property_rows.h
     app/question_panel.cpp
     app/color_popup.cpp
     app/color_popup.h
     app/decoder_lanes.cpp
     app/decoder_lanes.h
     app/decoder_panel.cpp
+    app/device_texts.cpp
+    app/device_texts.h
+    app/device_properties_panel.cpp
+    app/device_properties_panel.h
+    app/devices.cpp
+    app/devices.h
     app/drawn_parts.cpp
     app/drawn_parts.h
+    app/edited_trigger.h
+    app/file_dialogs.cpp
+    app/file_dialogs.h
     app/find_box.cpp
     app/find_box.h
-    app/firmware_panel.cpp
+    app/firmware_window.cpp
+    app/firmware_window.h
     app/gui_app.cpp
     app/gui_app.h
+    app/help_windows.cpp
+    app/help_windows.h
     app/lane_dragging.cpp
     app/lane_dragging.h
     app/lane_headers.cpp
     app/lane_headers.h
+    app/log_panel.cpp
+    app/log_panel.h
+    app/look.cpp
+    app/look.h
+    app/messages.cpp
+    app/messages.h
+    app/new_session_window.cpp
+    app/new_session_window.h
     app/panels.cpp
     app/platform_services.cpp
     app/platform_services.h
     app/renderer_backend.cpp
     app/renderer_backend.h
     app/repeat_panel.cpp
+    app/replace_questions.cpp
+    app/replace_questions.h
     app/saved_trigger_panel.cpp
+    app/saved_trigger_panel.h
     app/session_file_panel.cpp
     app/session_waveform.h
+    app/stored_settings.cpp
+    app/stored_settings.h
     app/system_resources.cpp
     app/system_resources.h
-    app/theme.cpp
-    app/theme.h
+    app/window_style.cpp
+    app/window_style.h
     app/tr.cpp
     app/tr.h
     app/signal_lanes.cpp
@@ -56,6 +83,8 @@ add_library(bitoscope_gui_app STATIC
     app/trigger_drawing.h
     app/trigger_matches.cpp
     app/trigger_panel.cpp
+    app/ui_language.cpp
+    app/ui_language.h
     app/waveform_drawing.cpp
     app/waveform_drawing.h
     app/waveform_frame.cpp
@@ -70,12 +99,14 @@ add_library(bitoscope_gui_app STATIC
     app/waveform_renderer.h
     app/waveform_shapes.cpp
     app/waveform_shapes.h
+    app/widgets.cpp
+    app/widgets.h
 )
 target_include_directories(bitoscope_gui_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/app)
 target_link_libraries(bitoscope_gui_app PUBLIC bitoscope_imgui bitoscope_svg_raster bitoscope_log
     bitoscope_gui_icons bitoscope_gui_session bitoscope_gui_wizard bitoscope_gui_format
     bitoscope_i18n bitoscope_gui_locale bitoscope_gui_prefs bitoscope_waveform_view
-    bitoscope_display_text bitoscope_display_text_file
+    bitoscope_display_text bitoscope_typed_text bitoscope_measured_text bitoscope_program_config
     bitoscope_waveform_capture_source bitoscope_gui_waveform_frame bitoscope_gui_events
     bitoscope_gui_frame_pacing bitoscope_gui_devices
     bitoscope_gui_capture bitoscope_gui_properties bitoscope_gui_session_file bitoscope_gui_decode

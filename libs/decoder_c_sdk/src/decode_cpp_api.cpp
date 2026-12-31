@@ -149,6 +149,11 @@ std::optional<int64_t> DecodeJob::optionInt(std::string_view name) const {
   return value;
 }
 
+AllowedValue::AllowedValue(const char* typed) : value(typed) {}
+
+AllowedValue::AllowedValue(std::string typed, std::string shown)
+    : value(std::move(typed)), display(std::move(shown)) {}
+
 std::expected<void, std::string> ProtocolDecoder::check(const DecodeJob&) const { return {}; }
 
 uint64_t ProtocolDecoder::lookAheadSamples(const DecodeJob&) const { return 0; }

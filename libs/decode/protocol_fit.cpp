@@ -11,7 +11,6 @@
 #include <vector>
 
 #include "decoder.h"
-#include "display_text.h"
 #include "spec_display.h"
 
 namespace bitoscope::decode {
@@ -47,15 +46,16 @@ std::string outputCarries(const Decoder& producer, const OutputSpec& output) {
 }
 
 std::expected<void, std::string> checkProtocolFit(const Decoder& reader, std::string_view binding,
-                                                  const Decoder& producer, const OutputSpec& output) {
+                                                  const Decoder& producer, const OutputSpec& output,
+                                                  const DecoderRegistry& decoders) {
   const std::string carried = outputCarries(producer, output);
   if (protocolAllows(reader, carried)) return {};
   std::string designed;
   for (const std::string& id : reader.protocols()) {
     if (!designed.empty()) designed += ", ";
-    designed += display_text::displayName(id);
+    designed += displayOf(decoders, id);
   }
-  const std::string carries = carried.empty() ? std::string("nothing") : display_text::displayName(carried);
+  const std::string carries = carried.empty() ? std::string("nothing") : displayOf(decoders, carried);
   return std::unexpected(
       std::format("{} is designed for {}; {} carries {}", displayOf(reader), designed, binding, carries));
 }

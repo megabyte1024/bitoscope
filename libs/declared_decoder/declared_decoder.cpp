@@ -69,9 +69,11 @@ std::vector<ChannelSpec> DeclaredDecoder::channels() const {
 std::vector<OptionSpec> DeclaredDecoder::options() const {
   std::vector<OptionSpec> out;
   for (const dec::OptionSpec& o : info_.options) {
+    std::vector<AllowedValue> allowed;
+    for (const dec::AllowedValue& v : o.allowedValues) allowed.push_back({v.value, v.display});
     out.push_back({o.name, o.description,
                    o.type == dec::OptionType::integer ? OptionType::Integer : OptionType::String,
-                   o.defaultValue, o.allowedValues, limitOf(o.min), limitOf(o.max), o.unsupportedValues, o.display});
+                   o.defaultValue, std::move(allowed), limitOf(o.min), limitOf(o.max), o.unsupportedValues, o.display});
   }
   return out;
 }

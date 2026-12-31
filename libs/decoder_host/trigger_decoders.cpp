@@ -21,6 +21,12 @@ using trigger_items::SourceRequest;
 
 namespace {
 
+decode::DecoderRegistry decodersOf(std::span<const std::shared_ptr<DecoderPluginPool>> programs) {
+  decode::DecoderRegistry decoders;
+  for (const auto& program : programs) (void)addPluginDecoders(decoders, program);
+  return decoders;
+}
+
 std::expected<std::vector<decode::ReadFrom>, std::string> readsOf(
     const SourceRequest& request, size_t at, const std::vector<std::unique_ptr<PluginDecoder>>& below) {
   std::vector<decode::ReadFrom> reads;
@@ -39,6 +45,7 @@ std::expected<trigger_items::Sources, std::string> TriggerDecoders::ask(const So
   StackRequest stack;
   stack.samples_per_window = request.samplesPerWindow;
   std::vector<std::unique_ptr<PluginDecoder>> made;
+  const decode::DecoderRegistry decoders = decodersOf(programs_);
   for (size_t at = 0; at < request.decoders.size(); ++at) {
     const AskedDecoder& asked = request.decoders[at];
     const auto serving = std::ranges::find_if(
@@ -52,7 +59,7 @@ std::expected<trigger_items::Sources, std::string> TriggerDecoders::ask(const So
     auto decoder = std::make_unique<PluginDecoder>(*serving, *(*serving)->decoder(asked.decoder));
     const auto reads = readsOf(request, at, made);
     if (!reads) return refused(reads.error());
-    if (auto fits = decode::configureReading(*decoder, asked.places, asked.options, *reads); !fits) {
+    if (auto fits = decode::configureReading(*decoder, asked.places, asked.options, *reads, decoders); !fits) {
       return refused(fits.error());
     }
     StackedDecoder& stacked = stack.decoders.emplace_back();

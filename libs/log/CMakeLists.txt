@@ -2,7 +2,6 @@
 
 add_library(bitoscope_log STATIC
     log_ring.cpp
-    log_file_sink.cpp
     logger.cpp
     text_escape.cpp
     log_view.cpp
@@ -11,11 +10,10 @@ add_library(bitoscope_log STATIC
 
 target_include_directories(bitoscope_log PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/libs/plugin_ipc
 )
 
 find_package(Threads REQUIRED)
-target_link_libraries(bitoscope_log PUBLIC Threads::Threads)
+target_link_libraries(bitoscope_log PUBLIC bitoscope_plugin_ipc Threads::Threads)
 
 target_compile_features(bitoscope_log PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_log)

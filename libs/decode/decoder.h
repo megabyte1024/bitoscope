@@ -40,12 +40,18 @@ struct ChannelSpec {
 
 enum class OptionType { Integer, String };
 
+struct AllowedValue {
+  std::string value;
+  std::string display{};
+  bool operator==(const AllowedValue&) const = default;
+};
+
 struct OptionSpec {
   std::string name;
   std::string description;
   OptionType type = OptionType::String;
   std::string default_value{};
-  std::vector<std::string> allowed_values{};
+  std::vector<AllowedValue> allowed_values{};
   std::optional<int64_t> min{};
   std::optional<int64_t> max{};
   std::vector<std::string> unsupported_values{};
@@ -602,10 +608,10 @@ inline std::expected<void, std::string> checkDeclaration(const Decoder& decoder,
   }
 
   for (const OptionSpec& option : options) {
-    const auto unwritable = std::ranges::find_if_not(option.allowed_values, fitsSpecValue);
+    const auto unwritable = std::ranges::find_if_not(option.allowed_values, fitsSpecValue, &AllowedValue::value);
     if (unwritable != option.allowed_values.end()) {
       return std::unexpected(std::format("decoder '{}': value '{}' of option '{}' may not have space, comma or colon",
-                                         name, *unwritable, option.name));
+                                         name, unwritable->value, option.name));
     }
   }
 

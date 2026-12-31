@@ -14,7 +14,6 @@
 #include <variant>
 
 #include "decoded_sentence.h"
-#include "display_text.h"
 #include "duration_text.h"
 #include "message_text.h"
 #include "numbers_as_text.h"
@@ -421,8 +420,7 @@ std::string decoderName(const RowSpec& row, DecoderId decoder,
   if (decoder >= row.decoders.size()) return std::string(kMissing);
   const RowDecoder& named = row.decoders[decoder];
   const bool described = decoder < vocabularies.size() && !vocabularies[decoder].decoder.empty();
-  std::string shown = described ? vocabularies[decoder].decoder
-                                : display_text::displayName(trigger_file::shownText(named.decoder));
+  std::string shown = described ? vocabularies[decoder].decoder : trigger_file::shownText(named.decoder);
   if (std::ranges::count(row.decoders, named.decoder, &RowDecoder::decoder) < 2) return shown;
   return std::format("{} ({})", shown, trigger_file::shownText(named.name));
 }

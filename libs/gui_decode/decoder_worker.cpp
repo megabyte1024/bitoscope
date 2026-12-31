@@ -4,6 +4,7 @@
 
 #include "decoder_worker.h"
 
+#include "decode_events.h"
 #include "each_on_own_thread.h"
 #include "thrown_text.h"
 #include "wait_guard.h"
@@ -191,9 +192,7 @@ void DecoderWorker::publish(std::unique_lock<std::mutex>& lock) {
     lock.lock();
     return;
   }
-  queue_.post([catalog = std::move(catalog)](const gui_events::GuiEventHandlers& handlers) {
-    if (handlers.onDecodersReady) handlers.onDecodersReady(catalog);
-  });
+  queue_.tell(&DecodeEvents::onDecodersReady, std::shared_ptr<const DecoderCatalog>(std::move(catalog)));
   lock.lock();
 }
 
@@ -233,9 +232,7 @@ void DecoderWorker::work() {
   endPrograms(lock);
   ended_ = true;
   lock.unlock();
-  queue_.post([](const gui_events::GuiEventHandlers& handlers) {
-    if (handlers.onDecodersEnded) handlers.onDecodersEnded();
-  });
+  queue_.tell(&DecodeEvents::onDecodersEnded);
 }
 
 std::optional<DecoderWorker::Clock::time_point> DecoderWorker::serve(std::unique_lock<std::mutex>& lock) {
@@ -250,9 +247,7 @@ std::optional<DecoderWorker::Clock::time_point> DecoderWorker::serve(std::unique
       lock.lock();
       entry = runs_.erase(entry);
       lock.unlock();
-      queue_.post([id](const gui_events::GuiEventHandlers& handlers) {
-        if (handlers.onDecodeRunEnded) handlers.onDecodeRunEnded(id);
-      });
+      queue_.tell(&DecodeEvents::onDecodeRunEnded, id);
       lock.lock();
       continue;
     }

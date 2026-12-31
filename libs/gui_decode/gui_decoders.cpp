@@ -11,22 +11,12 @@
 
 #include "decoder_launch.h"
 #include "decoder_plugin_set.h"
+#include "joined_text.h"
 #include "path_text.h"
 
 namespace bitoscope::gui_decode {
 
-namespace {
-
-std::string joined(const std::vector<std::string>& names) {
-  std::string out;
-  for (const std::string& name : names) {
-    if (!out.empty()) out += ", ";
-    out += name;
-  }
-  return out;
-}
-
-}
+using joined_text::joined;
 
 DecoderStart findDecoders(const std::filesystem::path& directory, std::span<const std::string> names,
                           std::expected<DecodePlacement, std::string> placement, const ProgramWatch& watch,

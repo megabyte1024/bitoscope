@@ -14,10 +14,10 @@
 #include <string>
 #include <thread>
 
-#include "decode_job.h"
 #include "decoder_model.h"
 #include "ipc_decoder.h"
 #include "plugin_model.h"
+#include "prepared_job.h"
 #include "stream.h"
 
 namespace bitoscope::plugin_c_sdk {

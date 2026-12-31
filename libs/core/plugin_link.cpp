@@ -102,9 +102,9 @@ class SinkUntil final : public ipc::ByteSink {
 
 }
 
-std::expected<void, WriteError> writeFrame(PluginLink& link, std::span<const uint8_t> message, Deadline until) {
+std::expected<void, WriteError> writeFrame(PluginLink& link, const ipc::Frame& frame, Deadline until) {
   SinkUntil sink(link, until);
-  if (auto wrote = ipc::FrameWriter(sink).write(message); !wrote) {
+  if (auto wrote = ipc::FrameWriter(sink).write(frame); !wrote) {
     return std::unexpected(WriteError{sink.failure, std::move(wrote.error().message)});
   }
   return {};

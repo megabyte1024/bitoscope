@@ -257,7 +257,7 @@ DecoderConfig::AnnotationFormatContext DecoderConfig::annotationFormatContext(
   AnnotationFormatContext context;
   auto decoder = registry.create(decoderName_);
   if (!decoder) return context;
-  context.classes = decode::displayClassesOf(**decoder);
+  context.classes = (*decoder)->annotationClasses();
   for (const decode::OptionSpec& spec : (*decoder)->options()) {
     context.options[spec.name] = optionValue(spec.name, spec);
   }

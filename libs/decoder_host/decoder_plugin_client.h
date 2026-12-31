@@ -21,7 +21,7 @@
 #include <string_view>
 #include <vector>
 
-#include "bulk_ring.h"
+#include "attached_ring.h"
 #include "decode_ring_producer.h"
 #include "ipc_decoder.h"
 #include "item_feed.h"
@@ -30,6 +30,7 @@
 #include "plugin_connection.h"
 #include "plugin_link.h"
 #include "program_config.h"
+#include "ring_creation.h"
 #include "stream.h"
 #include "work_placement.h"
 
@@ -107,7 +108,8 @@ inline constexpr std::chrono::milliseconds kUnreadLimit{400};
 
 struct DecodeJobOptions {
   static constexpr uint32_t kDefaultSlotCount = 64;
-  static_assert(kDefaultSlotCount * bulk_ring::kDefaultFlushAfterMs > bulk_ring::kWakeUpOfHostOnBusyComputerMs);
+  static constexpr uint32_t kWakeUpOfHostOnBusyComputerMs = 30;
+  static_assert(kDefaultSlotCount * bulk_ring::kDefaultFlushAfterMs > kWakeUpOfHostOnBusyComputerMs);
   uint32_t slot_count = kDefaultSlotCount;
   uint64_t slot_bytes_per_channel = 16 * 1024;
   uint64_t max_ring_bytes_per_channel = kMaxRingBytesPerChannel;

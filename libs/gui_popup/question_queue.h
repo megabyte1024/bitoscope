@@ -17,13 +17,14 @@ namespace bitoscope::gui_popup {
 
 struct Question {
   std::string key;
+  std::string title;
+  std::function<void()> content;
   bool givesWay = false;
-  std::function<void()> draw;
 };
 
 class QuestionQueue {
  public:
-  void draw(std::span<const Question> wanted);
+  void draw(std::span<const Question> wanted, float width);
 
  private:
   const Question* turnOf(std::span<const Question> wanted);

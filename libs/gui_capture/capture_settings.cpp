@@ -8,6 +8,7 @@
 #include <format>
 #include <limits>
 
+#include "block_clearing.h"
 #include "bound_row.h"
 #include "capture_plan.h"
 #include "ring_config.h"
@@ -150,7 +151,7 @@ std::expected<CaptureRequest, SettingsProblem> buildCaptureRequest(
   r.live_tail = true;
   const uint64_t bytes_per_second = bitoscope::acquisition::captureBytesPerSecond(channels, rate);
   r.pack_workers = bitoscope::acquisition::defaultPackWorkers(hardwareThreads, bytes_per_second);
-  r.clearing_workers = bitoscope::acquisition::defaultClearingWorkers(hardwareThreads);
+  r.clearing_workers = bitoscope::capture::defaultClearingWorkers(hardwareThreads);
   for (const auto& [facet, values] : facetProperties) {
     if (facet == bitoscope::ipc::la::kFacetName) {
       r.properties = values;

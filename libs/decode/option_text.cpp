@@ -14,6 +14,7 @@
 
 #include "decoder.h"
 #include "numbers_as_text.h"
+#include "typed_numbers.h"
 
 namespace bitoscope::decode {
 
@@ -24,7 +25,7 @@ bool allDigits(std::string_view s) {
 }
 
 std::expected<int64_t, std::string> integerIn(const OptionSpec& spec, const std::string& text) {
-  const auto number = display_text::readWholeNumber(text, std::format("option '{}'", spec.name));
+  const auto number = typed_text::readWholeNumber(text, std::format("option '{}'", spec.name));
   if (!number && text.contains(',')) return std::unexpected(number.error());
   const auto magnitude = number ? number->magnitude : std::nullopt;
   const uint64_t most = uint64_t{std::numeric_limits<int64_t>::max()} + (number && number->negative ? 1 : 0);
@@ -33,6 +34,12 @@ std::expected<int64_t, std::string> integerIn(const OptionSpec& spec, const std:
     return std::unexpected(std::format("option '{}' needs whole number, got '{}'", spec.name, text));
   }
   return static_cast<int64_t>(number->negative ? 0 - *magnitude : *magnitude);
+}
+
+std::vector<std::string> typedValues(const std::vector<AllowedValue>& allowed) {
+  std::vector<std::string> values;
+  for (const AllowedValue& one : allowed) values.push_back(one.value);
+  return values;
 }
 
 std::string listed(const std::vector<std::string>& values) {
@@ -67,14 +74,15 @@ std::expected<std::string, std::string> acceptedOptionText(const OptionSpec& spe
     }
     return std::nullopt;
   };
+  const std::vector<std::string> allowed_values = typedValues(spec.allowed_values);
   if (offered(spec.unsupported_values)) {
     return std::unexpected(std::format("option '{}': '{}' is not supported yet, allowed: {}", spec.name, text,
-                                       listed(spec.allowed_values)));
+                                       listed(allowed_values)));
   }
-  const auto allowed = offered(spec.allowed_values);
-  if (!spec.allowed_values.empty() && !allowed) {
+  const auto allowed = offered(allowed_values);
+  if (!allowed_values.empty() && !allowed) {
     return std::unexpected(
-        std::format("option '{}' cannot be '{}', allowed: {}", spec.name, text, listed(spec.allowed_values)));
+        std::format("option '{}' cannot be '{}', allowed: {}", spec.name, text, listed(allowed_values)));
   }
   if (number && ((spec.min && *number < *spec.min) || (spec.max && *number > *spec.max))) {
     const auto limit = [](const std::optional<int64_t>& value) {

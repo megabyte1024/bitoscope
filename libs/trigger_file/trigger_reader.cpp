@@ -18,6 +18,7 @@
 #include "json_text.h"
 #include "message_text.h"
 #include "numbers_as_text.h"
+#include "typed_numbers.h"
 
 namespace bitoscope::trigger_file {
 
@@ -849,7 +850,7 @@ class Reader {
   }
 
   uint64_t hexNumber(const std::string& text, uint64_t most) {
-    const auto number = display_text::readWholeNumber(text, "number", display_text::WrittenAs::AnyBase);
+    const auto number = typed_text::readWholeNumber(text, "number", typed_text::WrittenAs::AnyBase);
     if (!number && text.contains(',')) {
       refuse(number.error());
     } else if (!text.starts_with("0x") && !text.starts_with("0X")) {

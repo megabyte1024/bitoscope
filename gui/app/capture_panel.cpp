@@ -17,6 +17,7 @@
 #include <default_channel_colors.h>
 #include <display_format.h>
 #include <fixed_time.h>
+#include <generator_facet.h>
 #include <lane_buttons.h>
 #include <length_text.h>
 #include <numbers_as_text.h>
@@ -37,10 +38,12 @@
 #include <vector>
 
 #include "gui_app.h"
+#include "measured_text.h"
 #include "path_text.h"
 #include "session_waveform.h"
-#include "theme.h"
 #include "tr.h"
+#include "widgets.h"
+#include "window_style.h"
 
 namespace bitoscope::gui {
 
@@ -49,12 +52,6 @@ namespace {
 namespace gc = gui_capture;
 namespace gsf = gui_session_file;
 namespace wv = waveform_view;
-
-void tooltipAnyway(const char* text) {
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip("%s", text);
-  }
-}
 
 std::string rateNotOfferedText(const ipc::la::RateCeiling& ceiling) {
   const auto channels = static_cast<std::uint64_t>(std::popcount(ceiling.limitingChannelMask));
@@ -81,7 +78,7 @@ std::string GuiApp::durationText(std::uint64_t samples, std::uint64_t rateMilliH
   if (samples > capture::longestCaptureSamples(rateMilliHz)) {
     return trf("over {} days", capture::kLongestCaptureDays);
   }
-  return display_text::formatTimePs(wv::sampleTimePicoseconds(static_cast<std::int64_t>(samples), rateMilliHz));
+  return measured_text::formatTimePs(wv::sampleTimePicoseconds(static_cast<std::int64_t>(samples), rateMilliHz));
 }
 
 void GuiApp::syncCaptureSettings(const gui_session::Session& session, SessionUi& ui) {
@@ -95,7 +92,7 @@ void GuiApp::takeOverDevice(const gui_session::Session& session, SessionUi& ui) 
   if (!session.device.has_value()) {
     return;
   }
-  const host::OpenedDevice* program = router_.openedNow(session.device->driver, session.device->id);
+  const host::OpenedDevice* program = devices_.router().openedNow(session.device->driver, session.device->id);
   if (program == nullptr) {
     return;
   }
@@ -105,6 +102,7 @@ void GuiApp::takeOverDevice(const gui_session::Session& session, SessionUi& ui) 
   if (!read) {
     return;
   }
+  ui.deviceProperties.useDevice(ui.abilities.driverDeviceId());
   const gc::DeviceAbilities::Abilities& capabilities = *read;
   if (!capabilities) {
     ui.capabilities.reset();
@@ -116,24 +114,7 @@ void GuiApp::takeOverDevice(const gui_session::Session& session, SessionUi& ui) 
   ui.capabilitiesProblem.clear();
   const bool otherDevice = ui.settings.has_value();
   ui.settings = ui.settings ? gc::fitToDevice(*ui.settings, *capabilities) : gc::defaultSettings(*capabilities);
-  ui.generatorSwitchOff.clear();
-  gui_properties::DevicePropertiesModel properties(*opened);
-  if (ui.deviceProperties) properties.keepValuesOf(*ui.deviceProperties);
-  ui.deviceProperties = std::move(properties);
-  ui.propertyNumbers.clear();
-  ui.propertyRefusals.clear();
-  gui_properties::StopOutputs stops = gui_properties::everyOutputOf(*opened);
-  if (const auto device = deviceOf(ui); device && !stops.generators.empty()) {
-    stops.panel = session.id;
-    std::vector<std::string> facets;
-    for (const gui_properties::GeneratorSwitchOff& generator : stops.generators) {
-      facets.push_back(generator.facet);
-    }
-    device->queue.stopOutputs(device->opening, std::move(stops));
-    for (const std::string& facet : facets) {
-      sendProperties(ui, facet, ui.deviceProperties->facet(facet)->valuesToSend());
-    }
-  }
+  ui.deviceProperties.takeOver(*opened);
   const std::uint32_t channels = capabilities->num_channels;
   const std::size_t before = ui.channelColors.size();
   ui.channelDefaultColors = gc::defaultChannelColors(channels, capabilities->channel_presets);
@@ -149,7 +130,7 @@ void GuiApp::takeOverDevice(const gui_session::Session& session, SessionUi& ui) 
     ui.channelNames[preset.channel] = preset.name;
   }
   if (otherDevice) {
-    gui_trigger::dropLaneButtonsFrom(ui.trigger, channels, triggerLaneNames(ui));
+    gui_trigger::dropLaneButtonsFrom(ui.edited.trigger, channels, triggerLaneNames(ui));
   }
   logger_.logf(log::LogLevel::info, "capture", "{}: {} channels, rates {}",
                session.name, channels,
@@ -187,98 +168,6 @@ std::string GuiApp::settingsProblemText(const gui_capture::SettingsProblem& prob
   return {};
 }
 
-std::optional<GuiApp::OpenedByPanel> GuiApp::deviceOf(const SessionUi& ui) {
-  const auto key = gui_devices::splitDriverDeviceId(ui.abilities.driverDeviceId());
-  const host::OpenedDevice* opened = key ? router_.opened(key->first, key->second) : nullptr;
-  if (opened == nullptr || !deviceWorker_) {
-    return std::nullopt;
-  }
-  return OpenedByPanel{deviceWorker_->device(key->first, key->second), opened->opening};
-}
-
-void GuiApp::sendProperty(SessionUi& ui, const std::string& facetName, const gui_properties::PropertyValue& value) {
-  sendProperties(ui, facetName, std::vector{value});
-}
-
-void GuiApp::sendProperties(SessionUi& ui, const std::string& facetName,
-                            const std::vector<gui_properties::PropertyValue>& values) {
-  ui.propertyRefusals.erase(facetName);
-  if (const auto device = deviceOf(ui); device && !values.empty()) {
-    device->queue.change(device->opening, facetName, values);
-  }
-}
-
-void GuiApp::changeGenerator(SessionUi& ui, const std::string& facetName, const std::string& label,
-                             gui_properties::StopOutputs stops, std::vector<gui_properties::PropertyValue> values) {
-  const auto device = deviceOf(ui);
-  if (!device) {
-    return;
-  }
-  if (stops.generators.empty()) {
-    sendProperties(ui, facetName, values);
-    return;
-  }
-  const auto panel = std::ranges::find_if(sessionUi_, [&ui](const auto& one) { return &one.second == &ui; });
-  stops.panel = panel == sessionUi_.end() ? 0 : panel->first;
-  stops.what = label;
-  stops.then = std::move(values);
-  device->queue.stopOutputs(device->opening, std::move(stops));
-}
-
-void GuiApp::outputsStopped(std::string_view driverDeviceId, const gui_properties::StopOutputs& answer) {
-  const auto panel = sessionUi_.find(answer.panel);
-  const gui_session::Session* session = sessions_.find(answer.panel);
-  if (panel == sessionUi_.end() || session == nullptr || panel->second.abilities.driverDeviceId() != driverDeviceId ||
-      !panel->second.deviceProperties) {
-    return;
-  }
-  SessionUi& ui = panel->second;
-  if (!answer.what.empty() && !answer.allOff()) {
-    propertyRefused(ui, answer.generators.empty() ? answer.what : answer.generators.front().facet, answer.what,
-                     gui_properties::refusalText(answer));
-  }
-  for (const gui_properties::GeneratorSwitchOff& generator : answer.generators) {
-    if (!answer.what.empty()) {
-      break;
-    }
-    if (!generator.unreadable.empty()) {
-      logger_.logf(log::LogLevel::warning, "capture",
-                   "{}: generator outputs could not be switched off, state unknown: {}", session->name,
-                   generator.unreadable);
-    }
-    for (const gui_properties::OutputLeftUnknown& output : generator.leftUnknown) {
-      logger_.logf(log::LogLevel::warning, "capture",
-                   "{}: generator output {} could not be switched off, state unknown: {}", session->name,
-                   output.output, output.reason);
-    }
-    if (generator.allOff()) {
-      logger_.logf(log::LogLevel::info, "capture", "{}: every generator output switched off ({})", session->name,
-                   generator.outputs);
-    }
-  }
-  if (!answer.allOff()) {
-    ui.propertyNumbers.clear();
-  }
-  gui_properties::takeAnswer(answer, *ui.deviceProperties, ui.generatorSwitchOff);
-}
-
-void GuiApp::switchGeneratorOutputsOff(SessionUi& ui) {
-  const auto device = deviceOf(ui);
-  if (!device || !ui.deviceProperties) {
-    return;
-  }
-  for (const std::string& facetName : ui.deviceProperties->facetNames()) {
-    if (!gui_properties::isGeneratorFacet(facetName)) {
-      continue;
-    }
-    gui_properties::FacetPropertiesModel* model = ui.deviceProperties->facet(facetName);
-    model->resetAllToDefault();
-    if (std::vector<gui_properties::PropertyValue> off = model->valuesToSend(); !off.empty()) {
-      device->queue.leaveOutputsOff(device->opening, facetName, std::move(off));
-    }
-  }
-}
-
 std::expected<acquisition::MemoryCheck, std::string> GuiApp::checkMemory(const gui_capture::CaptureRequest& request,
                                                                         std::uint64_t freedBytes) {
   capture::MemoryBesideCaptures probe(memory_, freedBytes);
@@ -297,19 +186,14 @@ std::expected<acquisition::MemoryCheck, std::string> GuiApp::checkMemory(const g
   return acquisition::checkMemoryBeforeStart(request.request, session, seams);
 }
 
-std::uint64_t GuiApp::steadyNowMs() {
-  return static_cast<std::uint64_t>(
-      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-}
-
 bool GuiApp::deviceStillThere(const gui_session::Session& session) {
   return session.device && session.deviceState == gui_session::DeviceState::Connected &&
-         router_.openedDevice(session.device->driver, session.device->id) != nullptr;
+         devices_.router().openedDevice(session.device->driver, session.device->id) != nullptr;
 }
 
 bool GuiApp::pumpRepeat() {
   bool changed = false;
-  const std::uint64_t now = steadyNowMs();
+  const std::uint64_t now = gui_devices::steadyMs();
   for (auto& [id, ui] : sessionUi_) {
     if (!ui.repeat.on() || ui.run || closeFlow_.leaving() || ui.startFlow.step() == gc::StartFlow::Step::WaitForRoom) {
       continue;
@@ -395,7 +279,7 @@ void GuiApp::pressStart(gui_session::SessionId id, bool repeats, std::optional<s
   if (sessions_.find(id) == nullptr || closeFlow_.leaving()) {
     return;
   }
-  SessionUi& ui = sessionUi_[id];
+  SessionUi& ui = uiOf(id);
   if (ui.startFlow.step() == gc::StartFlow::Step::WaitForRoom) {
     return;
   }
@@ -406,16 +290,15 @@ void GuiApp::pressStart(gui_session::SessionId id, bool repeats, std::optional<s
   if (!sessions_.canStart(id) || startRefusedByTrigger(id, ui)) {
     return;
   }
-  const std::map<std::string, std::vector<ipc::props::PropertyValue>> noProperties;
   auto request = gc::buildCaptureRequest(*ui.settings, *ui.capabilities, hardwareThreads(),
-                                         ui.deviceProperties ? ui.deviceProperties->valuesToSend() : noProperties,
-                                         ui.trigger, triggerWords(ui));
+                                         ui.deviceProperties.valuesToSend(),
+                                         ui.edited.trigger, triggerWords(ui));
   if (!request) {
     ui.startProblem = settingsProblemText(request.error());
     return;
   }
   if (repeats && ui.saveEach && !seriesFile) {
-    askForFile({FileRequest::Kind::RepeatName, id});
+    askWhereToRepeat(id);
     return;
   }
   showNewestNow(id, ui);
@@ -451,7 +334,7 @@ bool GuiApp::saveBeforeStart() {
 
 void GuiApp::endSaveAll(gui_session::SessionId id, SessionUi& ui) {
   ui.filesOfSaveAll.reset();
-  std::erase_if(fileRequests_, [id](const FileRequest& request) { return request.job && request.session == id; });
+  fileDialogs_.dropSavesOf(id);
 }
 
 void GuiApp::cannotStart(gui_session::SessionId id, SessionUi& ui, std::string why) {
@@ -483,7 +366,7 @@ void GuiApp::advanceStartFlow(gui_session::SessionId id, SessionUi& ui) {
     if (!ui.startRoom->check && ui.capabilities && ui.settings) {
       const std::uint64_t allHeld = std::accumulate(held.begin(), held.end(), std::uint64_t{0});
       ui.alternatives = gc::alternativesThatStore(*ui.settings, *ui.capabilities, [&](const gc::CaptureSettings& s) {
-        auto candidate = gc::buildCaptureRequest(s, *ui.capabilities, hardwareThreads(), {}, ui.trigger, triggerWords(ui));
+        auto candidate = gc::buildCaptureRequest(s, *ui.capabilities, hardwareThreads(), {}, ui.edited.trigger, triggerWords(ui));
         return candidate.has_value() && checkMemory(*candidate, allHeld).has_value();
       });
     }
@@ -536,13 +419,13 @@ void GuiApp::letGoShownCapture(SessionUi& ui, const std::string& name) {
 
 bool GuiApp::makeRoomForCapture(gui_session::SessionId id, SessionUi& ui) {
   const gui_session::Session* session = sessions_.find(id);
-  if (session == nullptr || !session->device || !ui.startRequest || !deviceWorker_) {
+  if (session == nullptr || !session->device || !ui.startRequest || devices_.worker() == nullptr) {
     return false;
   }
   if (ui.repeat.on()) {
     sessions_.endCapture(id);
   }
-  const ipc::DeviceInfo* opened = router_.openedDevice(session->device->driver, session->device->id);
+  const ipc::DeviceInfo* opened = devices_.router().openedDevice(session->device->driver, session->device->id);
   if (opened == nullptr || !sessions_.startCapture(id)) {
     cannotStart(id, ui, deviceNotReadyText(id));
     return false;
@@ -566,11 +449,11 @@ void GuiApp::launchCapture(gui_session::SessionId id, SessionUi& ui,
                            std::shared_ptr<capture::CaptureMemory> memory,
                            std::optional<acquisition::MemoryPromise> promised) {
   const gui_session::Session* session = sessions_.find(id);
-  if (session == nullptr || !session->device || !ui.startRequest || !deviceWorker_) {
+  if (session == nullptr || !session->device || !ui.startRequest || devices_.worker() == nullptr) {
     return;
   }
   const std::string name = session->name;
-  const host::OpenedDevice* opened = router_.opened(session->device->driver, session->device->id);
+  const host::OpenedDevice* opened = devices_.router().opened(session->device->driver, session->device->id);
   if (opened == nullptr) {
     sessions_.endCapture(id);
     cannotStart(id, ui, deviceNotReadyText(id));
@@ -617,7 +500,7 @@ void GuiApp::launchCapture(gui_session::SessionId id, SessionUi& ui,
   logger_.logf(log::LogLevel::info, "capture", "{}: capture {} started on {}: {} channel(s) at {}, {} samples{}", name,
                run, driverDeviceId, setup.request.deviceChannels.size(), display_text::formatFrequency(r.sample_rate_milli_hz),
                display_text::withThousands(setup.request.requestedSamples), r.trigger ? ", triggered" : "");
-  ui.run = deviceWorker_->capture(driver, deviceId, opened->opening, std::move(setup), ui.slot);
+  ui.run = devices_.worker()->capture(driver, deviceId, opened->opening, std::move(setup), ui.slot);
 }
 
 bool GuiApp::canStop(gui_session::SessionId id) const {
@@ -626,7 +509,7 @@ bool GuiApp::canStop(gui_session::SessionId id) const {
 }
 
 void GuiApp::pressStop(gui_session::SessionId id) {
-  SessionUi& ui = sessionUi_[id];
+  SessionUi& ui = uiOf(id);
   if (ui.repeat.on()) {
     ui.repeat.stop();
     const gui_session::Session* session = sessions_.find(id);
@@ -713,7 +596,7 @@ void GuiApp::captureFinished(std::uint64_t run, const std::expected<acquisition:
       entry.capture = outcome;
       entry.deviceChannels = ui->running ? ui->running->deviceChannels : std::vector<std::uint32_t>{};
       if (session != nullptr && session->device) {
-        if (const ipc::DeviceInfo* opened = router_.openedDevice(session->device->driver, session->device->id)) {
+        if (const ipc::DeviceInfo* opened = devices_.router().openedDevice(session->device->driver, session->device->id)) {
           entry.deviceProperties = saved_properties::savedDeviceProperties(outcome.sentProperties, *opened);
         }
       }
@@ -741,7 +624,7 @@ void GuiApp::captureFinished(std::uint64_t run, const std::expected<acquisition:
   if (!runKept && ui->capture.endedEmpty()) {
     ui->repeat.stoppedEmpty();
   } else {
-    ui->repeat.finished(outcome.kind, session == nullptr || !deviceStillThere(*session), steadyNowMs());
+    ui->repeat.finished(outcome.kind, session == nullptr || !deviceStillThere(*session), gui_devices::steadyMs());
   }
   if (const gc::HistoryEntry* entry = keptNumber ? ui->history.find(*keptNumber) : nullptr;
       entry != nullptr && ui->filesOfSeries) {
@@ -885,7 +768,7 @@ void GuiApp::rateCombo(SessionUi& ui, const char* id) {
         settings.sampleRateMilliHz = choice.milliHz;
       }
       if (!choice.allowed && ceiling) {
-        tooltipAnyway(rateNotOfferedText(*ceiling).c_str());
+        tooltip(rateNotOfferedText(*ceiling).c_str());
       }
       if (isSelected) {
         ImGui::SetItemDefaultFocus();
@@ -893,7 +776,7 @@ void GuiApp::rateCombo(SessionUi& ui, const char* id) {
     }
     ImGui::EndCombo();
   }
-  tooltipAnyway(tr("Sample rate"));
+  tooltip(tr("Sample rate"));
 }
 
 void GuiApp::lengthCombo(SessionUi& ui, const char* id) {
@@ -916,10 +799,10 @@ void GuiApp::lengthCombo(SessionUi& ui, const char* id) {
       settings.lengthSamples = samples;
     });
   };
-  field.draw("##length_text", display_text::withThousands(settings.lengthSamples), errorTextColor(darkInUse()), take);
+  field.draw("##length_text", display_text::withThousands(settings.lengthSamples), errorTextColor(look_.dark()), take);
   const ImVec2 fieldMin = ImGui::GetItemRectMin();
   const ImVec2 fieldMax = ImGui::GetItemRectMax();
-  tooltipAnyway(tr("Samples to capture: choose from list, or type count (1.5M) or time at sample rate (2 s, 50 ms)"));
+  tooltip(tr("Samples to capture: choose from list, or type count (1.5M) or time at sample rate (2 s, 50 ms)"));
   if (!field.editing() && field.refusal().empty() && settings.sampleRateMilliHz != 0) {
     const float numberEnd = fieldMin.x + style.FramePadding.x + ImGui::CalcTextSize(field.text()).x;
     for (const std::string& duration : {durationText(settings.lengthSamples, settings.sampleRateMilliHz),
@@ -1148,7 +1031,7 @@ std::string GuiApp::captureStatusText(gui_session::SessionId id) const {
   const auto ui = sessionUi_.find(id);
   if (ui == sessionUi_.end()) return {};
   const StatusText status = statusOf(ui->second.capture, ui->second.repeat, ui->second.repeatFailure,
-                                     ui->second.history.fileBeingWritten(), steadyNowMs(), ui->second.decodersWait);
+                                     ui->second.history.fileBeingWritten(), gui_devices::steadyMs(), ui->second.decodersWait);
   return withCounts(status, ui->second.capture, ui->second.armedCounts.statusLine(currentTranslator())).text;
 }
 
@@ -1159,9 +1042,9 @@ std::optional<std::size_t> GuiApp::waitsAtStep(const SessionUi& ui) {
 }
 
 void GuiApp::drawCaptureStatus(SessionUi& ui) {
-  ui.armedCounts.keepFor(ui.trigger.row);
+  ui.armedCounts.keepFor(ui.edited.trigger.row);
   const StatusText status = withCounts(
-    statusOf(ui.capture, ui.repeat, ui.repeatFailure, ui.history.fileBeingWritten(), steadyNowMs(), ui.decodersWait), ui.capture,
+    statusOf(ui.capture, ui.repeat, ui.repeatFailure, ui.history.fileBeingWritten(), gui_devices::steadyMs(), ui.decodersWait), ui.capture,
     ui.armedCounts.statusLine(currentTranslator()));
   if (status.text.empty()) {
     return;
@@ -1169,14 +1052,14 @@ void GuiApp::drawCaptureStatus(SessionUi& ui) {
   ImGui::SameLine(0, ImGui::GetStyle().ItemSpacing.x * 3);
   ImGui::AlignTextToFramePadding();
   if (status.problem) {
-    ImGui::PushStyleColor(ImGuiCol_Text, errorTextColor(darkInUse()));
+    ImGui::PushStyleColor(ImGuiCol_Text, errorTextColor(look_.dark()));
   }
   drawFittedText(status.text);
   if (status.problem) {
     ImGui::PopStyleColor();
   }
   const std::string tip = status.tip.empty() ? status.text : std::format("{}\n{}", status.text, status.tip);
-  tooltipAnyway(tip.c_str());
+  tooltip(tip.c_str());
 }
 
 std::vector<gc::ClosingPanel> GuiApp::closingPanels() const {
@@ -1187,15 +1070,15 @@ std::vector<gc::ClosingPanel> GuiApp::closingPanels() const {
     panel.name = session.name;
     if (const auto ui = sessionUi_.find(session.id); ui != sessionUi_.end()) {
       panel.unsaved = unsavedCount(ui->second);
-      panel.saving = savesFile(ui->second) || savesTrigger(session.id, ui->second);
+      panel.saving = savesFile(ui->second) || savedTriggers_.saves(session.id);
       panel.running = ui->second.capture.running();
-      if (gui_trigger::losesWork(ui->second.trigger, ui->second.triggerHome)) {
-        panel.trigger = ui->second.trigger.name;
+      if (gui_trigger::losesWork(ui->second.edited.trigger, ui->second.edited.home)) {
+        panel.trigger = ui->second.edited.trigger.name;
       }
       gui_prefs::SessionPanelState now;
       storeTrigger(ui->second, now);
       panel.triggerComesBack =
-        session.openedFrom.empty() && gui_prefs::bringsTriggerBack(preferencesInFile_, session.name, now.trigger);
+        session.openedFrom.empty() && gui_prefs::bringsTriggerBack(settings_.inFile(), session.name, now.trigger);
     }
     panel.running = panel.running || !sessions_.canClose(session.id);
     panels.push_back(std::move(panel));
@@ -1237,11 +1120,9 @@ void GuiApp::requestAppEnd() {
     return;
   }
   logger_.log(log::LogLevel::info, "gui", "End without questions: captures not saved are lost");
-  fileRequests_.clear();
-  for (const ReplaceQuestion& question : std::exchange(replaceQuestions_, {})) {
-    question.answered(false);
-  }
-  triggerQuestions_.clear();
+  fileDialogs_.drop();
+  replaceQuestions_.refuseFromNowOn();
+  savedTriggers_.dropQuestions();
   closeFlow_.requestAppEnd();
   advanceCloseFlow();
 }
@@ -1250,8 +1131,8 @@ std::string GuiApp::shownNameOf(const gui_devices::DeviceName& device) const {
   if (device.deviceId.empty()) {
     return tr("drivers");
   }
-  for (const ipc::DeviceInfo* known : {router_.openedDevice(device.driver, device.deviceId),
-                                       router_.catalog().find(device.driver, device.deviceId)}) {
+  for (const ipc::DeviceInfo* known : {devices_.router().openedDevice(device.driver, device.deviceId),
+                                       devices_.catalog().find(device.driver, device.deviceId)}) {
     if (known != nullptr && !known->name.empty()) {
       return known->name;
     }
@@ -1262,17 +1143,17 @@ std::string GuiApp::shownNameOf(const gui_devices::DeviceName& device) const {
 std::vector<gc::StillGoing> GuiApp::stillGoing() const {
   using Kind = gc::StillGoing::Kind;
   std::vector<gc::StillGoing> going;
-  if (storesAnswered_ != storesAsked_ && !settingsGivenUp_) {
-    going.push_back({Kind::Settings, display_text::pathText(preferencesStore_->path().filename())});
+  if (std::optional<std::string> settings = settings_.fileBeingWritten()) {
+    going.push_back({Kind::Settings, std::move(*settings)});
   }
   for (std::string& file : fileWorker_->writes()) {
     going.push_back({Kind::File, std::move(file)});
   }
-  if (deviceWorker_) {
-    if (const auto device = deviceWorker_->writesFirmware()) {
+  if (const gui_devices::DeviceWorker* const worker = devices_.worker()) {
+    if (const auto device = worker->writesFirmware()) {
       going.push_back({Kind::Firmware, shownNameOf(*device)});
     }
-    for (const gui_devices::DeviceName& device : deviceWorker_->stillEnding()) {
+    for (const gui_devices::DeviceName& device : worker->stillEnding()) {
       going.push_back({Kind::Device, shownNameOf(device)});
     }
   }
@@ -1286,16 +1167,16 @@ void GuiApp::endRunsAndOutputsWhileDevicesAreOpen() {
   for (auto& [id, ui] : sessionUi_) {
     ui.startFlow.reset();
     ui.run = {};
-    switchGeneratorOutputsOff(ui);
+    ui.deviceProperties.leaveOutputsOff();
   }
 }
 
 void GuiApp::endPrograms() {
   savePreferencesNow();
   endRunsAndOutputsWhileDevicesAreOpen();
-  closeFirmwareWindow();
-  if (deviceWorker_) {
-    deviceWorker_->end();
+  firmware_.close();
+  if (devices_.worker() != nullptr) {
+    devices_.worker()->end();
   }
   if (decoderWorker_) {
     decoderWorker_->end();
@@ -1303,7 +1184,8 @@ void GuiApp::endPrograms() {
 }
 
 bool GuiApp::tellsSettingsNotStored() const {
-  return notStoredMessage_ && std::ranges::contains(messages_, *notStoredMessage_, &Message::number);
+  const std::optional<std::uint64_t> message = settings_.messageThatTheyAreNotStored();
+  return message && messages_.isUnread(*message);
 }
 
 bool GuiApp::advanceCloseFlow() {
@@ -1317,7 +1199,7 @@ bool GuiApp::advanceCloseFlow() {
     const bool app = closeFlow_.closingApp();
     const std::optional<gc::StillGoing> shownBefore = closeFlow_.shownWait();
     const bool offeredBefore = closeFlow_.offersToLeaveWithoutWaiting();
-    const gc::CloseFlow::Action action = closeFlow_.next(closingPanels(), stillGoing(), steadyNowMs());
+    const gc::CloseFlow::Action action = closeFlow_.next(closingPanels(), stillGoing(), gui_devices::steadyMs());
     changed = changed || closeFlow_.shownWait() != shownBefore || closeFlow_.offersToLeaveWithoutWaiting() != offeredBefore;
     if (action != lastCloseAction_) {
       changed = true;
@@ -1336,7 +1218,7 @@ bool GuiApp::advanceCloseFlow() {
       continue;
     }
     case Kind::SaveTrigger:
-      saveTriggerOf(action.panel, std::nullopt);
+      savedTriggers_.save(action.panel);
       continue;
     case Kind::ClosePanel:
       closeSession(action.panel);
@@ -1346,7 +1228,7 @@ bool GuiApp::advanceCloseFlow() {
       endPrograms();
       continue;
     case Kind::EndNow:
-      deviceWorker_->endNow();
+      devices_.worker()->endNow();
       continue;
     case Kind::CloseApp:
       closeConfirmed_ = true;

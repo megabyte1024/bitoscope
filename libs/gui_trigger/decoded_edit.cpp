@@ -14,8 +14,8 @@
 #include "edit_row.h"
 #include "item_matcher.h"
 #include "item_text.h"
-#include "numbers_as_text.h"
 #include "step_access.h"
+#include "typed_numbers.h"
 
 namespace bitoscope::gui_trigger {
 
@@ -180,7 +180,7 @@ NumberEntry withRule(NumberEntry limits, ValueRule rule) {
 }
 
 std::expected<int64_t, std::string> parseNumber(std::string_view typed) {
-  const auto number = display_text::readWholeNumber(typed, "number", display_text::WrittenAs::AnyBase);
+  const auto number = typed_text::readWholeNumber(typed, "number", typed_text::WrittenAs::AnyBase);
   if (!number) return std::unexpected(number.error());
   const uint64_t most = static_cast<uint64_t>(kMost) + (number->negative ? 1 : 0);
   if (!number->magnitude || *number->magnitude > most) {

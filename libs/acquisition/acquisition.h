@@ -63,10 +63,12 @@ struct AcquisitionTestLimits {
   std::optional<std::chrono::milliseconds> block_wait{};
 };
 
+uint64_t steadyMs();
+
 struct AcquisitionSeams {
   bitoscope::capture::MemoryProbe& probe;
   bitoscope::capture::BlockSource& blocks;
-  std::function<uint64_t()> now_ms{};
+  std::function<uint64_t()> now_ms = steadyMs;
   std::function<void(uint64_t)> sleep_ms{};
   std::stop_token abandon{};
   std::stop_token stop{};
@@ -194,35 +196,5 @@ std::expected<SessionResult, std::string> acquireSession(std::span<const Session
 
 std::expected<AcquireResult, std::string> acquire(const SessionDevice& device, const SessionRequest& session,
                                                   const AcquisitionSeams& seams, AcquisitionEvents& events);
-
-std::string formatCaptureId(uint64_t id);
-
-namespace detail {
-
-struct TriggerTimeout {
-  uint64_t seconds = 0;
-  std::string_view setting;
-};
-
-std::string describeEnd(bitoscope::capture::CaptureStatus end, uint64_t inactivity_timeout_ms,
-                        std::optional<TriggerTimeout> trigger_timeout = std::nullopt,
-                        const std::optional<std::string>& unanswered = std::nullopt,
-                        const std::optional<std::string>& told_after_end = std::nullopt);
-
-std::string describeEarlyEnd(const bitoscope::capture::CaptureSummary& summary,
-                             const bitoscope::capture::CapturePlan& plan, uint64_t inactivity_timeout_ms,
-                             std::optional<TriggerTimeout> trigger_timeout = std::nullopt,
-                             const std::optional<std::string>& unanswered = std::nullopt,
-                             const std::optional<std::string>& told_after_end = std::nullopt);
-
-std::optional<std::string> describeUntriggeredMemory(uint64_t samples_floor,
-                                                     const bitoscope::capture::CapturePlan& plan,
-                                                     bool taken_as_it_grows = false);
-
-std::expected<bitoscope::capture::Shortfall, std::string> describeShortfall(
-    const bitoscope::capture::CaptureSummary& summary, const bitoscope::capture::CaptureSession& capture,
-    const std::optional<bitoscope::trigger::TriggerRequest>& trigger);
-
-}
 
 }

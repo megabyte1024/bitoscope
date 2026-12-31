@@ -10,8 +10,6 @@ find_package(Threads REQUIRED)
 
 target_include_directories(bitoscope_hdf5_writer PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/libs/core
-    ${CMAKE_SOURCE_DIR}/libs/sample_chunks
 )
 
 target_link_libraries(bitoscope_hdf5_writer

@@ -107,12 +107,17 @@ struct Limit {
   }
 }
 
+struct AllowedValue {
+  value @0 :Text;
+  display @1 :Text;
+}
+
 struct OptionSpec {
   name @0 :Text;
   description @1 :Text;
   type @2 :OptionType;
   defaultValue @3 :Text;
-  allowedValues @4 :List(Text);
+  allowedValues @4 :List(AllowedValue);
   min @5 :Limit;
   max @6 :Limit;
   unsupportedValues @7 :List(Text);

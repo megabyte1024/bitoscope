@@ -6,8 +6,9 @@ add_library(bitoscope_decoder_c_sdk STATIC
     src/decode_api.cpp
     src/decode_cpp_api.cpp
     src/decode_input.cpp
-    src/decode_job.cpp
+    src/prepared_job.cpp
     src/declared_ids.cpp
+    src/decoder_events.cpp
     src/decoder_plugin.cpp
     src/decoder_runtime.cpp
     src/decoder_test_run.cpp

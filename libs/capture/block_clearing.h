@@ -13,6 +13,8 @@ namespace bitoscope::capture {
 
 inline constexpr uint64_t kClearingPieceBytes = 2ULL << 20;
 
+uint32_t defaultClearingWorkers(uint32_t hardware_threads);
+
 class ClearingThreads {
  public:
   virtual ~ClearingThreads() = default;

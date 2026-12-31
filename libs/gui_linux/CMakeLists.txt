@@ -5,6 +5,8 @@ add_library(bitoscope_gui_linux STATIC
     color_scheme.h
     color_scheme_state.cpp
     color_scheme_state.h
+    config_text.cpp
+    config_text.h
     cursor_theme.cpp
     cursor_theme.h
     deferred_releases.cpp

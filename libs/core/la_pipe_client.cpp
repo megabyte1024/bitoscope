@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "channel_mask.h"
+#include "host_la_acquisition.h"
 #include "numbers_as_text.h"
 
 namespace bitoscope::host::pipe {
@@ -76,11 +77,7 @@ std::expected<void, std::string> LaAcquisitionClient::start(const CaptureRequest
 std::expected<void, std::string> LaAcquisitionClient::stop() { return send(ipc::la::StopCapture{}); }
 
 std::expected<void, std::string> LaAcquisitionClient::send(const ipc::la::LaAcquisitionCommand& command) {
-  auto payload = ipc::la::encodeCommand(command);
-  if (!payload) return std::unexpected(std::format("could not encode la.acquisition command: {}", payload.error()));
-  auto answer = client_.call(std::string_view(reinterpret_cast<const char*>(payload->data()), payload->size()));
-  if (!answer) return std::unexpected(answer.error());
-  return {};
+  return client_.send(ipc::la::encodeCommand(command)).transform([](const std::string&) {});
 }
 
 }

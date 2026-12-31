@@ -20,8 +20,8 @@
 #include <text_field.h>
 
 #include "drawn_parts.h"
-#include "theme.h"
 #include "tr.h"
+#include "window_style.h"
 
 namespace bitoscope::gui {
 

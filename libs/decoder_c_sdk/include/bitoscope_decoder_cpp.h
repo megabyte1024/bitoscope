@@ -753,12 +753,19 @@ struct DecoderInput {
   std::string display{};
 };
 
+struct AllowedValue {
+  std::string value{};
+  std::string display{};
+  AllowedValue(const char* typed);
+  AllowedValue(std::string typed, std::string shown = {});
+};
+
 struct DecoderOption {
   std::string name{};
   std::string description{};
   OptionType type = OptionType::string;
   std::string defaultValue{};
-  std::vector<std::string> allowedValues{};  // IMPLEMENT: empty: any
+  std::vector<AllowedValue> allowedValues{};  // IMPLEMENT: empty: any
   std::optional<int64_t> min{};              // IMPLEMENT: an integer option's limits, inclusive
   std::optional<int64_t> max{};
   std::vector<std::string> unsupportedValues{};

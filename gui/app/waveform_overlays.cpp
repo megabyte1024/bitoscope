@@ -17,7 +17,8 @@
 #include <string>
 #include <utility>
 
-#include "theme.h"
+#include "measured_text.h"
+#include "window_style.h"
 
 namespace bitoscope::gui {
 
@@ -175,8 +176,8 @@ void GuiApp::WaveformOverlays::drawDimensions(const wv::PulseMeasurement& pulse,
     dimensionLine(draw, from, to, y, color, label, frame_.pixels.lineWidth(), frame_.places.tracesLeft,
                   frame_.places.tracesRight);
   };
-  dimension(start, mid, highY, display_text::formatTimePs(pulse.pointerHalfPicoseconds));
-  dimension(start, end, periodY, display_text::formatTimePs(pulse.periodPicoseconds));
+  dimension(start, mid, highY, measured_text::formatTimePs(pulse.pointerHalfPicoseconds));
+  dimension(start, end, periodY, measured_text::formatTimePs(pulse.periodPicoseconds));
 }
 
 }

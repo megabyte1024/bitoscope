@@ -22,7 +22,7 @@ using bitoscope::capture::CaptureStatus;
 using bitoscope::capture::KeptSamples;
 
 std::expected<std::unique_ptr<RingPump>, std::string> RingPump::start(
-    br::BulkRing& ring, std::shared_ptr<bitoscope::capture::CaptureSession> session,
+    br::RingConsumer& ring, std::shared_ptr<bitoscope::capture::CaptureSession> session,
     RingPumpConfig config) {
   if (!session) return std::unexpected(std::string("ring pump needs capture session"));
   std::unique_ptr<RingPump> pump;
@@ -39,7 +39,7 @@ std::expected<std::unique_ptr<RingPump>, std::string> RingPump::start(
   return pump;
 }
 
-RingPump::RingPump(br::BulkRing& ring, std::shared_ptr<bitoscope::capture::CaptureSession> session,
+RingPump::RingPump(br::RingConsumer& ring, std::shared_ptr<bitoscope::capture::CaptureSession> session,
                    RingPumpConfig config)
     : ring_(ring), session_(std::move(session)), config_(std::move(config)) {}
 

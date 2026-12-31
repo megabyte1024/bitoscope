@@ -127,7 +127,12 @@ void build(w::DecoderInfo::Builder out, const DecoderInfo& in) {
       option.setType(static_cast<w::OptionType>(static_cast<uint16_t>(o.type)));
       if (!o.defaultValue.empty()) option.setDefaultValue(asText(o.defaultValue));
       if (!o.allowedValues.empty()) {
-        buildTexts(option.initAllowedValues(static_cast<unsigned>(o.allowedValues.size())), o.allowedValues);
+        auto values = option.initAllowedValues(static_cast<unsigned>(o.allowedValues.size()));
+        for (unsigned k = 0; k < values.size(); ++k) {
+          const AllowedValue& v = o.allowedValues[k];
+          if (!v.value.empty()) values[k].setValue(asText(v.value));
+          if (!v.display.empty()) values[k].setDisplay(asText(v.display));
+        }
       }
       build(option.initMin(), o.min);
       build(option.initMax(), o.max);
@@ -335,7 +340,9 @@ std::optional<DecodeError> read(w::DecoderInfo::Reader in, DecoderInfo& out) {
       return missing(std::format("option '{}' of decoder '{}' has no type", option.name, out.name));
     }
     option.defaultValue = toString(o.getDefaultValue());
-    option.allowedValues = readTexts(o.getAllowedValues());
+    for (w::AllowedValue::Reader v : o.getAllowedValues()) {
+      option.allowedValues.push_back({toString(v.getValue()), toString(v.getDisplay())});
+    }
     option.min = read(o.getMin());
     option.max = read(o.getMax());
     option.unsupportedValues = readTexts(o.getUnsupportedValues());

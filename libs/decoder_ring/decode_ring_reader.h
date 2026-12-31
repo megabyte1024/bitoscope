@@ -10,7 +10,8 @@
 #include <string>
 #include <string_view>
 
-#include "bulk_ring.h"
+#include "attached_ring.h"
+#include "ring_consumer.h"
 
 namespace bitoscope::plugin_ring {
 
@@ -54,17 +55,11 @@ class DecodeRingReader {
                                                            uint32_t num_channels,
                                                            bitoscope::bulk_ring::Timing timing = {});
 
-  DecodeRingReader(DecodeRingReader&& other) noexcept;
-  DecodeRingReader& operator=(DecodeRingReader&& other) noexcept;
-  DecodeRingReader(const DecodeRingReader&) = delete;
-  DecodeRingReader& operator=(const DecodeRingReader&) = delete;
-  ~DecodeRingReader();
-
   const std::string& name() const { return ring_.name(); }
   uint64_t jobId() const { return ring_.captureId(); }
   uint32_t numChannels() const { return num_channels_; }
   uint64_t nextSample() const { return next_sample_; }
-  const bitoscope::bulk_ring::BulkRing& ring() const { return ring_; }
+  const bitoscope::bulk_ring::RingConsumer& ring() const { return ring_; }
 
   DecodeRead next(uint64_t deadline_ms);
 
@@ -77,14 +72,13 @@ class DecodeRingReader {
   uint32_t slotCount() const { return ring_.slotCount(); }
   void heartbeat() { ring_.heartbeat(); }
 
-  void close();
+  void close() { ring_.close(); }
 
  private:
-  DecodeRingReader(bitoscope::bulk_ring::BulkRing ring, uint32_t num_channels);
+  DecodeRingReader(bitoscope::bulk_ring::AttachedRing ring, uint32_t num_channels);
   DecodeRead fetch(uint64_t deadline_ms);
 
-  bitoscope::bulk_ring::BulkRing ring_;
-  bool live_ = true;
+  bitoscope::bulk_ring::RingConsumer ring_;
   uint32_t num_channels_ = 0;
   uint64_t next_sample_ = 0;
   bool held_ = false;

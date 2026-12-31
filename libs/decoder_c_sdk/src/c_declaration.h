@@ -23,7 +23,8 @@ class CDeclaration {
  private:
   plugin::DecoderDeclaration declaration_;
   std::vector<bitoscope_decoder_channel> channels_;
-  std::vector<std::vector<const char*>> optionTexts_;
+  std::vector<std::vector<bitoscope_allowed_value>> allowedValues_;
+  std::vector<std::vector<const char*>> unsupportedValues_;
   std::vector<bitoscope_decoder_option> options_;
   std::vector<const char*> unsupportedOptions_;
   std::vector<const char*> protocols_;

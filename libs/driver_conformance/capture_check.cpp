@@ -168,11 +168,6 @@ class Captures {
     bitoscope::capture::SystemMemoryProbe probe;
     bitoscope::capture::SystemBlockSource blocks;
     acquisition::AcquisitionSeams seams{probe, blocks};
-    seams.now_ms = [] {
-      return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                       std::chrono::steady_clock::now().time_since_epoch())
-                                       .count());
-    };
     if (options_.inactivityTimeoutMsForTest) seams.inactivity_timeout_ms = *options_.inactivityTimeoutMsForTest;
     seams.abandon = options_.end;
     std::shared_ptr<bitoscope::capture::CaptureSession> session;

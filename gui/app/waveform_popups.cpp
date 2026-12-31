@@ -68,7 +68,7 @@ GuiApp::WaveformPopups::WaveformPopups(GuiApp& app, gui_session::SessionId sessi
       popupOwner_{sessionId},
       ui_(ui),
       waveform_(*ui.waveform),
-      dark_(app.darkInUse()) {}
+      dark_(app.look_.dark()) {}
 
 void GuiApp::WaveformPopups::draw() {
   drawPinMenu();

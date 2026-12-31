@@ -17,6 +17,7 @@
 #include <utility>
 #include <variant>
 
+#include "host_messages.h"
 #include "ipc_frame.h"
 #include "ipc_protocol_version.h"
 
@@ -198,7 +199,7 @@ ListRun runList(const ConformanceOptions& options, const std::string& label) {
     run.problems.push_back(std::format("{} output broke off: {}", label, first.error().message));
   } else if (!first->has_value()) {
     run.problems.push_back(std::format("{} wrote no device list", label));
-  } else if (auto envelope = ipc::decodeEnvelope(**first); !envelope) {
+  } else if (auto envelope = ipc::decodePluginMessage(**first); !envelope) {
     run.problems.push_back(std::format("{} wrote message that does not decode: {}", label, envelope.error().message));
   } else if (auto* list = std::get_if<ipc::DeviceList>(&envelope->body); list == nullptr) {
     run.problems.push_back(std::format("{} wrote something other than device list", label));
@@ -246,11 +247,11 @@ DeviceRun runDevice(const ConformanceOptions& options, const std::string& device
   };
 
   const ipc::Handshake offer{ipc::kProtocolMajor, ipc::kProtocolMajor, ipc::kProtocolMinor, {}};
-  auto bytes = ipc::encodeEnvelope(ipc::Envelope{kHandshakeRequest, offer});
-  if (!bytes) {
-    run.problems.push_back(std::format("{}: handshake could not be encoded: {}", who, bytes.error()));
+  auto frame = ipc::encodeFrame(ipc::HostMessage{kHandshakeRequest, offer});
+  if (!frame) {
+    run.problems.push_back(std::format("{}: handshake could not be encoded: {}", who, frame.error()));
     endHandshake();
-  } else if (auto wrote = host::writeFrame(process, *bytes, Clock::now() + options.timeout); !wrote) {
+  } else if (auto wrote = host::writeFrame(process, *frame, Clock::now() + options.timeout); !wrote) {
     run.problems.push_back(std::format("{}: handshake could not be sent: {}", who, wrote.error().message));
     endHandshake();
   }
@@ -263,7 +264,7 @@ DeviceRun runDevice(const ConformanceOptions& options, const std::string& device
       break;
     }
     if (!frame->has_value()) break;
-    auto envelope = ipc::decodeEnvelope(**frame);
+    auto envelope = ipc::decodePluginMessage(**frame);
     if (!envelope) {
       run.problems.push_back(std::format("{} wrote message that does not decode: {}", who, envelope.error().message));
       continue;

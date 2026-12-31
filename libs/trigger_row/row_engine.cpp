@@ -10,6 +10,7 @@
 #include <new>
 #include <utility>
 
+#include "measured_text.h"
 #include "mul_div.h"
 #include "numbers_as_text.h"
 
@@ -269,7 +270,7 @@ Problem RowEngine::slowestIsBehind(uint64_t samples) const {
   const auto lag =
       static_cast<int64_t>(fixed_math::mulDivFloor(samples, kPicosecondsPerSecondTimesMilli, row_.rateMilliHz));
   return {std::nullopt, std::format("decoder '{}' is {} behind: use lower sample rate or trigger without it",
-                                    lanes_.slowestName(), display_text::formatTimePs(lag))};
+                                    lanes_.slowestName(), measured_text::formatTimePs(lag))};
 }
 
 RowEngine::Found RowEngine::scanWindow(Lines lines, uint64_t samples) {

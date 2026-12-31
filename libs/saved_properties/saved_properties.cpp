@@ -13,6 +13,7 @@
 
 #include "device_properties.h"
 #include "ipc_la_acquisition.h"
+#include "property_text.h"
 
 namespace bitoscope::saved_properties {
 
@@ -81,7 +82,7 @@ std::vector<capture::SavedProperty> savedDeviceProperties(std::span<const props:
         if (!def.has_value()) continue;
         value = std::move(*def);
       }
-      auto formatted = device_properties::formatValue(property, value);
+      auto formatted = property_text::formatValue(property, value);
       if (!formatted.has_value()) continue;
       auto exact = exactValue(property, value);
       if (!exact.has_value()) continue;

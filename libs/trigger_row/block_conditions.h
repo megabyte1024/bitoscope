@@ -55,10 +55,14 @@ class BlockConditions {
   };
   using Definition = std::variant<Tests, Both, Change>;
 
+  static constexpr size_t kNeverAcrossPages = sizeof(BlockWords);
+  static_assert(words::kSmallestPageBytes % kNeverAcrossPages == 0,
+                "block of words that crosses page boundary takes twice as long to fill");
+
   struct Entry {
     Definition definition;
     bool ready = false;
-    BlockWords words{};
+    alignas(kNeverAcrossPages) BlockWords words{};
   };
 
   ConditionId add(Definition definition);

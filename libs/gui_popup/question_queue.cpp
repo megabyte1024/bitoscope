@@ -35,12 +35,12 @@ void QuestionQueue::closeShown() {
   popup_ = 0;
 }
 
-void QuestionQueue::draw(std::span<const Question> wanted) {
+void QuestionQueue::draw(std::span<const Question> wanted, float width) {
   const Question* const turn = turnOf(wanted);
   const std::string key = turn != nullptr ? turn->key : std::string();
   if (std::exchange(shown_, key) != key) closeShown();
   if (turn == nullptr) return;
-  turn->draw();
+  questionBox(turn->title.c_str(), width, turn->content);
   popup_ = popupOverCaller();
 }
 

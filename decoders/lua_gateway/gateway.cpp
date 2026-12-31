@@ -36,14 +36,8 @@ namespace {
 
 constexpr const char* kGatewayVersion = "0.6.0";
 
-struct Abbreviation {
-  std::string upper;
-  std::string shown;
-  bool alsoWord = false;
-};
 struct Declaration {
   plugin::DecoderDeclaration decoder;
-  std::vector<Abbreviation> abbreviations;
   bool hasCheck = false;
   bool hasLookAhead = false;
   bool hasLate = false;
@@ -120,15 +114,19 @@ std::vector<std::string> stringList(lua_State* L, int index, const char* key) {
   return out;
 }
 
+std::vector<plugin::AllowedValue> allowedValues(lua_State* L, int index) {
+  std::vector<plugin::AllowedValue> out;
+  eachOf(L, index, "allowed_values", [&](lua_State* S) {
+    out.emplace_back(stringField(S, -1, "value"), stringField(S, -1, "display"));
+  });
+  return out;
+}
+
 Declaration readDeclaration(lua_State* L, int index) {
   Declaration out;
   plugin::DecoderDeclaration& d = out.decoder;
   d.name = stringField(L, index, "name");
   d.display = stringField(L, index, "display");
-  eachOf(L, index, "abbreviations", [&](lua_State* S) {
-    out.abbreviations.push_back({stringField(S, -1, "upper"), stringField(S, -1, "shown"),
-                                 boolField(S, -1, "also_word")});
-  });
   d.version = stringField(L, index, "version");
   eachOf(L, index, "channels", [&](lua_State* S) {
     d.channels.push_back({.name = stringField(S, -1, "name"),
@@ -142,7 +140,7 @@ Declaration readDeclaration(lua_State* L, int index) {
                          .type = stringField(S, -1, "type") == "integer" ? plugin::OptionType::integer
                                                                        : plugin::OptionType::string,
                          .defaultValue = stringField(S, -1, "default_value"),
-                         .allowedValues = stringList(S, -1, "allowed_values"),
+                         .allowedValues = allowedValues(S, -1),
                          .min = numberField(S, -1, "min"),
                          .max = numberField(S, -1, "max"),
                          .unsupportedValues = stringList(S, -1, "unsupported_values"),
@@ -631,10 +629,6 @@ int Gateway::list(void* user, bitoscope_decoders* decoders) {
       return BITOSCOPE_ERROR;
     }
     for (const auto& script : gateway->scripts_) {
-      for (const Abbreviation& a : script->decl.abbreviations) {
-        (void)bitoscope_add_abbreviation(a.upper.c_str(), a.shown.empty() ? nullptr : a.shown.c_str(),
-                                         a.alsoWord ? 1 : 0);
-      }
       const plugin_c_sdk::CDeclaration decoder(script->decl.decoder, &decodeFn, &checkFn, script.get());
       if (bitoscope_add_decoder(decoders, decoder.get()) != BITOSCOPE_OK) {
         bitoscope_log(BITOSCOPE_LOG_WARNING, "%s is left out: SDK refused its decoder '%s' (reason is above)",

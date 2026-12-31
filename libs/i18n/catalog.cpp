@@ -6,8 +6,6 @@
 
 #include <algorithm>
 #include <format>
-#include <fstream>
-#include <iterator>
 #include <utility>
 
 namespace bitoscope::i18n {
@@ -239,18 +237,6 @@ std::string_view Catalog::translatePlural(std::string_view msgid, std::string_vi
   if (index >= forms.size()) index = forms.size() - 1;
   if (forms[index].empty()) return n == 1 ? msgid : msgid_plural;
   return forms[index];
-}
-
-std::expected<Catalog, std::string> loadCatalogFile(std::string_view path) {
-  std::ifstream file(std::string(path), std::ios::binary);
-  if (!file) {
-    return std::unexpected(std::format("cannot open '{}'", path));
-  }
-  std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-  if (file.bad()) {
-    return std::unexpected(std::format("read error on '{}'", path));
-  }
-  return Catalog::parse(bytes);
 }
 
 }

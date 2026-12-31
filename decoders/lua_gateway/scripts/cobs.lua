@@ -107,6 +107,7 @@ end
 
 decoder {
   name = "cobs",
+  display = "COBS",
   version = "0.6.0",
   inputs = {
     { name = "in", description = "encoded bytes", type = "words", width = 8, display = "Input" },

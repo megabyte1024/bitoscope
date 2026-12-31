@@ -23,6 +23,7 @@ using plugin::ValueFormat;
 DecoderDeclaration NativeUart::declaration() const {
   DecoderDeclaration d;
   d.name = "uart";
+  d.display = "UART";
   d.version = "0.6.0";
   d.channels = {{.name = "rx", .description = "receive line", .optional = true, .display = "RX"},
                 {.name = "tx", .description = "transmit line", .optional = true, .display = "TX"}};
@@ -56,7 +57,7 @@ DecoderDeclaration NativeUart::declaration() const {
       {.name = "bit_order",
        .description = "order of data bits",
        .defaultValue = "lsb-first",
-       .allowedValues = {"lsb-first", "msb-first"},
+       .allowedValues = {{"lsb-first", "LSB first"}, {"msb-first", "MSB first"}},
        .display = "Bit order"},
       {.name = "invert_rx",
        .description = "invert receive line",
@@ -110,11 +111,13 @@ DecoderDeclaration NativeUart::declaration() const {
                 .description = "received words",
                 .widthOption = "data_bits",
                 .requiresChannel = "rx",
+                .display = "RX",
                 .carries = "uart"},
                {.name = "tx",
                 .description = "transmitted words",
                 .widthOption = "data_bits",
                 .requiresChannel = "tx",
+                .display = "TX",
                 .carries = "uart"}};
   return d;
 }

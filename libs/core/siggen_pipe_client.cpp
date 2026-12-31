@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "channel_mask.h"
+#include "host_signal_generator.h"
 
 namespace bitoscope::host::pipe {
 
@@ -70,11 +71,7 @@ std::expected<void, std::string> SiggenClient::checkPorts(uint32_t port_mask) co
 }
 
 std::expected<void, std::string> SiggenClient::send(const ipc::siggen::SignalGeneratorCommand& command) {
-  auto payload = ipc::siggen::encodeCommand(command);
-  if (!payload) return std::unexpected(std::format("could not encode siggen command: {}", payload.error()));
-  auto answer = client_.call(std::string_view(reinterpret_cast<const char*>(payload->data()), payload->size()));
-  if (!answer) return std::unexpected(answer.error());
-  return {};
+  return client_.send(ipc::siggen::encodeCommand(command)).transform([](const std::string&) {});
 }
 
 }

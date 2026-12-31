@@ -3,6 +3,7 @@
  */
 
 #include "test_hook.h"
+#include "typed_path.h"
 
 #include <capture_status.h>
 #include <imgui_bridge.h>
@@ -35,7 +36,7 @@ std::string saveScreenshot(std::expected<gti::RgbaPicture, std::string> image, c
     *image = gti::boxDownscale(image->width, image->height, image->rgba, scale);
   }
   const std::vector<std::uint8_t> png = png_write::encodePng(image->width, image->height, image->rgba);
-  const std::filesystem::path file = display_text::pathOf(path);
+  const std::filesystem::path file = typed_text::pathOf(path);
   std::error_code ignored;
   if (file.has_parent_path()) {
     std::filesystem::create_directories(file.parent_path(), ignored);
@@ -58,12 +59,6 @@ std::vector<gti::SessionCapture> capturesOf(const GuiApp& app) {
   return captures;
 }
 
-std::vector<gti::SessionTrigger> triggersOf(const GuiApp& app) {
-  std::vector<gti::SessionTrigger> triggers;
-  for (const GuiApp::PanelTrigger& panel : app.panelTriggers()) triggers.push_back(sessionTriggerOf(panel));
-  return triggers;
-}
-
 }
 
 std::uint64_t steadyNs() {
@@ -77,36 +72,6 @@ gti::SessionCapture sessionCaptureOf(const GuiApp::PanelCaptureStatus& panel) {
           .stored = panel.status.storedSamples,
           .requested = panel.status.requestedSamples,
           .reason = panel.status.reason};
-}
-
-gti::SessionTrigger sessionTriggerOf(const GuiApp::PanelTrigger& panel) {
-  gti::SessionTrigger trigger;
-  trigger.name = panel.name;
-  trigger.text = panel.text;
-  trigger.sentence = panel.sentence;
-  trigger.unsaved = panel.unsaved;
-  trigger.listed = panel.listed;
-  trigger.matches = panel.matches;
-  trigger.counts = panel.counts;
-  trigger.waitsAt = panel.waitsAt;
-  trigger.note = panel.note;
-  trigger.status = panel.status;
-  if (panel.diagram) {
-    trigger.diagram = gti::SessionTrigger::Diagram{.rows = panel.diagram->rows,
-                                                   .help = panel.diagram->help,
-                                                   .tip = panel.diagram->tip,
-                                                   .problem = panel.diagram->problem,
-                                                   .ghost = panel.diagram->ghost,
-                                                   .graph = panel.diagram->graph};
-  }
-  if (panel.take) {
-    trigger.take = gti::SessionTrigger::Take{
-      .lines = panel.take->lines, .text = panel.take->text, .ready = panel.take->ready};
-  }
-  trigger.place = panel.place;
-  trigger.problems = panel.problems;
-  trigger.items = panel.items;
-  return trigger;
 }
 
 bool TestHook::requested() {
@@ -191,7 +156,7 @@ void TestHook::answerQuery(const Screenshot& screenshot) {
     queryReply_ = gti::captureReply(observation_.captures);
     break;
   case gti::FrameQuery::Kind::Trigger:
-    queryReply_ = gti::triggerReply(triggersOf(app_));
+    queryReply_ = gti::triggerReply(app_.panelTriggers());
     break;
   case gti::FrameQuery::Kind::DialogSave:
     dialogAnswers_.queueSave(plan_.query->path);

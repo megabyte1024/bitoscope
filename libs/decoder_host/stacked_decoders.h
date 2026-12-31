@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-#include "bulk_ring.h"
+#include "attached_ring.h"
 #include "decoder_plugin_pool.h"
 #include "ipc_decoder.h"
 #include "trigger_lines.h"

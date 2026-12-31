@@ -40,6 +40,7 @@ enum class Action {
   TriggerSchema,
   Open
 };
+inline constexpr Action kLastAction = Action::Open;
 
 enum class MemoryStrategy { Chunked, Whole };
 

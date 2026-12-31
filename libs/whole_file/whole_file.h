@@ -57,6 +57,7 @@ class WholeFile {
 };
 
 std::expected<std::string, std::error_code> wholeTextOf(const std::filesystem::path& path);
+std::expected<std::string, std::string> wholeTextOrReason(const std::filesystem::path& path);
 std::expected<void, NotWritten> writeWholeFile(const std::filesystem::path& target, std::string_view text,
                                                Existing existing);
 

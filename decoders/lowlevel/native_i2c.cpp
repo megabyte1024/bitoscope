@@ -17,6 +17,7 @@ using plugin::ValueFormat;
 DecoderDeclaration NativeI2c::declaration() const {
   DecoderDeclaration d;
   d.name = "i2c";
+  d.display = "I\xC2\xB2" "C";
   d.version = "0.6.0";
   d.channels = {{.name = "scl", .description = "clock", .display = "SCL"},
                 {.name = "sda", .description = "data", .display = "SDA"}};

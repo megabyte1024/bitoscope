@@ -25,8 +25,8 @@
 #include <utility>
 
 #include "color_popup.h"
-#include "theme.h"
 #include "tr.h"
+#include "window_style.h"
 
 namespace bitoscope::gui {
 
@@ -119,7 +119,7 @@ void drawSmallFlag(ImDrawList* draw, ImVec2 min, float height, ImU32 color) {
 GuiApp::LaneHeaders::LaneHeaders(const WaveformFrame& frame, const LanesOnScreen& lanes)
     : frame_(frame),
       lanes_(lanes),
-      triggerMatches_(gui_trigger::matchesOf(frame.ui.trigger.row)),
+      triggerMatches_(gui_trigger::matchesOf(frame.ui.edited.trigger.row)),
       rememberedSide_(gui_prefs::effectiveLanePinSide(frame.ui.lanePinSide, frame.app.prefs_.lanePinSide)),
       pinSize_(frame.sizes.icon + frame.sizes.iconPadding.x * 2.0f, frame.sizes.icon + frame.sizes.iconPadding.y * 2.0f),
       pinLeft_((std::max)(frame.places.namesLeft,
@@ -201,10 +201,10 @@ void GuiApp::LaneHeaders::drawTriggerButtons(const wv::PlacedLane& lane, ImVec2 
       triggerMatches_ ? std::format("{}\n{}", triggerButtonTooltip(button.type),
                                     tr("On several channels: any edge, while all levels hold"))
                       : std::string(tr("Trigger with steps is set: change it in Trigger view"));
-    if (pressed(lane, app.iconButtonSized(id.c_str(), button.icon, sizes.iconPixels, tip.c_str())) && usable &&
-        gui_trigger::setLaneButton(ui.trigger, device, wv::toggleChannelTrigger(set, button.type),
+    if (pressed(lane, app.look_.iconButtonSized(id.c_str(), button.icon, sizes.iconPixels, tip.c_str())) && usable &&
+        gui_trigger::setLaneButton(ui.edited.trigger, device, wv::toggleChannelTrigger(set, button.type),
                                    triggerLaneNames(ui))) {
-      triggerMatches_ = gui_trigger::matchesOf(ui.trigger.row);
+      triggerMatches_ = gui_trigger::matchesOf(ui.edited.trigger.row);
       app.savePreferencesNow();
     }
     ImGui::PopStyleColor();
@@ -220,7 +220,7 @@ void GuiApp::LaneHeaders::drawTriggerSteps(const wv::PlacedLane& lane, ImVec2 at
   const float textLeft = at.x + sizes.icon + sizes.iconPadding.x * 2.0f + style.ItemInnerSpacing.x;
   const float heightOfText = (std::max)(0.0f, sizes.em - sizes.icon);
   ImGui::SetCursorScreenPos(ImVec2(at.x, at.y - std::floor(heightOfText * 0.5f)));
-  if (pressed(lane, frame_.app.iconTextButton(
+  if (pressed(lane, frame_.app.look_.iconTextButton(
                       id.c_str(), Icon::Trigger, gui_trigger::stepsText(steps, currentTranslator()),
                       {.iconPixels = sizes.iconPixels,
                        .widestText = (std::max)(1.0f, frame_.places.tracesLeft - style.ItemSpacing.x - textLeft),
@@ -255,7 +255,7 @@ void GuiApp::LaneHeaders::drawPinButton(const wv::PlacedLane& lane, float y) {
   }
   const std::string id = laneWidgetId("pin", lane.lane.key);
   constexpr bool mirrored = false;
-  if (pressed(lane, frame_.app.iconButtonSized(id.c_str(), Icon::Pin, frame_.sizes.iconPixels,
+  if (pressed(lane, frame_.app.look_.iconButtonSized(id.c_str(), Icon::Pin, frame_.sizes.iconPixels,
                                                pinTooltip(lane.placement, rememberedSide_), mirrored, pinned))) {
     frame_.app.applyLaneAction(ui, wv::clickPin(ui.laneOrder, lane.lane.key, rememberedSide_));
   }

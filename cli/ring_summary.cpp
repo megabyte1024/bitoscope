@@ -9,7 +9,6 @@
 #include <system_error>
 #include <utility>
 
-#include "display_text.h"
 #include "numbers_as_text.h"
 
 namespace bitoscope::cli {
@@ -17,7 +16,7 @@ namespace bitoscope::cli {
 namespace br = bitoscope::bulk_ring;
 using display_text::withThousands;
 
-std::expected<std::unique_ptr<RingSummary>, std::string> RingSummary::start(br::BulkRing& ring,
+std::expected<std::unique_ptr<RingSummary>, std::string> RingSummary::start(br::RingConsumer& ring,
                                                                              std::string driver_device_id, LineFn emit,
                                                                              RingSummaryConfig config) {
   std::unique_ptr<RingSummary> summary;
@@ -34,7 +33,7 @@ std::expected<std::unique_ptr<RingSummary>, std::string> RingSummary::start(br::
   return summary;
 }
 
-RingSummary::RingSummary(br::BulkRing& ring, std::string driver_device_id, LineFn emit, RingSummaryConfig config)
+RingSummary::RingSummary(br::RingConsumer& ring, std::string driver_device_id, LineFn emit, RingSummaryConfig config)
     : ring_(ring), driver_device_id_(std::move(driver_device_id)), emit_(std::move(emit)), config_(std::move(config)) {
   gaps_.expectFrom(0);
 }
@@ -48,13 +47,6 @@ void RingSummary::stop() {
 
 std::chrono::steady_clock::time_point RingSummary::now() const {
   return config_.now ? config_.now() : std::chrono::steady_clock::now();
-}
-
-RingSummaryTotals RingSummary::totals() const {
-  std::lock_guard lock(mutex_);
-  RingSummaryTotals t = totals_;
-  t.end = end_.load(std::memory_order_acquire);
-  return t;
 }
 
 std::string RingSummary::countLineLocked() {
@@ -129,7 +121,7 @@ RingSummaryEnd RingSummary::readUntilEnd() {
         if (emit_) {
           emit_(std::format("[{}] la.acquisition: driver could not deliver from sample {} on ({} samples lost): {}",
                             driver_device_id_, withThousands(record.at_sample), withThousands(record.lost_samples),
-                            bitoscope::display_text::displayText(record.reason)));
+                            record.reason));
         }
         return RingSummaryEnd::Failed;
       }

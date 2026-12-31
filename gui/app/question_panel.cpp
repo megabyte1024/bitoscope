@@ -9,19 +9,21 @@
 #include <algorithm>
 #include <cstddef>
 #include <format>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <numbers_as_text.h>
-#include <popup.h>
 #include <question_queue.h>
-#include <whole_file.h>
+#include <unsaved_captures.h>
 
-#include "path_text.h"
-#include "theme.h"
+#include "drawn_parts.h"
 #include "tr.h"
+#include "typed_path.h"
+#include "widgets.h"
+#include "window_style.h"
 
 namespace bitoscope::gui {
 
@@ -33,28 +35,7 @@ constexpr float kQuestionWidthEm = 28.0f;
 constexpr float kFileListHeightEm = 24.0f;
 constexpr std::size_t kLinesOfSessionsAtMost = 8;
 
-void tooltipAnyway(const char* text) {
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip("%s", text);
-  }
-}
-
-bool pressed(ImGuiKey key) {
-  constexpr bool repeat = false;
-  return ImGui::IsKeyPressed(key, repeat);
-}
-
 bool button(const char* label, const char* id) { return ImGui::Button(withId(label, id).c_str()); }
-
-bool okPressed() {
-  return gui_popup::rightAlignedButton(tr("OK")) || pressed(ImGuiKey_Escape) || pressed(ImGuiKey_Enter);
-}
-
-void disabledText(const std::string& text) {
-  ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-  ImGui::TextWrapped("%s", text.c_str());
-  ImGui::PopStyleColor();
-}
 
 void wrappedBullet(const std::string& text) {
   ImGui::Bullet();
@@ -129,11 +110,11 @@ std::optional<gc::UnsavedChoice> saveButtons(const SaveQuestion& question) {
   }
   ImGui::EndDisabled();
   if (!question.blocked.empty()) {
-    tooltipAnyway(question.blocked.c_str());
+    tooltip(question.blocked.c_str());
   } else if (question.notSaved == 1) {
-    tooltipAnyway(question.saveTip);
+    tooltip(question.saveTip);
   } else {
-    tooltipAnyway(tr("What has file is saved there. Several captures of one session without file get one name and "
+    tooltip(tr("What has file is saved there. Several captures of one session without file get one name and "
                      "numbers."));
   }
   ImGui::SameLine();
@@ -143,34 +124,26 @@ std::optional<gc::UnsavedChoice> saveButtons(const SaveQuestion& question) {
   }
   ImGui::EndDisabled();
   ImGui::SameLine();
-  if (button(tr("Cancel"), "cancel") || pressed(ImGuiKey_Escape)) {
+  if (button(tr("Cancel"), "cancel") || escapePressed()) {
     choice = gc::UnsavedChoice::Cancel;
   }
   if (question.cancelTip != nullptr) {
-    tooltipAnyway(question.cancelTip);
+    tooltip(question.cancelTip);
   }
   return choice;
 }
 
 }
 
-std::uint64_t GuiApp::tell(std::string text) { return tell(tr("File"), std::move(text)); }
-
-std::uint64_t GuiApp::tell(std::string title, std::string text) {
-  const auto waiting = std::ranges::find_if(
-      messages_, [&](const Message& message) { return message.title == title && message.text == text; });
-  if (waiting != messages_.end()) return waiting->number;
-  messages_.push_back({++questionsAsked_, std::move(title), std::move(text)});
-  return questionsAsked_;
-}
+std::uint64_t GuiApp::tell(std::string text) { return messages_.tell(tr("File"), std::move(text)); }
 
 void GuiApp::drawQuestions() {
   std::vector<gui_popup::Question> wanted;
-  const auto ask = [&wanted](std::string key, const std::string& title, std::function<void()> content,
-                             bool givesWay = false) {
-    wanted.push_back({std::move(key), givesWay, [title, content = std::move(content)] {
-      gui_popup::questionBox(title.c_str(), ImGui::GetFontSize() * kQuestionWidthEm, content);
-    }});
+  const auto ask = [&wanted](std::string key, std::string title, std::function<void()> content, bool givesWay = false) {
+    wanted.push_back({std::move(key), std::move(title), std::move(content), givesWay});
+  };
+  const auto askAll = [&wanted](std::vector<gui_popup::Question> questions) {
+    std::ranges::move(questions, std::back_inserter(wanted));
   };
   if (closeFlow_.offersToLeaveWithoutWaiting() && !tellsSettingsNotStored()) {
     ask("close/waiting", withId(tr("Still saving"), "close/waiting"), [this] { drawLeaveWithoutWaitingQuestion(); });
@@ -206,34 +179,14 @@ void GuiApp::drawQuestions() {
       ask("close", withId(tr("Save unsaved changes?"), "close/unsaved"), [this] { drawCloseQuestion(); },
           closeFlow_.saves());
     }
-    for (const ReplaceQuestion& question : replaceQuestions_) {
-      const char* const title = question.reason == ReplaceReason::ChangedMeanwhile ? tr("File changed") : tr("Replace");
-      ask(std::format("replace/{}", question.number), withId(title, "file/replace"),
-          [this, number = question.number] { drawReplaceQuestion(number); });
-    }
-    std::erase_if(triggerQuestions_, [this](const TriggerQuestion& question) { return !sessionUi_.contains(question.session); });
-    for (const TriggerQuestion& question : triggerQuestions_) {
-      ask(std::format("trigger/{}", question.number), withId(titleOf(question.kind), "trigger/question"),
-          [this, number = question.number] { drawTriggerQuestion(number); });
-    }
+    askAll(replaceQuestions_.questions());
+    askAll(savedTriggers_.questions());
     if (filesNotOpened_.windowWanted() && !restoreRunning_) {
       ask("files_not_opened", withId(tr("Files not opened"), "files_not_opened"), [this] { drawFilesNotOpened(); });
     }
-    for (const Message& message : messages_) {
-      ask(std::format("message/{}", message.number), withId(message.title.c_str(), "file/error"),
-          [this, number = message.number] { drawMessage(number); });
-    }
+    askAll(messages_.questions());
   }
-  questions_.draw(wanted);
-}
-
-void GuiApp::drawMessage(std::uint64_t number) {
-  const auto message = std::ranges::find(messages_, number, &Message::number);
-  ImGui::TextWrapped("%s", message->text.c_str());
-  ImGui::Separator();
-  if (okPressed()) {
-    messages_.erase(message);
-  }
+  questions_.draw(wanted, ImGui::GetFontSize() * kQuestionWidthEm);
 }
 
 void GuiApp::drawFilesNotOpened() {
@@ -253,7 +206,7 @@ void GuiApp::drawFilesNotOpened() {
       if (button(tr("Try again"), "try_again")) tried = file.path;
       ImGui::SameLine();
       if (button(tr("Remove from list"), "remove")) removed = file.path;
-      tooltipAnyway(tr("File stays on disk, but is not opened at next start."));
+      tooltip(tr("File stays on disk, but is not opened at next start."));
       ImGui::EndDisabled();
       ImGui::PopID();
     }
@@ -263,7 +216,7 @@ void GuiApp::drawFilesNotOpened() {
   if (okPressed()) filesNotOpened_.windowClosed();
   if (tried) {
     filesNotOpened_.tryAgain(*tried);
-    openFile(display_text::pathOf(*tried), OpenedBy::TriedAgain);
+    openFile(typed_text::pathOf(*tried), OpenedBy::TriedAgain);
   }
   if (removed) {
     filesNotOpened_.dropped(*removed);
@@ -272,49 +225,10 @@ void GuiApp::drawFilesNotOpened() {
   }
 }
 
-void GuiApp::drawReplaceQuestion(std::uint64_t number) {
-  const auto asked = std::ranges::find(replaceQuestions_, number, &ReplaceQuestion::number);
-  switch (asked->reason) {
-  case ReplaceReason::FileExists:
-  case ReplaceReason::HoldsOtherCapture:
-    ImGui::TextWrapped("%s", trf("Replace {}?", display_text::pathText(asked->path.filename())).c_str());
-    if (asked->reason == ReplaceReason::HoldsOtherCapture) {
-      ImGui::TextWrapped("%s", tr("File holds other capture now, not this one."));
-    }
-    break;
-  case ReplaceReason::ChangedMeanwhile:
-    ImGui::TextWrapped("%s", tr("File was changed meanwhile: replace it?"));
-    ImGui::TextWrapped("%s", display_text::pathText(asked->path).c_str());
-    break;
-  }
-  ImGui::Separator();
-  const bool replace = ImGui::Button(tr("Replace"));
-  ImGui::SameLine();
-  const bool cancel = ImGui::Button(tr("Cancel")) || pressed(ImGuiKey_Escape);
-  if (!replace && !cancel) {
-    return;
-  }
-  const ReplaceQuestion question = std::move(*asked);
-  replaceQuestions_.erase(asked);
-  if (!replace) {
-    const gui_session::Session* session = sessions_.find(question.session);
-    logger_.logf(log::LogLevel::info, "file", "{}: Save cancelled; {} is not replaced",
-                 session != nullptr ? session->name : std::to_string(question.session),
-                 display_text::pathText(question.path));
-  }
-  question.answered(replace);
-}
-
 void GuiApp::startAnswered(gui_session::SessionId id, SessionUi& ui) {
   using Step = gc::StartFlow::Step;
   if (ui.startFlow.step() == Step::CheckMemory || ui.startFlow.step() == Step::Start) {
     advanceStartFlow(id, ui);
-  }
-}
-
-void GuiApp::drawSessionOfQuestion(gui_session::SessionId id) const {
-  if (sessions_.sessions().size() > 1) {
-    disabledText(sessions_.find(id)->name);
   }
 }
 
@@ -334,7 +248,7 @@ void GuiApp::drawUnsavedQuestion(gui_session::SessionId id, SessionUi& ui) {
   ImGui::EndDisabled();
   if (ui.startFlow.saveFailed()) {
     const auto error = gc::lastSaveError(ui.history, ui.capture);
-    ImGui::PushStyleColor(ImGuiCol_Text, errorTextColor(darkInUse()));
+    ImGui::PushStyleColor(ImGuiCol_Text, errorTextColor(look_.dark()));
     ImGui::TextWrapped("%s", error ? trf("Not saved: {}", *error).c_str() : tr("Save was cancelled: capture was not started."));
     ImGui::PopStyleColor();
   }
@@ -346,7 +260,7 @@ void GuiApp::drawUnsavedQuestion(gui_session::SessionId id, SessionUi& ui) {
 }
 
 void GuiApp::drawStartAnywayQuestion(gui_session::SessionId id, SessionUi& ui) {
-  drawSessionOfQuestion(id);
+  drawSessionOfQuestion(sessions_, id);
   ImGui::TextWrapped("%s", tr("Probably not enough memory for whole capture."));
   if (const auto floor = ui.startFlow.floor(); floor && ui.startRequest) {
     const std::string samples = display_text::withThousands(*floor);
@@ -366,14 +280,14 @@ void GuiApp::drawStartAnywayQuestion(gui_session::SessionId id, SessionUi& ui) {
     ui.startFlow.answerStartAnyway(true);
   }
   ImGui::SameLine();
-  if (ImGui::Button(tr("Cancel")) || pressed(ImGuiKey_Escape)) {
+  if (ImGui::Button(tr("Cancel")) || escapePressed()) {
     ui.startFlow.answerStartAnyway(false);
   }
   startAnswered(id, ui);
 }
 
 void GuiApp::drawStartRefusal(gui_session::SessionId id, SessionUi& ui) {
-  drawSessionOfQuestion(id);
+  drawSessionOfQuestion(sessions_, id);
   ImGui::TextWrapped("%s", tr("Not even smallest part of this capture fits in memory free now, so nothing "
                               "was started."));
   disabledText(ui.startFlow.message());
@@ -396,7 +310,7 @@ void GuiApp::drawStartRefusal(gui_session::SessionId id, SessionUi& ui) {
 }
 
 void GuiApp::drawStartProblem(gui_session::SessionId id, SessionUi& ui) {
-  drawSessionOfQuestion(id);
+  drawSessionOfQuestion(sessions_, id);
   ImGui::TextWrapped("%s", ui.startProblem->c_str());
   ImGui::Separator();
   if (okPressed()) {
@@ -452,15 +366,15 @@ void GuiApp::drawLeaveWithoutWaitingQuestion() {
   if (ImGui::Button(tr("Close without waiting"))) {
     logger_.logf(log::LogLevel::warning, "gui", "Closing without waiting for: {}", names);
     fileWorker_->giveUpWrites();
-    settingsGivenUp_ = storesAnswered_ != storesAsked_;
+    settings_.doNotWait();
     closeFlow_.leaveWithoutWaiting();
     advanceCloseFlow();
     return;
   }
   if (!closeFlow_.canBeCalledOff()) return;
   ImGui::SameLine();
-  const bool cancel = ImGui::Button(tr("Cancel")) || pressed(ImGuiKey_Escape);
-  tooltipAnyway(tr("Keep bitoscope open"));
+  const bool cancel = ImGui::Button(tr("Cancel")) || escapePressed();
+  tooltip(tr("Keep bitoscope open"));
   if (cancel) {
     closeFlow_.callOff();
     advanceCloseFlow();

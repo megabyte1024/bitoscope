@@ -328,7 +328,7 @@ msgstr ""
 msgid "Decoders"
 msgstr ""
 
-#: gui/app/decoder_panel.cpp gui/app/panels.cpp libs/gui_trigger/row_words.cpp
+#: gui/app/decoder_panel.cpp gui/app/help_windows.cpp libs/gui_trigger/row_words.cpp
 msgid "Decoders are starting"
 msgstr ""
 
@@ -338,6 +338,94 @@ msgstr ""
 
 #: gui/app/decoder_panel.cpp
 msgid "Remove"
+msgstr ""
+
+#: gui/app/device_properties_panel.cpp
+msgid "(no properties)"
+msgstr ""
+
+#: gui/app/device_properties_panel.cpp
+msgid "Could not change '{}': {}"
+msgstr ""
+
+#: gui/app/device_properties_panel.cpp
+msgid "Properties"
+msgstr ""
+
+#: gui/app/device_properties_panel.cpp
+msgid "Properties of this device are not known yet"
+msgstr ""
+
+#: gui/app/device_properties_panel.cpp
+msgid "Generator"
+msgstr ""
+
+#: gui/app/device_properties_panel.cpp
+msgid "Outputs could not be switched off, so their state is unknown: {}"
+msgstr ""
+
+#: gui/app/device_properties_panel.cpp
+msgid "Output {} could not be switched off, so its state is unknown: {}"
+msgstr ""
+
+#: gui/app/device_properties_panel.cpp
+msgid "Reset all"
+msgstr ""
+
+#: gui/app/device_properties_panel.cpp
+msgid "Fixed while device captures"
+msgstr ""
+
+#: gui/app/device_properties_panel.cpp
+msgid "State unknown: switching off failed when device was opened. Click switches it off."
+msgstr ""
+
+#: gui/app/device_properties_panel.cpp
+msgid "Reset"
+msgstr ""
+
+#: gui/app/device_properties_panel.cpp
+msgid "(unsupported type)"
+msgstr ""
+
+#: gui/app/device_texts.cpp
+msgid "Driver {}, no version given"
+msgstr ""
+
+#: gui/app/device_texts.cpp
+msgid "Driver {}, version {}"
+msgstr ""
+
+#: gui/app/device_texts.cpp
+msgid "in use by another program"
+msgstr ""
+
+#: gui/app/device_texts.cpp
+msgid "no permission"
+msgstr ""
+
+#: gui/app/device_texts.cpp
+msgid "firmware loading"
+msgstr ""
+
+#: gui/app/device_texts.cpp
+msgid "driver is started again"
+msgstr ""
+
+#: gui/app/device_texts.cpp
+msgid "not available"
+msgstr ""
+
+#: gui/app/device_texts.cpp
+msgid "no answer yet"
+msgstr ""
+
+#: gui/app/device_texts.cpp
+msgid "waiting for device to come back"
+msgstr ""
+
+#: gui/app/device_texts.cpp gui/app/panels.cpp
+msgid "{}: {}"
 msgstr ""
 
 #: gui/app/find_box.cpp
@@ -404,199 +492,199 @@ msgstr ""
 msgid "Close (Escape)"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Choose firmware file"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Firmware file"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp gui/app/saved_trigger_panel.cpp gui/app/session_file_panel.cpp gui/app/trigger_matches.cpp
+#: gui/app/firmware_window.cpp gui/app/saved_trigger_panel.cpp gui/app/session_file_panel.cpp gui/app/trigger_matches.cpp
 msgid "All files"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "File dialog could not be shown: {}"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Update firmware"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Step 1 of 3: Choose analyzer"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Step 2 of 3: Choose firmware file"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Step 3 of 3: Install firmware"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Connecting to {}..."
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
-msgid "Analyzer left update mode and runs its firmware again."
-msgstr ""
-
-#: gui/app/firmware_panel.cpp
-msgid "Firmware installed. Analyzer restarted with new firmware."
-msgstr ""
-
-#: gui/app/firmware_panel.cpp
-msgid "Update stopped."
-msgstr ""
-
-#: gui/app/firmware_panel.cpp
-msgid "Analyzer stopped responding. Unplug it and plug it in again."
-msgstr ""
-
-#: gui/app/firmware_panel.cpp
-msgid "Update did not succeed."
-msgstr ""
-
-#: gui/app/firmware_panel.cpp
-msgid "Analyzer cannot capture until firmware is installed completely. Run update again: this repairs it."
-msgstr ""
-
-#: gui/app/firmware_panel.cpp
-msgid "To update, choose analyzer below once it appears again (some seconds)."
-msgstr ""
-
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Choose analyzer to update."
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "No analyzer that bitoscope can update is connected. Connect one: it appears here after some seconds."
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "capturing now: stop capture first"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
+msgid "Analyzer left update mode and runs its firmware again."
+msgstr ""
+
+#: gui/app/firmware_window.cpp
+msgid "Firmware installed. Analyzer restarted with new firmware."
+msgstr ""
+
+#: gui/app/firmware_window.cpp
+msgid "Update stopped."
+msgstr ""
+
+#: gui/app/firmware_window.cpp
+msgid "Analyzer stopped responding. Unplug it and plug it in again."
+msgstr ""
+
+#: gui/app/firmware_window.cpp
+msgid "Update did not succeed."
+msgstr ""
+
+#: gui/app/firmware_window.cpp
+msgid "Analyzer cannot capture until firmware is installed completely. Run update again: this repairs it."
+msgstr ""
+
+#: gui/app/firmware_window.cpp
+msgid "To update, choose analyzer below once it appears again (some seconds)."
+msgstr ""
+
+#: gui/app/firmware_window.cpp
 msgid "Analyzer: {}"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Analyzer is in update mode: it waits for new firmware and cannot capture."
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "In this mode it cannot report its model, so choose it below."
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Not updating now? Press Leave update mode: analyzer restarts with firmware it already has."
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
-msgid "Model of your analyzer:"
-msgstr ""
-
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Firmware file:"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Browse..."
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Check file"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Choose firmware file, then press Check file."
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "This analyzer takes: {}"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
+msgid "Model of your analyzer:"
+msgstr ""
+
+#: gui/app/firmware_window.cpp
 msgid "Firmware file: {}"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Update could not start. Try again; if it keeps failing, unplug analyzer and plug it in again."
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Update takes up to {}. Do not unplug analyzer until it ends."
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Do not unplug analyzer until update ends."
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
-msgid "Installing {} image..."
-msgstr ""
-
-#: gui/app/firmware_panel.cpp
-msgid "Installing firmware..."
-msgstr ""
-
-#: gui/app/firmware_panel.cpp
-msgid "Finishing: analyzer restarts with new firmware"
-msgstr ""
-
-#: gui/app/firmware_panel.cpp
-msgid "Getting analyzer ready..."
-msgstr ""
-
-#: gui/app/firmware_panel.cpp
-msgid "Problem during update: starting again (try {} of {})"
-msgstr ""
-
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Update finished."
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "If you stop now, analyzer cannot capture until you run update again to its end."
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "You can stop update. If stopping would leave analyzer unable to capture, you are asked first; running update again repairs it."
 msgstr ""
 
-#: gui/app/firmware_panel.cpp gui/app/panels.cpp
+#: gui/app/firmware_window.cpp
+msgid "Installing {} image..."
+msgstr ""
+
+#: gui/app/firmware_window.cpp
+msgid "Installing firmware..."
+msgstr ""
+
+#: gui/app/firmware_window.cpp
+msgid "Finishing: analyzer restarts with new firmware"
+msgstr ""
+
+#: gui/app/firmware_window.cpp
+msgid "Getting analyzer ready..."
+msgstr ""
+
+#: gui/app/firmware_window.cpp
+msgid "Problem during update: starting again (try {} of {})"
+msgstr ""
+
+#: gui/app/firmware_window.cpp gui/app/new_session_window.cpp
 msgid "< Back"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp gui/app/panels.cpp
+#: gui/app/firmware_window.cpp gui/app/new_session_window.cpp
 msgid "Next >"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Start update"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Leave update mode"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Stop anyway"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Stop update"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp
+#: gui/app/firmware_window.cpp
 msgid "Close"
 msgstr ""
 
-#: gui/app/firmware_panel.cpp gui/app/panels.cpp gui/app/question_panel.cpp gui/app/saved_trigger_panel.cpp gui/app/signal_take_panel.cpp
+#: gui/app/firmware_window.cpp gui/app/new_session_window.cpp gui/app/question_panel.cpp gui/app/replace_questions.cpp gui/app/saved_trigger_panel.cpp gui/app/signal_take_panel.cpp
 msgid "Cancel"
 msgstr ""
 
@@ -629,19 +717,119 @@ msgid "Firmware update runs on device"
 msgstr ""
 
 #: gui/app/gui_app.cpp
-msgid "Settings are not stored: {}"
-msgstr ""
-
-#: gui/app/gui_app.cpp
-msgid "Stored settings could not be read. Their file is kept as {}"
-msgstr ""
-
-#: gui/app/gui_app.cpp
 msgid "File could not be read: {}"
 msgstr ""
 
 #: gui/app/gui_app.cpp
 msgid "{} was not written: {}"
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "no version given"
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "Drivers"
+msgstr ""
+
+#: gui/app/help_windows.cpp gui/app/new_session_window.cpp
+msgid "Looking for drivers..."
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "No driver found"
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "Decoder plugins"
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "No decoder plugin found"
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "Third-party software"
+msgstr ""
+
+#: gui/app/help_windows.cpp gui/app/panels.cpp
+msgid "About bitoscope"
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "Version {}"
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "Logic analyzer software: capture, view and save logic signals."
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "Dear ImGui {}"
+msgstr ""
+
+#: gui/app/help_windows.cpp gui/app/panels.cpp
+msgid "Keyboard shortcuts"
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "Shortcut"
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "Action"
+msgstr ""
+
+#: gui/app/help_windows.cpp gui/app/panels.cpp
+msgid "Full screen"
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "Find bytes"
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "Next match"
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "Previous match"
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "Next trigger match"
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "Previous trigger match"
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "Zoom in"
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "Zoom out"
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "Reset zoom"
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "Delete selected marker or trigger step"
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "Move selected trigger step"
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "Move trigger step in its timing diagram"
+msgstr ""
+
+#: gui/app/help_windows.cpp
+msgid "Clear selected marker"
 msgstr ""
 
 #: gui/app/lane_dragging.cpp gui/app/waveform_popups.cpp
@@ -724,86 +912,162 @@ msgstr ""
 msgid "decoding starts when capture ends"
 msgstr ""
 
-#: gui/app/panels.cpp
-msgid "Driver {}, no version given"
+#: gui/app/log_panel.cpp
+msgid "debug"
 msgstr ""
 
-#: gui/app/panels.cpp
-msgid "Driver {}, version {}"
+#: gui/app/log_panel.cpp
+msgid "warning"
 msgstr ""
 
-#: gui/app/panels.cpp
-msgid "no version given"
+#: gui/app/log_panel.cpp
+msgid "error"
 msgstr ""
 
-#: gui/app/panels.cpp
+#: gui/app/log_panel.cpp
+msgid "info"
+msgstr ""
+
+#: gui/app/log_panel.cpp gui/app/panels.cpp
+msgid "Log"
+msgstr ""
+
+#: gui/app/log_panel.cpp
+msgid "Level"
+msgstr ""
+
+#: gui/app/log_panel.cpp
+msgid "Auto-scroll"
+msgstr ""
+
+#: gui/app/log_panel.cpp
+msgid "{} line shown"
+msgid_plural "{} lines shown"
+msgstr[0] ""
+msgstr[1] ""
+
+#: gui/app/log_panel.cpp
+msgid "missed {} line"
+msgid_plural "missed {} lines"
+msgstr[0] ""
+msgstr[1] ""
+
+#: gui/app/log_panel.cpp
+msgid "Copy"
+msgstr ""
+
+#: gui/app/log_panel.cpp
+msgid "Select all"
+msgstr ""
+
+#: gui/app/new_session_window.cpp
 msgid "Looking for devices..."
 msgstr ""
 
-#: gui/app/panels.cpp
+#: gui/app/new_session_window.cpp
 msgid "Could not list devices: {}"
 msgstr ""
 
-#: gui/app/panels.cpp
+#: gui/app/new_session_window.cpp
 msgid "{} device found"
 msgid_plural "{} devices found"
 msgstr[0] ""
 msgstr[1] ""
 
-#: gui/app/panels.cpp
+#: gui/app/new_session_window.cpp
 msgid "{}; plug-and-play: follows devices plugged in and out"
 msgstr ""
 
-#: gui/app/panels.cpp
-msgid "in use by another program"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "no permission"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "firmware loading"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "driver is started again"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "not available"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "no answer yet"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "waiting for device to come back"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "{}: {}"
-msgstr ""
-
-#: gui/app/panels.cpp
+#: gui/app/new_session_window.cpp
 msgid "{} baud"
 msgstr ""
 
-#: gui/app/panels.cpp
-msgid "debug"
+#: gui/app/new_session_window.cpp
+msgid "Not watched: devices plugged in or out go unnoticed"
 msgstr ""
 
-#: gui/app/panels.cpp
-msgid "warning"
+#: gui/app/new_session_window.cpp
+msgid "Devices are looked for again each time this wizard opens"
 msgstr ""
 
-#: gui/app/panels.cpp
-msgid "error"
+#: gui/app/new_session_window.cpp
+msgid "Device watch stopped: {}"
 msgstr ""
 
-#: gui/app/panels.cpp
-msgid "info"
+#: gui/app/new_session_window.cpp
+msgid "New session"
+msgstr ""
+
+#: gui/app/new_session_window.cpp
+msgid "Device {} is gone: it was unplugged"
+msgstr ""
+
+#: gui/app/new_session_window.cpp
+msgid "Step 1 of 2: Choose driver"
+msgstr ""
+
+#: gui/app/new_session_window.cpp
+msgid "Step 2 of 2: Choose device - {}"
+msgstr ""
+
+#: gui/app/new_session_window.cpp
+msgid "No driver found in {}. Drivers are plugins in drivers folder beside bitoscope_gui."
+msgstr ""
+
+#: gui/app/new_session_window.cpp
+msgid "This driver has one virtual device. Nothing to set up: Create makes session."
+msgstr ""
+
+#: gui/app/new_session_window.cpp
+msgid "Demo device"
+msgstr ""
+
+#: gui/app/new_session_window.cpp
+msgid "{} (generic name)"
+msgstr ""
+
+#: gui/app/new_session_window.cpp
+msgid "{} - {}"
+msgstr ""
+
+#: gui/app/new_session_window.cpp
+msgid "Serial port"
+msgstr ""
+
+#: gui/app/new_session_window.cpp
+msgid "No serial port was found on this computer."
+msgstr ""
+
+#: gui/app/new_session_window.cpp
+msgid "Choose port"
+msgstr ""
+
+#: gui/app/new_session_window.cpp
+msgid "Baud rate"
+msgstr ""
+
+#: gui/app/new_session_window.cpp
+msgid "IP address"
+msgstr ""
+
+#: gui/app/new_session_window.cpp
+msgid "Not IPv4 address"
+msgstr ""
+
+#: gui/app/new_session_window.cpp
+msgid "Port"
+msgstr ""
+
+#: gui/app/new_session_window.cpp
+msgid "Port is 1 to 65535"
+msgstr ""
+
+#: gui/app/new_session_window.cpp
+msgid "Digits only, without leading zero"
+msgstr ""
+
+#: gui/app/new_session_window.cpp
+msgid "Create"
 msgstr ""
 
 #: gui/app/panels.cpp gui/app/question_panel.cpp
@@ -867,19 +1131,11 @@ msgid "View"
 msgstr ""
 
 #: gui/app/panels.cpp
-msgid "Full screen"
-msgstr ""
-
-#: gui/app/panels.cpp
 msgid "Save CPU when idle"
 msgstr ""
 
 #: gui/app/panels.cpp
 msgid "Draws fewer frames while nothing moves; turn off for smoothest response"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Log"
 msgstr ""
 
 #: gui/app/panels.cpp
@@ -1028,14 +1284,6 @@ msgid "Help"
 msgstr ""
 
 #: gui/app/panels.cpp
-msgid "Keyboard shortcuts"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "About bitoscope"
-msgstr ""
-
-#: gui/app/panels.cpp
 msgid "No session"
 msgstr ""
 
@@ -1164,54 +1412,6 @@ msgid "Channels next capture takes; lane of capture shown is hidden while its ch
 msgstr ""
 
 #: gui/app/panels.cpp
-msgid "Properties"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Properties of this device are not known yet"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "(no properties)"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Generator"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Outputs could not be switched off, so their state is unknown: {}"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Output {} could not be switched off, so its state is unknown: {}"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Reset all"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Could not change '{}': {}"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Fixed while device captures"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "State unknown: switching off failed when device was opened. Click switches it off."
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "(unsupported type)"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Reset"
-msgstr ""
-
-#: gui/app/panels.cpp
 msgid "Channel {}"
 msgstr ""
 
@@ -1276,219 +1476,7 @@ msgid "Select every channel"
 msgstr ""
 
 #: gui/app/panels.cpp
-msgid "New session"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Device {} is gone: it was unplugged"
-msgstr ""
-
-#: gui/app/panels.cpp
 msgid "Session {}"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Step 1 of 2: Choose driver"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Step 2 of 2: Choose device - {}"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Looking for drivers..."
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "No driver found in {}. Drivers are plugins in drivers folder beside bitoscope_gui."
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Not watched: devices plugged in or out go unnoticed"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Devices are looked for again each time this wizard opens"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Device watch stopped: {}"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Create"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "{} (generic name)"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "{} - {}"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Serial port"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "No serial port was found on this computer."
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Choose port"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Baud rate"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "IP address"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Not IPv4 address"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Port"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Port is 1 to 65535"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Digits only, without leading zero"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "This driver has one virtual device. Nothing to set up: Create makes session."
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Demo device"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Level"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Auto-scroll"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "{} line shown"
-msgid_plural "{} lines shown"
-msgstr[0] ""
-msgstr[1] ""
-
-#: gui/app/panels.cpp
-msgid "missed {} line"
-msgid_plural "missed {} lines"
-msgstr[0] ""
-msgstr[1] ""
-
-#: gui/app/panels.cpp
-msgid "Copy"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Select all"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Version {}"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Logic analyzer software: capture, view and save logic signals."
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Drivers"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "No driver found"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Decoder plugins"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "No decoder plugin found"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Third-party software"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Dear ImGui {}"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Shortcut"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Action"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Find bytes"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Next match"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Previous match"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Next trigger match"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Previous trigger match"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Zoom in"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Zoom out"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Reset zoom"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Delete selected marker or trigger step"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Move selected trigger step"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Move trigger step in its timing diagram"
-msgstr ""
-
-#: gui/app/panels.cpp
-msgid "Clear selected marker"
-msgstr ""
-
-#: gui/app/question_panel.cpp
-msgid "OK"
 msgstr ""
 
 #: gui/app/question_panel.cpp
@@ -1563,14 +1551,6 @@ msgstr ""
 msgid "Cannot start capture"
 msgstr ""
 
-#: gui/app/question_panel.cpp gui/app/saved_trigger_panel.cpp
-msgid "File changed"
-msgstr ""
-
-#: gui/app/question_panel.cpp gui/app/saved_trigger_panel.cpp
-msgid "Replace"
-msgstr ""
-
 #: gui/app/question_panel.cpp
 msgid "Files not opened"
 msgstr ""
@@ -1593,18 +1573,6 @@ msgstr ""
 
 #: gui/app/question_panel.cpp
 msgid "File stays on disk, but is not opened at next start."
-msgstr ""
-
-#: gui/app/question_panel.cpp gui/app/saved_trigger_panel.cpp
-msgid "Replace {}?"
-msgstr ""
-
-#: gui/app/question_panel.cpp
-msgid "File holds other capture now, not this one."
-msgstr ""
-
-#: gui/app/question_panel.cpp gui/app/saved_trigger_panel.cpp
-msgid "File was changed meanwhile: replace it?"
 msgstr ""
 
 #: gui/app/question_panel.cpp
@@ -1737,6 +1705,26 @@ msgstr ""
 
 #: gui/app/repeat_panel.cpp
 msgid "Newest is shown"
+msgstr ""
+
+#: gui/app/replace_questions.cpp gui/app/saved_trigger_panel.cpp
+msgid "File changed"
+msgstr ""
+
+#: gui/app/replace_questions.cpp gui/app/saved_trigger_panel.cpp
+msgid "Replace"
+msgstr ""
+
+#: gui/app/replace_questions.cpp gui/app/saved_trigger_panel.cpp
+msgid "Replace {}?"
+msgstr ""
+
+#: gui/app/replace_questions.cpp
+msgid "File holds other capture now, not this one."
+msgstr ""
+
+#: gui/app/replace_questions.cpp gui/app/saved_trigger_panel.cpp
+msgid "File was changed meanwhile: replace it?"
 msgstr ""
 
 #: gui/app/saved_trigger_panel.cpp
@@ -2061,6 +2049,14 @@ msgstr ""
 
 #: gui/app/signal_take_panel.cpp
 msgid "Replaces trigger by this one (Enter)"
+msgstr ""
+
+#: gui/app/stored_settings.cpp
+msgid "Settings are not stored: {}"
+msgstr ""
+
+#: gui/app/stored_settings.cpp
+msgid "Stored settings could not be read. Their file is kept as {}"
 msgstr ""
 
 #: gui/app/trigger_card.cpp gui/app/trigger_diagram.cpp
@@ -2837,6 +2833,10 @@ msgstr ""
 
 #: gui/app/waveform_popups.cpp
 msgid "Restore default color of decoder"
+msgstr ""
+
+#: gui/app/widgets.cpp
+msgid "OK"
 msgstr ""
 
 #: gui/platform/linux/main_linux.cpp

@@ -10,7 +10,8 @@
 #include <array>
 #include <cmath>
 
-#include "theme.h"
+#include "widgets.h"
+#include "window_style.h"
 
 namespace bitoscope::gui {
 
@@ -58,6 +59,10 @@ void fieldRefusal(std::string_view why, bool dark) {
   ImGui::TextUnformatted(why.data(), why.data() + why.size());
   ImGui::PopTextWrapPos();
   ImGui::PopStyleColor();
+}
+
+void drawSessionOfQuestion(const gui_session::SessionList& sessions, gui_session::SessionId id) {
+  if (sessions.sessions().size() > 1) disabledText(sessions.find(id)->name);
 }
 
 void drawItemBox(ImVec2 min, ImVec2 max, const std::string& text, ItemLook look, bool dark) {

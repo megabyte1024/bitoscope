@@ -190,13 +190,6 @@ std::optional<TriggerProblem> triggerProblem(const RowSpec& row, const Capturing
   return std::nullopt;
 }
 
-CardFacts cardFacts(const RowSpec& row, size_t step, const Capturing& capturing, const Translator& translator) {
-  const auto kind = kindAt(row, {step});
-  if (!kind) return {};
-  return {kindTitle(*kind, translator), stepSummary(row, step, translator, vocabulariesIn(capturing)),
-          stepProblem(row, step, capturing)};
-}
-
 std::string timeInSamples(const RowSpec& row, const StepPlace& place, TimeRole role, uint64_t rateMilliHz,
                           const Translator& translator) {
   const auto time = timeAt(row, place, role);

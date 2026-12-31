@@ -116,8 +116,8 @@ std::expected<DecodeRingProducer, std::string> DecodeRingProducer::create(std::s
                                        "word of {} channels ({} bytes)", name, withThousands(spec.slot_payload_bytes),
                                        spec.num_channels, withThousands(uint64_t{spec.num_channels} * 8)));
   }
-  auto ring = br::BulkRing::create(name, spec.slot_count, spec.slot_payload_bytes, job_id, std::move(timing),
-                                   spec.flush_after_ms, br::CreatorRole::Producer);
+  auto ring = br::createRingToWrite(name, {spec.slot_count, spec.slot_payload_bytes}, job_id, std::move(timing),
+                                    spec.flush_after_ms);
   if (!ring) {
     return std::unexpected(ring.error());
   }
@@ -128,7 +128,7 @@ std::expected<DecodeRingProducer, std::string> DecodeRingProducer::create(std::s
   return producer;
 }
 
-DecodeRingProducer::DecodeRingProducer(br::BulkRing ring, uint32_t num_channels, uint64_t sample_rate_milli_hz)
+DecodeRingProducer::DecodeRingProducer(br::RingProducer ring, uint32_t num_channels, uint64_t sample_rate_milli_hz)
     : ring_(std::move(ring)), num_channels_(num_channels), sample_rate_milli_hz_(sample_rate_milli_hz) {}
 
 DecodeRingProducer::DecodeRingProducer(DecodeRingProducer&& other) noexcept
@@ -140,20 +140,6 @@ DecodeRingProducer::DecodeRingProducer(DecodeRingProducer&& other) noexcept
       next_sample_(other.next_sample_),
       fill_slots_(other.fill_slots_),
       gathering_(std::exchange(other.gathering_, Gathering{})) {}
-
-DecodeRingProducer& DecodeRingProducer::operator=(DecodeRingProducer&& other) noexcept {
-  if (this != &other) {
-    ring_ = std::move(other.ring_);
-    live_ = std::exchange(other.live_, false);
-    num_channels_ = other.num_channels_;
-    sample_rate_milli_hz_ = other.sample_rate_milli_hz_;
-    max_chunk_samples_ = other.max_chunk_samples_;
-    next_sample_ = other.next_sample_;
-    fill_slots_ = other.fill_slots_;
-    gathering_ = std::exchange(other.gathering_, Gathering{});
-  }
-  return *this;
-}
 
 DecodeRingProducer::~DecodeRingProducer() {
   if (live_ && ring_.producerState() == br::ProducerState::Attached) {

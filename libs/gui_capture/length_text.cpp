@@ -3,6 +3,7 @@
  */
 
 #include "length_text.h"
+#include "typed_numbers.h"
 
 #include <format>
 #include <limits>
@@ -16,7 +17,7 @@ namespace bitoscope::gui_capture {
 
 namespace {
 
-using display_text::TypedNumber;
+using typed_text::TypedNumber;
 
 constexpr uint64_t kMost = (std::numeric_limits<uint64_t>::max)();
 constexpr std::string_view kSpaces = " \t\r\n";
@@ -55,9 +56,9 @@ std::expected<uint64_t, std::string> samplesIn(const TypedNumber& number) {
     }
   }
   if (number.digits.empty()) return refused("length has no digits");
-  const auto samples = display_text::timesPowerOfTen(number, exponent);
+  const auto samples = typed_text::timesPowerOfTen(number, exponent);
   if (samples) return *samples;
-  if (samples.error() == display_text::NotWhole::Finer) return refused("length is not whole number of samples");
+  if (samples.error() == typed_text::NotWhole::Finer) return refused("length is not whole number of samples");
   return tooLarge();
 }
 
@@ -87,7 +88,7 @@ std::expected<uint64_t, std::string> samplesDuring(const TypedNumber& number, ui
   if (!number.unit.empty()) return refused(std::format("length has '{}' before its unit", number.unit.front()));
   if (number.digits.empty()) return refused("length has no digits");
   constexpr int kAsTyped = 0;
-  const auto count = display_text::timesPowerOfTen(number, kAsTyped);
+  const auto count = typed_text::timesPowerOfTen(number, kAsTyped);
   if (!count) return tooLarge();
   if (*count == 0) return refused("length is zero");
   if (sampleRateMilliHz == 0) return refused("length in time needs sample rate");
@@ -102,7 +103,7 @@ std::expected<uint64_t, std::string> samplesOf(std::string_view text, uint64_t s
     return refused("length in time must be whole number; for less use smaller unit, such as 500 ms");
   }
   if (time && time->before.find_first_not_of(kSpaces) == std::string_view::npos) return refused("length has no digits");
-  const auto number = display_text::readNumber(time ? time->before : text, "length");
+  const auto number = typed_text::readNumber(time ? time->before : text, "length");
   if (!number) return std::unexpected(number.error());
   if (time) return samplesDuring(*number, time->perSecond, sampleRateMilliHz);
   const auto samples = samplesIn(*number);

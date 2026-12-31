@@ -10,7 +10,6 @@
 #include <vector>
 
 #include "annotation_groups.h"
-#include "annotation_lane_layout.h"
 #include "annotation_reader.h"
 #include "lane_coverage.h"
 

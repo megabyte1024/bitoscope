@@ -10,6 +10,8 @@
 #include <string_view>
 #include <vector>
 
+#include <shown_trigger.h>
+
 #include "frame_times.h"
 #include "observation.h"
 #include "test_command.h"
@@ -65,7 +67,7 @@ std::string errorReply(std::string_view reason);
 std::string windowsReply(const std::vector<WindowInfo>& windows);
 std::string captureReply(const std::vector<SessionCapture>& captures);
 
-std::string triggerReply(const std::vector<SessionTrigger>& triggers);
+std::string triggerReply(const std::vector<gui_trigger::ShownTrigger>& triggers);
 std::string mouseCursorName(std::int32_t cursor);
 
 std::string hoverReply(const HoverInfo& hover);

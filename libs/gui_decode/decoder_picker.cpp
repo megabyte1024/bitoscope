@@ -32,7 +32,7 @@ std::vector<PickerEntry> decoderPickerEntries(const decode::DecoderRegistry& reg
     const auto decoder = registry.create(name);
     if (!decoder) continue;
     const decode::Reads reads = (*decoder)->reads();
-    std::string display = decoderDisplay(registry, name);
+    std::string display = bitoscope::decode::displayOf(**decoder);
     const DecoderVersions versions = decoderVersionsOf(registry, name);
     if (reads != decode::Reads::Streams) {
       protocols.push_back({name, display, PickerGroup::Protocol, versions.decoderVersion, versions.plugin,

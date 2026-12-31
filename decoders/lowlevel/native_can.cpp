@@ -24,6 +24,7 @@ using plugin::ValueFormat;
 DecoderDeclaration NativeCan::declaration() const {
   DecoderDeclaration d;
   d.name = "can";
+  d.display = "CAN";
   d.version = "0.6.0";
   d.channels = {{.name = "can_rx", .description = "receive line, high when idle", .display = "CAN RX"}};
   d.options = {

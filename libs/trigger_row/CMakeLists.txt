@@ -25,7 +25,7 @@ add_library(bitoscope_trigger_row STATIC
 target_include_directories(bitoscope_trigger_row PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(bitoscope_trigger_row
     PUBLIC bitoscope_trigger_steps bitoscope_trigger_items
-    PRIVATE bitoscope_fixed_math bitoscope_display_text bitoscope_free_worker bitoscope_wait_guard
+    PRIVATE bitoscope_fixed_math bitoscope_display_text bitoscope_measured_text bitoscope_free_worker bitoscope_wait_guard
 )
 target_compile_features(bitoscope_trigger_row PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_trigger_row)

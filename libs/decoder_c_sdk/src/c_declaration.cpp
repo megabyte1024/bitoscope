@@ -27,11 +27,10 @@ CDeclaration::CDeclaration(plugin::DecoderDeclaration declaration, bitoscope_dec
   for (const plugin::DecoderChannel& c : d.channels) {
     channels_.push_back({c.name.c_str(), c.description.c_str(), c.optional ? 1 : 0, c.display.c_str()});
   }
-  optionTexts_.reserve(d.options.size() * 2);
   for (const plugin::DecoderOption& o : d.options) {
-    auto& allowed = optionTexts_.emplace_back();
-    for (const std::string& v : o.allowedValues) allowed.push_back(v.c_str());
-    auto& unsupported = optionTexts_.emplace_back();
+    auto& allowed = allowedValues_.emplace_back();
+    for (const plugin::AllowedValue& v : o.allowedValues) allowed.push_back({v.value.c_str(), v.display.c_str()});
+    auto& unsupported = unsupportedValues_.emplace_back();
     for (const std::string& v : o.unsupportedValues) unsupported.push_back(v.c_str());
     options_.push_back({o.name.c_str(), o.description.c_str(), static_cast<int>(o.type), o.defaultValue.c_str(),
                         dataOrNone(allowed), allowed.size(), o.min ? 1 : 0, o.min.value_or(0), o.max ? 1 : 0,

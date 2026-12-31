@@ -8,7 +8,7 @@ target_include_directories(bitoscope_capture INTERFACE
 
 add_library(bitoscope_capture_plan INTERFACE)
 target_include_directories(bitoscope_capture_plan INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(bitoscope_capture_plan INTERFACE bitoscope_display_text bitoscope_fixed_math)
+target_link_libraries(bitoscope_capture_plan INTERFACE bitoscope_display_text bitoscope_measured_text bitoscope_fixed_math)
 target_compile_features(bitoscope_capture_plan INTERFACE cxx_std_23)
 
 target_link_libraries(bitoscope_capture INTERFACE bitoscope_capture_plan bitoscope_decode bitoscope_lz4_block bitoscope_checksum
@@ -30,13 +30,11 @@ add_library(bitoscope_raw_capture_buffer STATIC
 
 target_include_directories(bitoscope_raw_capture_buffer
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
-    PRIVATE ${CMAKE_SOURCE_DIR}/libs/core
-            ${CMAKE_SOURCE_DIR}/libs/sample_chunks
 )
 
 target_link_libraries(bitoscope_raw_capture_buffer
-    PUBLIC bitoscope_free_worker bitoscope_capture_plan bitoscope_capture_memory bitoscope_pulse_segment
-    PRIVATE bitoscope_lz4_block bitoscope_checksum bitoscope_run_segment)
+    PUBLIC bitoscope_capture_plan bitoscope_capture_memory bitoscope_pulse_segment bitoscope_window_assembler
+    PRIVATE bitoscope_free_worker bitoscope_lz4_block bitoscope_checksum bitoscope_run_segment)
 
 target_compile_features(bitoscope_raw_capture_buffer PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_raw_capture_buffer)
@@ -47,8 +45,6 @@ add_library(bitoscope_capture_read STATIC
 
 target_include_directories(bitoscope_capture_read PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/libs/core
-    ${CMAKE_SOURCE_DIR}/libs/sample_chunks
 )
 
 target_link_libraries(bitoscope_capture_read PUBLIC bitoscope_capture)
@@ -62,8 +58,6 @@ add_library(bitoscope_capture_line_source STATIC
 
 target_include_directories(bitoscope_capture_line_source PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/libs/core
-    ${CMAKE_SOURCE_DIR}/libs/sample_chunks
 )
 
 target_link_libraries(bitoscope_capture_line_source PUBLIC bitoscope_capture bitoscope_trigger_row)
@@ -77,8 +71,6 @@ add_library(bitoscope_pack_pool STATIC
 
 target_include_directories(bitoscope_pack_pool PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/libs/core
-    ${CMAKE_SOURCE_DIR}/libs/sample_chunks
 )
 
 find_package(Threads REQUIRED)
@@ -149,11 +141,9 @@ add_library(bitoscope_capture_snapshot STATIC
 
 target_include_directories(bitoscope_capture_snapshot
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
-    PRIVATE ${CMAKE_SOURCE_DIR}/libs/core
-            ${CMAKE_SOURCE_DIR}/libs/sample_chunks
 )
 
-target_link_libraries(bitoscope_capture_snapshot PUBLIC bitoscope_capture_plan)
+target_link_libraries(bitoscope_capture_snapshot PUBLIC bitoscope_capture_plan PRIVATE bitoscope_window_assembler)
 
 target_compile_features(bitoscope_capture_snapshot PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_capture_snapshot)
@@ -187,13 +177,17 @@ target_compile_features(bitoscope_arena_growth PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_arena_growth)
 
 add_library(bitoscope_capture_session STATIC
+    capture_failure.cpp
     capture_session.cpp
+    kept_range.cpp
+    run_intake.cpp
+    session_status.cpp
+    trigger_search.cpp
+    window_store.cpp
 )
 
 target_include_directories(bitoscope_capture_session PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/libs/core
-    ${CMAKE_SOURCE_DIR}/libs/sample_chunks
 )
 
 target_link_libraries(bitoscope_capture_session PUBLIC bitoscope_pack_pool bitoscope_run_segment

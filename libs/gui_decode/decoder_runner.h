@@ -61,7 +61,6 @@ class DecoderRunner {
   void endPrograms();
   bool done() const;
   void join();
-  bool readsGrowingCapture(std::size_t position) const;
   const std::vector<bool>& readsSamplesOnly() const;
   std::uint64_t buildingBytes() const;
   void mayStillTake(std::uint64_t bytes);

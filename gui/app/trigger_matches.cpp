@@ -28,11 +28,13 @@
 #include "path_text.h"
 #include "platform_services.h"
 #include "session_waveform.h"
-#include "theme.h"
 #include "tr.h"
+#include "typed_path.h"
+#include "window_style.h"
 
 namespace bitoscope::gui {
 
+using typed_text::pathOf;
 using display_text::pathText;
 
 namespace gt = gui_trigger;
@@ -57,7 +59,7 @@ gt::OpenLines GuiApp::linesOfBuffer() {
 
 std::function<void(std::uint64_t)> GuiApp::captureWorkReleased() {
   return [this](std::uint64_t work) {
-    eventQueue_.post([this, work](const gui_events::GuiEventHandlers&) {
+    eventQueue_.post([this, work] {
       if (closeFlow_.ending()) return;
       goOnWithStarts([work](gui_capture::StartFlow& flow) { return flow.searchReleased(work); });
     });
@@ -101,7 +103,7 @@ bool GuiApp::pumpMatches() {
     const gt::MatchShown before = ui.matches->shown(now);
     const std::optional<gt::SearchedCapture> searched = viewShown ? searchedCaptureOf(ui) : std::nullopt;
     gt::MatchInput input;
-    input.row = &ui.trigger.row;
+    input.row = &ui.edited.trigger.row;
     input.capture = searched ? &*searched : nullptr;
     input.blocked = runsOrRepeats(ui) || ui.startFlow.step() != gui_capture::StartFlow::Step::Idle ||
                     closeFlow_.leaving();
@@ -110,8 +112,8 @@ bool GuiApp::pumpMatches() {
     }
     input.now = now;
     if (decoders_ && decoders_->complete) {
-      ui.triggerView.words.follow(ui.trigger.row, knownDecoders(), currentTranslator());
-      input.words = &ui.triggerView.words;
+      ui.edited.view.words.follow(ui.edited.trigger.row, knownDecoders(), currentTranslator());
+      input.words = &ui.edited.view.words;
       input.items = itemSupplyOf(ui);
     }
     ui.matches->update(input);
@@ -133,7 +135,7 @@ gt::MatchBoxText GuiApp::matchBoxTextOf(const SessionUi& ui) const {
   if (!ui.matches || runsOrRepeats(ui)) return {};
   const std::optional<gt::SearchedCapture> searched = searchedCaptureOf(ui);
   return gt::matchBoxText(ui.matches->shown(std::chrono::steady_clock::now()), searched ? &*searched : nullptr,
-                          translator_);
+                          language_.translator());
 }
 
 void GuiApp::stepMatch(SessionUi& ui, bool forward) {
@@ -178,7 +180,7 @@ void GuiApp::drawMatchesBox(gui_session::SessionId id, SessionUi& ui) {
   ImGui::BeginGroup();
   ImGui::SetCursorScreenPos(ImVec2(at.x + pad.x, at.y + pad.y));
   ImGui::PushTextWrapPos(left + textWidth);
-  if (text.problem) ImGui::PushStyleColor(ImGuiCol_Text, errorTextColor(darkInUse()));
+  if (text.problem) ImGui::PushStyleColor(ImGuiCol_Text, errorTextColor(look_.dark()));
   ImGui::TextUnformatted(text.title.c_str());
   if (text.problem) ImGui::PopStyleColor();
   ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
@@ -207,7 +209,7 @@ void GuiApp::drawMatchesBox(gui_session::SessionId id, SessionUi& ui) {
     if (ImGui::BeginPopup("match_menu")) {
       ImGui::BeginDisabled(ui.writingTable);
       if (ImGui::MenuItem(withId(tr("Save as table..."), "match_save").c_str())) {
-        askForFile({FileRequest::Kind::SaveMatches, id});
+        askWhereToSaveMatches(id);
       }
       ImGui::EndDisabled();
       ImGui::EndPopup();
@@ -217,7 +219,7 @@ void GuiApp::drawMatchesBox(gui_session::SessionId id, SessionUi& ui) {
   }
   bottom += pad.y;
   draw->ChannelsSetCurrent(0);
-  draw->AddRectFilled(at, ImVec2(at.x + width, bottom), ImGui::GetColorU32(matchesBoxColor(darkInUse())),
+  draw->AddRectFilled(at, ImVec2(at.x + width, bottom), ImGui::GetColorU32(matchesBoxColor(look_.dark())),
                       style.ChildRounding);
   draw->ChannelsMerge();
   ImGui::SetCursorScreenPos(ImVec2(at.x, bottom));
@@ -229,7 +231,7 @@ void GuiApp::drawMatchTicks(ImDrawList* draw, const SessionUi& ui, const MatchAr
   if (!shown.matches) return;
   const waveform_view::Viewport& viewport = *ui.waveform->viewport;
   const std::vector<std::uint64_t>& samples = shown.matches->samples;
-  const ImU32 color = ImGui::GetColorU32(triggerPointColor(darkInUse()));
+  const ImU32 color = ImGui::GetColorU32(triggerPointColor(look_.dark()));
   const double pixel = viewport.samplesPerPixel();
   for (const double x : gt::matchTickPixels(samples, viewport.firstVisibleSample(), pixel,
                                             static_cast<double>(area.width), kLeastTickGapPixels)) {
@@ -255,14 +257,20 @@ std::optional<std::pair<std::uint64_t, std::string>> GuiApp::currentMatchFlag(co
                    trf("Match {}", display_text::withThousands(*shown.current + 1))};
 }
 
-void GuiApp::runMatchTableDialog(const FileRequest& request) {
-  const gui_session::Session* session = sessions_.find(request.session);
+void GuiApp::askWhereToSaveMatches(gui_session::SessionId id) {
+  fileDialogs_.ask({.onlyOnceAs = std::format("matches/{}", id),
+                    .folder = [this] { return pathOf(prefs_.lastFileFolder); },
+                    .show = [this, id](const std::filesystem::path& folder) { showMatchTableDialog(id, folder); }});
+}
+
+void GuiApp::showMatchTableDialog(gui_session::SessionId id, const std::filesystem::path& folder) {
+  const gui_session::Session* session = sessions_.find(id);
   if (session == nullptr) return;
   PlatformServices::FileDialog dialog;
   dialog.title = tr("Save table of matches");
   dialog.fileTypeName = tr("Table");
   dialog.allFilesName = tr("All files");
-  dialog.folder = *request.folder;
+  dialog.folder = folder;
   dialog.extension = "csv";
   dialog.fileName = save_name::fileSafeName(std::format("{}_matches.csv", session->name));
   const auto chosen = platform_.askSavePath(dialog);
@@ -273,7 +281,7 @@ void GuiApp::runMatchTableDialog(const FileRequest& request) {
   if (!*chosen) return;
   prefs_.lastFileFolder = pathText((*chosen)->path.parent_path());
   constexpr bool replace = false;
-  saveMatches(request.session, **chosen, replace);
+  saveMatches(id, **chosen, replace);
 }
 
 void GuiApp::saveMatches(gui_session::SessionId id, const gui_file_work::ChosenFile& chosen, bool replace) {
@@ -315,7 +323,7 @@ void GuiApp::matchTableWritten(gui_session::SessionId id, const std::filesystem:
     if (const auto ui = sessionUi_.find(id); ui != sessionUi_.end()) ui->second.writingTable = false;
   };
   if (!result && result.error().existsAlready) {
-    askToReplace(id, path, ReplaceReason::FileExists, [this, id, path, ended](bool replace) {
+    replaceQuestions_.ask(id, path, ReplaceQuestions::Reason::FileExists, [this, id, path, ended](bool replace) {
       ended();
       if (replace) saveMatches(id, {path}, replace);
     });

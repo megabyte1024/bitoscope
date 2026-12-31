@@ -45,7 +45,7 @@ std::expected<bool, std::string> commitDecoderName(std::span<DecoderConfig> conf
     return true;
   }
   const DecoderConfig& config = configs[index];
-  if (name == config.id() || name == displayInstanceName(config.id(), config.decoderName()) ||
+  if (name == config.id() || name == displayInstanceName(config, registry) ||
       name == decoderBarName(configs, index, registry)) {
     return false;
   }
@@ -55,7 +55,7 @@ std::expected<bool, std::string> commitDecoderName(std::span<DecoderConfig> conf
     }
     return true;
   }
-  const std::string stored = storedInstanceId(name, config.decoderName());
+  const std::string stored = storedInstanceId(name, config.decoderName(), registry);
   if (auto renamed = renameDecoder(configs, index, stored, registry); !renamed) {
     std::string message = renamed.error();
     const std::string asked = std::format("'{}'", stored);

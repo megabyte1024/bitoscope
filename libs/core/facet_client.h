@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "ipc_messages.h"
 #include "ipc_properties.h"
 
 namespace bitoscope::host {
@@ -43,9 +44,7 @@ class FacetClient {
         driver_device_id_(std::move(driver_device_id)),
         facet_(std::move(facet)) {}
 
-  std::expected<std::string, std::string> call(std::string_view payload) const {
-    return transport_->sendCommand(driver_device_id_, facet_, payload);
-  }
+  std::expected<std::string, std::string> send(const std::expected<ipc::Bytes, std::string>& command) const;
 
   std::expected<void, PropertiesRefusal> setProperties(std::span<const ipc::props::PropertyValue> values) const {
     return transport_->setProperties(driver_device_id_, facet_, values);

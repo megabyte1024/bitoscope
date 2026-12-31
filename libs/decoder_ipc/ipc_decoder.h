@@ -36,12 +36,18 @@ using Limit = props::Bound;
 using props::Unbounded;
 using props::UnknownMember;
 
+struct AllowedValue {
+  std::string value;
+  std::string display{};
+  bool operator==(const AllowedValue&) const = default;
+};
+
 struct OptionSpec {
   std::string name;
   std::string description;
   OptionType type = OptionType::unspecified;
   std::string defaultValue;
-  std::vector<std::string> allowedValues;
+  std::vector<AllowedValue> allowedValues;
   Limit min;
   Limit max;
   std::vector<std::string> unsupportedValues;

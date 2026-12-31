@@ -14,8 +14,9 @@
 
 #include "numbers_as_text.h"
 #include "path_text.h"
-#include "theme.h"
 #include "tr.h"
+#include "typed_path.h"
+#include "window_style.h"
 
 namespace bitoscope::gui {
 
@@ -57,7 +58,7 @@ std::string chipTip(const gc::HistoryEntry& entry) {
   const std::string at = std::format("{:04}-{:02}-{:02} {}", when.year, when.month, when.day, clockText(when));
   std::string rest = entry.capture ? samplesLine(*entry.capture) : entry.failure;
   if (entry.capture && entry.capture->saving->file()) {
-    const std::filesystem::path file = display_text::pathOf(entry.capture->saving->file()->path);
+    const std::filesystem::path file = typed_text::pathOf(entry.capture->saving->file()->path);
     rest += std::format("\n{}", trf("Saved to {}", display_text::pathText(file.filename())));
   }
   return std::format("{}\n{}", at, rest);
@@ -139,7 +140,7 @@ void GuiApp::drawRepeatStrip(SessionUi& ui) {
   if (ImGui::BeginChild("captures", ImVec2(visible, repeatStripHeight()), ImGuiChildFlags_None,
                         ImGuiWindowFlags_HorizontalScrollbar)) {
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    const float scale = uiScale();
+    const float scale = look_.scale();
     for (std::size_t i = 0; i < chips.size(); ++i) {
       const Chip& chip = chips[i];
       const bool failed = !chip.entry->capture.has_value();
@@ -162,7 +163,7 @@ void GuiApp::drawRepeatStrip(SessionUi& ui) {
                               ImGui::GetColorU32(frame), style.FrameRounding, thickness);
       }
       draw->AddText(ImVec2(min.x + style.FramePadding.x, min.y + style.FramePadding.y),
-                    failed ? ImGui::GetColorU32(errorTextColor(darkInUse())) : ImGui::GetColorU32(ImGuiCol_Text),
+                    failed ? ImGui::GetColorU32(errorTextColor(look_.dark())) : ImGui::GetColorU32(ImGuiCol_Text),
                     chip.label.c_str());
       if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled) &&
           ImGui::BeginTooltip()) {

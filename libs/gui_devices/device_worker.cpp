@@ -11,6 +11,7 @@
 #include <format>
 #include <utility>
 
+#include "device_events.h"
 #include "device_watcher_adapter.h"
 #include "failure_as_error.h"
 
@@ -62,32 +63,28 @@ void DeviceWorker::discover() {
   finder_.post([this] {
     const std::filesystem::path directory = host_->driverDirectory();
     const std::vector<std::string> drivers = host_->drivers();
-    queue_.post([directory, drivers](const ge::GuiEventHandlers& handlers) {
-      if (handlers.onDriversFound) handlers.onDriversFound(directory, drivers);
-    });
+    queue_.tell(&DeviceEvents::onDriversFound, directory, drivers);
     for (const std::string& driver : drivers) post(driver, [this, driver] { look(driver); });
   });
 }
 
 void DeviceWorker::look(const std::string& driver) {
   const auto watched = ge::failureAsError(
-      [&] { return host_->watch(driver, ge::makePostingDeviceWatcherEvents(queue_, driver)); });
+      [&] { return host_->watch(driver, makePostingDeviceWatcherEvents(queue_, driver)); });
   if (watched || stopping()) {
     return;
   }
   const auto listed = ge::failureAsError([&] { return host_->listDevices(driver); });
-  queue_.post([driver, listed, why = std::format("could not watch: {}",
-                                                 watched.error())](const ge::GuiEventHandlers& handlers) {
-    if (handlers.onDevicesListed) handlers.onDevicesListed(driver, listed);
-    if (listed && listed->supportsWatch && handlers.onWatchEnded) handlers.onWatchEnded(driver, why);
+  queue_.tell<DeviceEvents>([driver, listed, why = std::format("could not watch: {}",
+                                                               watched.error())](const DeviceEvents& listener) {
+    if (listener.onDevicesListed) listener.onDevicesListed(driver, listed);
+    if (listed && listed->supportsWatch && listener.onWatchEnded) listener.onWatchEnded(driver, why);
   });
 }
 
 void DeviceWorker::list(const std::string& driver) {
   const auto listed = ge::failureAsError([&] { return host_->listDevices(driver); });
-  queue_.post([driver, listed](const ge::GuiEventHandlers& handlers) {
-    if (handlers.onDevicesListed) handlers.onDevicesListed(driver, listed);
-  });
+  queue_.tell(&DeviceEvents::onDevicesListed, driver, listed);
 }
 
 void DeviceWorker::relist(std::string driver) {

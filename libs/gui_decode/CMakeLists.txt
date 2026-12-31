@@ -15,6 +15,7 @@ add_library(bitoscope_gui_decode STATIC
     decoded_annotations.h
     decode_budget.cpp
     decode_budget.h
+    decode_events.h
     decode_placement.cpp
     decode_placement.h
     decode_progress.cpp
@@ -99,6 +100,8 @@ target_link_libraries(bitoscope_gui_decode
            bitoscope_free_worker bitoscope_trigger_row
     PRIVATE Threads::Threads
             bitoscope_display_text
+            bitoscope_typed_text
+            bitoscope_joined_text
 )
 
 target_compile_features(bitoscope_gui_decode PUBLIC cxx_std_23)

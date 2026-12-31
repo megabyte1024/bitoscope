@@ -190,7 +190,7 @@ typedef struct bitoscope_decoder_channel {
   const char* name;        /* IMPLEMENT: required, unique in the decoder: what the user binds ("rx=3") */
   const char* description;
   int optional;            /* IMPLEMENT: 0: every job binds it; 1: a job may leave it unbound */
-  const char* display;     /* IMPLEMENT: what a user READS in place of name; NULL or "": host makes it from name */
+  const char* display;     /* IMPLEMENT: what a user READS in place of name; NULL or "": name as typed */
 } bitoscope_decoder_channel;
 
 /* IMPLEMENT: One stream a decoder writes, for an upper decoder to read. You pass arrays of it, so its size is
@@ -210,7 +210,7 @@ typedef struct bitoscope_decoder_output {
   uint32_t width;          /* IMPLEMENT: the word width, 1-32; ignored when width_option names an option */
   const char* width_option; // IMPLEMENT: an INTEGER option of this decoder that sets the width (UART's "data_bits"); NULL or "": `width`
   const char* requires_channel; // IMPLEMENT: a channel of this decoder that must be bound for the output to exist; NULL or "": none
-  const char* display;     /* IMPLEMENT: what a user READS in place of name; NULL or "": host makes it from name */
+  const char* display;     /* IMPLEMENT: what a user READS in place of name; NULL or "": name as typed */
   const char* carries;     /* IMPLEMENT: the protocol its items carry ("spi"); NULL: none declared */
   const char* carries_input; /* IMPLEMENT: an input of this decoder whose protocol it passes on; NULL: none declared */
 } bitoscope_decoder_output;
@@ -223,8 +223,14 @@ typedef struct bitoscope_decoder_input {
   int type;                /* IMPLEMENT: BITOSCOPE_STREAM_... */
   uint32_t width;          /* IMPLEMENT: the word width it reads; 0: any */
   int optional;            /* IMPLEMENT: 0: every job binds it; 1: a job may leave it unbound */
-  const char* display;     /* IMPLEMENT: what a user READS in place of name; NULL or "": host makes it from name */
+  const char* display;     /* IMPLEMENT: what a user READS in place of name; NULL or "": name as typed */
 } bitoscope_decoder_input;
+
+/* IMPLEMENT: One value that an option allows. You pass arrays of it, so its size is the stride a host reads them by. */
+typedef struct bitoscope_allowed_value {
+  const char* value;         /* IMPLEMENT: required: what the user types ("msb-first") */
+  const char* display;       /* IMPLEMENT: what a user READS in place of value ("MSB first"); NULL or "": value as typed */
+} bitoscope_allowed_value;
 
 /* IMPLEMENT: One option of a decoder ("baudrate"). You pass arrays of it, so its size is the stride a host
  * reads them by. */
@@ -233,7 +239,7 @@ typedef struct bitoscope_decoder_option {
   const char* description;
   int type;                  /* IMPLEMENT: BITOSCOPE_OPTION_STRING or BITOSCOPE_OPTION_INTEGER */
   const char* default_value; /* IMPLEMENT: as the user would write it; allowed, within the limits, not unsupported */
-  const char* const* allowed_values; /* IMPLEMENT: the only values allowed; none: any (within the limits) */
+  const bitoscope_allowed_value* allowed_values; /* IMPLEMENT: the only values allowed; none: any (within the limits) */
   size_t num_allowed_values;
   int has_min;               /* IMPLEMENT: an integer option's limits, inclusive */
   int64_t min;
@@ -241,7 +247,7 @@ typedef struct bitoscope_decoder_option {
   int64_t max;
   const char* const* unsupported_values; // IMPLEMENT: values this decoder does not implement yet: refused with "not supported yet"
   size_t num_unsupported_values;
-  const char* display;       /* IMPLEMENT: what a user READS in place of name; NULL or "": host makes it from name */
+  const char* display;       /* IMPLEMENT: what a user READS in place of name; NULL or "": name as typed */
 } bitoscope_decoder_option;
 
 /* IMPLEMENT: What a class MEANS: the host picks its colour from this, per theme, so a decoder never
@@ -439,7 +445,7 @@ typedef struct bitoscope_decoder {
   const bitoscope_decoder_input* inputs;   /* IMPLEMENT: the streams it reads: a decoder has channels, inputs or both */
   size_t num_inputs;
   /* IMPLEMENT: What a user READS in place of this decoder's name (a name stays what the user types). NULL or "":
-   * the host makes the display form from the name. UTF-8. Each channel, option, output and input
+   * the name as typed. UTF-8, shown exactly as you write it. Each channel, input, output, option and allowed value
    * carries its own `display` inside its own struct. */
   const char* display;
   /* IMPLEMENT: The decoders whose output this decoder is DESIGNED to read, by their names ("spi", "qspi" for a

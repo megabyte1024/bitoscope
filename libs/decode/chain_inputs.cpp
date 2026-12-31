@@ -28,9 +28,10 @@ std::expected<BoundInput, std::string> readOutput(std::string_view id, const Dec
   return BoundInput{std::format("{}.{}", id, output), *out, lower.resolvedWidth(*out), lower.widthNote(*out), &lower};
 }
 
-std::expected<void, SettingRefusal> checkInputsFit(const Decoder& reader, const InputMap& inputs) {
+std::expected<void, SettingRefusal> checkInputsFit(const Decoder& reader, const InputMap& inputs,
+                                                   const DecoderRegistry& decoders) {
   for (const auto& [input, bound] : inputs) {
-    if (auto fits = checkProtocolFit(reader, bound.source, *bound.from, bound.output); !fits) {
+    if (auto fits = checkProtocolFit(reader, bound.source, *bound.from, bound.output, decoders); !fits) {
       return std::unexpected(SettingRefusal{std::move(fits.error()), {{SettingKind::Input, input}}});
     }
   }
@@ -38,7 +39,8 @@ std::expected<void, SettingRefusal> checkInputsFit(const Decoder& reader, const 
 }
 
 std::expected<void, std::string> configureReading(Decoder& decoder, const ChannelMap& channels,
-                                                  const OptionMap& options, std::span<const ReadFrom> reads) {
+                                                  const OptionMap& options, std::span<const ReadFrom> reads,
+                                                  const DecoderRegistry& decoders) {
   InputMap inputs;
   for (const ReadFrom& read : reads) {
     auto bound = readOutput(read.id, *read.lower, read.output);
@@ -46,7 +48,7 @@ std::expected<void, std::string> configureReading(Decoder& decoder, const Channe
     inputs.emplace(read.input, std::move(*bound));
   }
   if (auto configured = decoder.configure(channels, options, inputs); !configured) return configured;
-  if (auto fits = checkInputsFit(decoder, inputs); !fits) return std::unexpected(std::move(fits.error().why));
+  if (auto fits = checkInputsFit(decoder, inputs, decoders); !fits) return std::unexpected(std::move(fits.error().why));
   return {};
 }
 

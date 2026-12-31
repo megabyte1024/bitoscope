@@ -7,29 +7,17 @@
 #include <format>
 #include <utility>
 
+#include "decode_ring_encoding.h"
 #include "numbers_as_text.h"
-#include "ring_encoding.h"
+#include "ring_text.h"
 
 namespace bitoscope::plugin_ring {
 
+using bulk_ring::hexId;
+using bulk_ring::inQuotes;
 using display_text::withThousands;
 
 namespace br = bitoscope::bulk_ring;
-
-namespace {
-
-std::string hexId(uint64_t v) {
-  static constexpr char kDigits[] = "0123456789abcdef";
-  std::string out = "0x";
-  for (int shift = 60; shift >= 0; shift -= 4) {
-    out += kDigits[(v >> shift) & 0xFu];
-  }
-  return out;
-}
-
-std::string inQuotes(std::string_view name) { return std::format("\"{}\"", name); }
-
-}
 
 std::span<const uint8_t> DecodeRecord::plane(uint32_t channel) const {
   if (kind != DecodeRecordKind::Planes || channel >= num_channels) {
@@ -50,7 +38,7 @@ std::expected<DecodeRingReader, std::string> DecodeRingReader::open(std::string_
   if (num_channels == 0) {
     return std::unexpected(std::format("cannot read decode ring {} for no channels", inQuotes(name)));
   }
-  auto ring = br::BulkRing::open(name, std::move(timing));
+  auto ring = br::AttachedRing::open(name, std::move(timing));
   if (!ring) {
     return std::unexpected(std::format("cannot read decode ring {}: {}", inQuotes(name), ring.error()));
   }
@@ -62,39 +50,8 @@ std::expected<DecodeRingReader, std::string> DecodeRingReader::open(std::string_
   return DecodeRingReader(std::move(*ring), num_channels);
 }
 
-DecodeRingReader::DecodeRingReader(br::BulkRing ring, uint32_t num_channels)
+DecodeRingReader::DecodeRingReader(br::AttachedRing ring, uint32_t num_channels)
     : ring_(std::move(ring)), num_channels_(num_channels) {}
-
-DecodeRingReader::DecodeRingReader(DecodeRingReader&& other) noexcept
-    : ring_(std::move(other.ring_)),
-      live_(std::exchange(other.live_, false)),
-      num_channels_(other.num_channels_),
-      next_sample_(other.next_sample_),
-      held_(std::exchange(other.held_, false)),
-      held_record_(other.held_record_),
-      invalid_(std::move(other.invalid_)) {}
-
-DecodeRingReader& DecodeRingReader::operator=(DecodeRingReader&& other) noexcept {
-  if (this != &other) {
-    close();
-    ring_ = std::move(other.ring_);
-    live_ = std::exchange(other.live_, false);
-    num_channels_ = other.num_channels_;
-    next_sample_ = other.next_sample_;
-    held_ = std::exchange(other.held_, false);
-    held_record_ = other.held_record_;
-    invalid_ = std::move(other.invalid_);
-  }
-  return *this;
-}
-
-DecodeRingReader::~DecodeRingReader() { close(); }
-
-void DecodeRingReader::close() {
-  if (live_) {
-    ring_.close();
-  }
-}
 
 DecodeRead DecodeRingReader::next(uint64_t deadline_ms) {
   if (!invalid_.empty()) {
@@ -215,7 +172,7 @@ DecodeRead DecodeRingReader::fetch(uint64_t deadline_ms) {
   if (h.num_samples == 0) {
     return refuse("has no samples");
   }
-  const auto bytes = chunkPayloadBytes(h.encoding, h.num_channels, h.num_samples);
+  const auto bytes = decodePayloadBytes(h.encoding, h.num_channels, h.num_samples);
   if (!bytes || *bytes != h.payload_bytes) {
     return refuse(std::format(
         "carries {} payload bytes; {} samples of {}{}{}", withThousands(h.payload_bytes), withThousands(h.num_samples),

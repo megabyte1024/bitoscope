@@ -4,8 +4,8 @@
 
 #include "decoder_versions.h"
 
-#include "display_text.h"
 #include "plugin_decoder.h"
+#include "spec_display.h"
 
 namespace bitoscope::gui_decode {
 
@@ -24,7 +24,7 @@ std::vector<DecoderPluginVersionRow> decoderPluginVersionRows(
   for (const auto& [name, info] : plugins) {
     DecoderPluginVersionRow row{name, info.pluginVersion, {}};
     for (const bitoscope::ipc::decoder::DecoderInfo& d : info.decoders) {
-      row.decoders.push_back({display_text::shownName(d.name, d.display), d.version});
+      row.decoders.push_back({bitoscope::decode::shownName(d.name, d.display), d.version});
     }
     rows.push_back(std::move(row));
   }

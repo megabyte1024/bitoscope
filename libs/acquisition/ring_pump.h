@@ -13,7 +13,7 @@
 #include <string>
 #include <thread>
 
-#include "bulk_ring.h"
+#include "ring_consumer.h"
 #include "capture_session.h"
 #include "host_ring.h"
 #include "ring_config.h"
@@ -37,7 +37,7 @@ enum class RingPumpEnd {
 class RingPump {
  public:
   static std::expected<std::unique_ptr<RingPump>, std::string> start(
-      bitoscope::bulk_ring::BulkRing& ring,
+      bitoscope::bulk_ring::RingConsumer& ring,
       std::shared_ptr<bitoscope::capture::CaptureSession> session, RingPumpConfig config = {});
 
   ~RingPump();
@@ -52,7 +52,7 @@ class RingPump {
   RingPumpEnd end() const { return end_.load(std::memory_order_acquire); }
 
  private:
-  RingPump(bitoscope::bulk_ring::BulkRing& ring,
+  RingPump(bitoscope::bulk_ring::RingConsumer& ring,
            std::shared_ptr<bitoscope::capture::CaptureSession> session, RingPumpConfig config);
 
   void run();
@@ -60,7 +60,7 @@ class RingPump {
   void tellFailure();
   void deliver(const bitoscope::bulk_ring::ReadChunk& chunk);
 
-  bitoscope::bulk_ring::BulkRing& ring_;
+  bitoscope::bulk_ring::RingConsumer& ring_;
   std::shared_ptr<bitoscope::capture::CaptureSession> session_;
   RingPumpConfig config_;
   std::atomic<bool> stop_{false};
@@ -97,7 +97,7 @@ class AttemptRing {
 
   std::string name_;
   uint32_t slot_count_ = 0;
-  std::unique_ptr<bitoscope::bulk_ring::BulkRing> ring_;
+  std::unique_ptr<bitoscope::bulk_ring::RingConsumer> ring_;
   std::unique_ptr<RingPump> pump_;
   uint64_t peak_ = 0;
   uint64_t chunks_read_ = 0;

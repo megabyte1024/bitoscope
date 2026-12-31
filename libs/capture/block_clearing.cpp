@@ -130,6 +130,8 @@ bool workBlocks(std::span<const std::span<uint8_t>> blocks, uint32_t workers, Cl
 
 }
 
+uint32_t defaultClearingWorkers(uint32_t hardware_threads) { return hardware_threads > 3 ? hardware_threads - 2 : 1; }
+
 std::thread SystemClearingThreads::start(std::function<void()> work) { return std::thread(std::move(work)); }
 
 bool clearBlocks(std::span<const std::span<uint8_t>> blocks, uint32_t workers, ClearingThreads& threads,

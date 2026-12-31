@@ -9,27 +9,17 @@
 #include <span>
 #include <utility>
 
-#include "display_text.h"
+#include "joined_text.h"
 #include "path_text.h"
 #include "plugin_process.h"
+#include "spec_display.h"
+#include "typed_path.h"
 
 namespace bitoscope::cli {
 
-using display_text::pathOf;
+using typed_text::pathOf;
 using display_text::pathText;
-
-namespace {
-
-std::string joined(const std::vector<std::string>& names) {
-  std::string out;
-  for (const std::string& name : names) {
-    if (!out.empty()) out += ", ";
-    out += name;
-  }
-  return out;
-}
-
-}
+using joined_text::joined;
 
 std::filesystem::path decoderDirectory(std::string_view decoder_dir, const std::filesystem::path& executable) {
   if (!decoder_dir.empty()) return pathOf(decoder_dir);
@@ -143,14 +133,28 @@ std::vector<std::string> decoderWindowWarnings(std::span<const decode::ChainInst
   return lines;
 }
 
-std::string describeDecoderPlugin(std::string_view name, const ipc::decoder::DecoderFacetInfo& info) {
+namespace {
+
+std::string nameOfDecoder(std::span<const decoder_host::ListedDecoderPlugin> installed, const std::string& id) {
+  for (const decoder_host::ListedDecoderPlugin& plugin : installed) {
+    if (!plugin.info) continue;
+    const auto found = std::ranges::find(plugin.info->decoders, id, &ipc::decoder::DecoderInfo::name);
+    if (found != plugin.info->decoders.end()) return decode::shownName(found->name, found->display);
+  }
+  return id;
+}
+
+}
+
+std::string describeDecoderPlugin(std::string_view name, const ipc::decoder::DecoderFacetInfo& info,
+                                  std::span<const decoder_host::ListedDecoderPlugin> installed) {
   std::string text(name);
   if (!info.pluginVersion.empty()) text += std::format(" {}", info.pluginVersion);
   text += ": ";
   if (info.decoders.empty()) return std::format("{}no decoders\n", text);
   text += std::format("{}{}", info.decoders.size(), info.decoders.size() == 1 ? " decoder\n" : " decoders\n");
   const auto shown = [](const std::string& name, const std::string& display) {
-    const std::string reads = display_text::shownName(name, display);
+    const std::string reads = decode::shownName(name, display);
     return reads == name ? name : std::format("{} ({})", reads, name);
   };
   const auto names = [&shown](const auto& list) {
@@ -176,7 +180,7 @@ std::string describeDecoderPlugin(std::string_view name, const ipc::decoder::Dec
     if (!d.protocols.empty()) {
       std::string designed;
       for (const std::string& id : d.protocols) {
-        designed += std::format("{}{}", designed.empty() ? "" : ", ", display_text::displayName(id));
+        designed += std::format("{}{}", designed.empty() ? "" : ", ", nameOfDecoder(installed, id));
       }
       text += std::format("; designed for {}", designed);
     }

@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <format>
 
+#include "host_firmware_update.h"
+
 namespace bitoscope::host::pipe {
 
 namespace {
@@ -39,9 +41,7 @@ std::expected<ipc::firmware::FirmwareUpdateInfo, std::string> FirmwareUpdateClie
 }
 
 std::expected<std::string, std::string> FirmwareUpdateClient::send(const fw::FirmwareUpdateCommand& command) {
-  const auto bytes = fw::encodeCommand(command);
-  if (!bytes) return std::unexpected(std::format("firmware update command cannot be encoded: {}", bytes.error()));
-  return client_.call(std::string_view(reinterpret_cast<const char*>(bytes->data()), bytes->size()));
+  return client_.send(fw::encodeCommand(command));
 }
 
 std::expected<uint32_t, std::string> FirmwareUpdateClient::upload(std::span<const uint8_t> file,

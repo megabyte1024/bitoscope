@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 add_library(bitoscope_decoder_ring STATIC
+    decode_ring_encoding.cpp
     decode_ring_reader.cpp
 )
 
@@ -9,8 +10,7 @@ target_include_directories(bitoscope_decoder_ring PUBLIC
 )
 
 target_link_libraries(bitoscope_decoder_ring PUBLIC
-    bitoscope_plugin_ring
-    bitoscope_bulk_ring
+    bitoscope_ring_consumer
 )
 
 target_link_libraries(bitoscope_decoder_ring PRIVATE bitoscope_display_text)

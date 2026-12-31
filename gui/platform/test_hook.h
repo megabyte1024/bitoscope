@@ -48,8 +48,6 @@ std::uint64_t steadyNs();
 
 gui_test_input::SessionCapture sessionCaptureOf(const GuiApp::PanelCaptureStatus& panel);
 
-gui_test_input::SessionTrigger sessionTriggerOf(const GuiApp::PanelTrigger& panel);
-
 class TestHook {
  public:
   using Screenshot = std::function<std::expected<gui_test_input::RgbaPicture, std::string>()>;

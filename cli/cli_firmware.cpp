@@ -16,8 +16,11 @@
 #include "facet_access.h"
 #include "firmware_file.h"
 #include "firmware_update_pipe_client.h"
+#include "host_firmware_update.h"
+#include "measured_text.h"
 #include "numbers_as_text.h"
 #include "path_text.h"
+#include "typed_path.h"
 
 namespace bitoscope::cli {
 
@@ -223,7 +226,7 @@ int runFlashFirmware(const CliOptions& opts, const host::pipe::DriverDevice& ses
                      FirmwareEvents& events, std::ostream& out, std::ostream& err, const FirmwareSeams& seams) {
   auto client = acquisition::makeFirmwareUpdateClient(session, transport);
   if (!client) return failed(err, client.error());
-  const std::filesystem::path path = display_text::pathOf(opts.firmware_file);
+  const std::filesystem::path path = typed_text::pathOf(opts.firmware_file);
   const auto file = firmware_file::readFirmwareFile(path);
   if (!file) return failed(err, std::format("firmware file '{}' {}", opts.firmware_file, file.error()));
 
@@ -258,7 +261,7 @@ int runFlashFirmware(const CliOptions& opts, const host::pipe::DriverDevice& ses
   if (const auto started = client->start(*uploaded, *model, confirmed); !started) return failed(err, started.error());
   const std::string time = info.estimatedSeconds == 0
                                ? std::string()
-                               : std::format("; it takes up to {}", display_text::formatExpectedTime(info.estimatedSeconds));
+                               : std::format("; it takes up to {}", measured_text::formatExpectedTime(info.estimatedSeconds));
   out << std::format("firmware update started{}: do not unplug analyzer", time) << std::endl;
 
   const Outcome result = waitForFinish(*client, events, out, seams);

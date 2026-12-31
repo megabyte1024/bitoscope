@@ -9,7 +9,6 @@
 #include <format>
 
 #include "annotation_role.h"
-#include "display_text.h"
 
 namespace bitoscope::cli {
 
@@ -100,7 +99,7 @@ std::expected<AnnotationFilter, std::string> resolveAnnotationFilter(
       }
       if (!matched) {
         return std::unexpected(std::format("-A '{}': {} declares no annotation class '{}'; it declares: {}", text,
-                                           display_text::displayName(found->decoder->name()), word,
+                                           displayOf(*found->decoder), word,
                                            declaredList(declared)));
       }
     }

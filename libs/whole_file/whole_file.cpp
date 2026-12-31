@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <exception>
 #include <format>
 #include <random>
 #include <utility>
@@ -135,11 +136,22 @@ std::expected<std::string, std::error_code> wholeTextOf(const std::filesystem::p
   if (!file) return std::unexpected(file.error());
   const auto size = file->size();
   if (!size) return std::unexpected(size.error());
-  std::string text(static_cast<size_t>(*size), '\0');
+  std::string text;
+  try {
+    text.resize(static_cast<size_t>(*size));
+  } catch (const std::exception&) {
+    return std::unexpected(std::make_error_code(std::errc::not_enough_memory));
+  }
   const auto got = file->readAt(0, {reinterpret_cast<uint8_t*>(text.data()), text.size()});
   if (!got) return std::unexpected(got.error());
   text.resize(*got);
   return text;
+}
+
+std::expected<std::string, std::string> wholeTextOrReason(const std::filesystem::path& path) {
+  auto text = wholeTextOf(path);
+  if (text) return std::move(*text);
+  return std::unexpected(std::format("cannot read {}: {}", display_text::pathText(path), reasonText(text.error())));
 }
 
 std::expected<void, NotWritten> writeWholeFile(const std::filesystem::path& target, std::string_view text,

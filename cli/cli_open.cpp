@@ -22,19 +22,21 @@
 #include "cli_exit_codes.h"
 #include "cli_output_check.h"
 #include "cli_trigger_file.h"
+#include "hdf5_capture_reader.h"
 #include "listed_items.h"
+#include "match_table.h"
+#include "measured_text.h"
+#include "mul_div.h"
 #include "numbers_as_text.h"
 #include "path_text.h"
-#include "row_vocabularies.h"
-#include "stored_decode.h"
-#include "row_search.h"
-#include "hdf5_capture_reader.h"
-#include "match_table.h"
-#include "mul_div.h"
 #include "reached_text.h"
 #include "row_from_matches.h"
+#include "row_search.h"
+#include "row_vocabularies.h"
+#include "stored_decode.h"
 #include "trigger_json.h"
 #include "trigger_sentence.h"
+#include "typed_path.h"
 
 namespace bitoscope::cli {
 
@@ -70,7 +72,7 @@ std::expected<std::optional<Trigger>, Refusal> readTrigger(const CliOptions& opt
     return std::unexpected(Refusal{kExitUsage, moved.error()});
   }
   std::string name = file->name;
-  if (name.empty()) name = display_text::pathText(display_text::pathOf(opts.trigger_file).stem());
+  if (name.empty()) name = display_text::pathText(typed_text::pathOf(opts.trigger_file).stem());
   return Trigger{std::move(file->row), std::move(name)};
 }
 
@@ -262,7 +264,7 @@ std::expected<int, Refusal> search(const CliOptions& opts, const OpenSeams& seam
   const auto span = static_cast<int64_t>(
       fixed_math::mulDivFloor(source->samples(), kPsPerSecondTimesMilli, meta.sample_rate_milli_hz));
   seams.out << std::format("{}: {}, {} at {}, {}\ntrigger: {}\n", opts.open_file,
-                           counted(source->samples(), "sample", "samples"), display_text::formatTimePs(span),
+                           counted(source->samples(), "sample", "samples"), measured_text::formatTimePs(span),
                            display_text::formatFrequency(meta.sample_rate_milli_hz),
                            counted(meta.channels.size(), "channel", "channels"), oneLine(trigger->name));
   for (const std::string& step : trigger_sentence::triggerSentence(trigger->row, i18n::Translator(), *vocabularies)) {

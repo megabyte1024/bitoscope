@@ -27,7 +27,7 @@ target_include_directories(bitoscope_gui_prefs PUBLIC
 )
 
 find_package(nlohmann_json CONFIG REQUIRED)
-target_link_libraries(bitoscope_gui_prefs PRIVATE nlohmann_json::nlohmann_json bitoscope_display_text bitoscope_whole_file)
+target_link_libraries(bitoscope_gui_prefs PRIVATE nlohmann_json::nlohmann_json bitoscope_display_text bitoscope_typed_text bitoscope_whole_file)
 target_link_libraries(bitoscope_gui_prefs PUBLIC bitoscope_gui_session)
 target_link_libraries(bitoscope_gui_prefs PUBLIC bitoscope_waveform_view)
 target_link_libraries(bitoscope_gui_prefs PUBLIC bitoscope_decode)

@@ -10,18 +10,19 @@
 #include <utility>
 
 #include "capture_plan.h"
+#include "ring_creation.h"
 
 namespace bitoscope::acquisition {
 
 namespace br = bitoscope::bulk_ring;
 
-std::expected<std::unique_ptr<br::BulkRing>, std::string> createHostRing(const RingGeometry& geometry,
+std::expected<std::unique_ptr<br::RingConsumer>, std::string> createHostRing(const RingGeometry& geometry,
                                                                         uint64_t capture_id) {
   try {
-    auto ring = br::BulkRing::create(br::makeRingName(), geometry.slot_count,
-                                     geometry.slot_payload_bytes, capture_id);
+    auto ring = br::createRingToRead(br::makeRingName(), {geometry.slot_count, geometry.slot_payload_bytes},
+                                     capture_id);
     if (!ring) return std::unexpected(ring.error());
-    return std::make_unique<br::BulkRing>(std::move(*ring));
+    return std::make_unique<br::RingConsumer>(std::move(*ring));
   } catch (const std::bad_alloc&) {
     return std::unexpected(std::format("out of memory making bulk ring of {} slots of {} bytes",
                                        geometry.slot_count,

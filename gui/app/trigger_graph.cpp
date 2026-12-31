@@ -13,9 +13,9 @@
 #include <utility>
 
 #include "drawn_parts.h"
-#include "theme.h"
 #include "tr.h"
 #include "trigger_diagram.h"
+#include "window_style.h"
 
 namespace bitoscope::gui {
 

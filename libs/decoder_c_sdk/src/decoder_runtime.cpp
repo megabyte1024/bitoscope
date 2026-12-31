@@ -19,13 +19,14 @@
 
 #include <capnp/message.h>
 
-#include "decode_ring_reader.h"
 #include "decode_input.h"
-#include "decode_job.h"
+#include "decode_ring_reader.h"
 #include "decoder.h"
+#include "decoder_events.h"
 #include "frame_output.h"
 #include "ipc_decoder_build.h"
 #include "numbers_as_text.h"
+#include "prepared_job.h"
 
 namespace bitoscope::plugin_c_sdk {
 
@@ -413,7 +414,7 @@ void DecoderRuntime::run(Job& runtimeJob) {
       const auto valueOf = [&](const bitoscope_annotation& a) {
         return anyBytes && check.showsBytes(a.cls) ? nextValue++ : a.value;
       };
-      if (auto s = sendFacetEvent(dec::kFacetName, [&](capnp::MessageBuilder& message) {
+      if (auto s = sendBuiltEvent([&](capnp::MessageBuilder& message) {
             dec::buildAnnotationEvent(message, job.id, mark, chunk, valueOf);
           });
           !s) {
@@ -435,7 +436,7 @@ void DecoderRuntime::run(Job& runtimeJob) {
     const std::string& name = job.declaredOutputs[output].name;
     for (size_t at = 0; at < batch.size(); at += kItemBatch) {
       const auto chunk = batch.subspan(at, (std::min)(kItemBatch, batch.size() - at));
-      if (auto s = sendFacetEvent(dec::kFacetName, [&](capnp::MessageBuilder& message) {
+      if (auto s = sendBuiltEvent([&](capnp::MessageBuilder& message) {
             dec::buildItemEvent(message, job.id, dec::Marks{}, name, chunk);
           });
           !s) {

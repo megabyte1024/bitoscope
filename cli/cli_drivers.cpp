@@ -4,7 +4,6 @@
 
 #include "cli_drivers.h"
 
-#include "display_text.h"
 
 #include <algorithm>
 #include <format>
@@ -16,11 +15,14 @@
 
 #include "connection_link.h"
 #include "device_properties.h"
+#include "host_la_acquisition.h"
 #include "ipc_signal_generator.h"
 #include "la_pipe_client.h"
 #include "numbers_as_text.h"
 #include "path_text.h"
+#include "property_text.h"
 #include "siggen_pipe_client.h"
+#include "typed_path.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -91,14 +93,14 @@ std::optional<int64_t> boundValue(const props::Bound& bound) {
 }
 
 std::string formattedOrUnknown(const props::Property& property, int64_t raw) {
-  auto text = bitoscope::device_properties::formatValue(property, props::PropertyValue{property.id, raw});
+  auto text = bitoscope::property_text::formatValue(property, props::PropertyValue{property.id, raw});
   return text ? *text : "(value this build does not recognize)";
 }
 
 std::string defaultText(const props::Property& property) {
   auto def = bitoscope::device_properties::effectiveDefault(property);
   if (!def) return "(default this build does not recognize)";
-  auto text = bitoscope::device_properties::formatValue(property, *def);
+  auto text = bitoscope::property_text::formatValue(property, *def);
   return text ? *text : "(default this build does not recognize)";
 }
 
@@ -135,7 +137,7 @@ std::string propertyTypeText(const props::Property& property) {
         } else if constexpr (std::is_same_v<T, props::EnumerationSpec>) {
           std::string choices;
           for (size_t i = 0; i < spec.items.size(); ++i) {
-            auto text = bitoscope::device_properties::formatValue(
+            auto text = bitoscope::property_text::formatValue(
                 property, props::PropertyValue{property.id, props::EnumIndex{static_cast<uint32_t>(i)}});
             choices += std::format("{}{}", choices.empty() ? "" : ", ", text ? *text : std::string("(unrecognized)"));
           }
@@ -151,15 +153,15 @@ std::string propertyTypeText(const props::Property& property) {
 void appendPropertyNodes(const std::vector<props::PropertyNode>& nodes, const std::string& indent, std::string& out) {
   for (const props::PropertyNode& node : nodes) {
     if (const auto* group = std::get_if<props::PropertyGroup>(&node.node)) {
-      out += std::format("{}{}:\n", indent, display_text::displayText(group->name));
+      out += std::format("{}{}:\n", indent, group->name);
       appendPropertyNodes(group->nodes, std::format("{}  ", indent), out);
       continue;
     }
     if (const auto* property = std::get_if<props::Property>(&node.node)) {
-      out += std::format("{}{} [{}]: {}, {}\n", indent, display_text::displayText(property->name), property->id,
+      out += std::format("{}{} [{}]: {}, {}\n", indent, property->name, property->id,
                          propertyTypeText(*property),
                          property->changeableDuringCapture ? "changeable during capture" : "fixed during capture");
-      if (!property->help.empty()) out += std::format("{}  {}\n", indent, display_text::displayText(property->help));
+      if (!property->help.empty()) out += std::format("{}  {}\n", indent, property->help);
       continue;
     }
     out += std::format("{}(property node this build does not recognize)\n", indent);
@@ -217,7 +219,7 @@ std::filesystem::path currentExecutable(std::string_view argv0) {
 }
 
 std::filesystem::path driverDirectory(std::string_view driver_dir, const std::filesystem::path& executable) {
-  if (!driver_dir.empty()) return display_text::pathOf(driver_dir);
+  if (!driver_dir.empty()) return typed_text::pathOf(driver_dir);
   return defaultDriverDirectory(executable);
 }
 
@@ -372,7 +374,7 @@ std::string describeDeviceProperties(std::string_view driver, const ipc::DeviceI
         if (!caps->channel_presets.empty()) {
           text += "    channel presets:\n";
           for (const auto& preset : caps->channel_presets) {
-            text += std::format("      {}: {}{}\n", preset.channel, display_text::displayText(preset.name),
+            text += std::format("      {}: {}{}\n", preset.channel, preset.name,
                                 preset.colorId.empty() ? "" : std::format(" ({})", preset.colorId));
           }
         }

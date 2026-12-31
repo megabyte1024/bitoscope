@@ -24,8 +24,9 @@
 
 #include "gui_app.h"
 #include "session_waveform.h"
-#include "theme.h"
 #include "tr.h"
+#include "widgets.h"
+#include "window_style.h"
 
 namespace bitoscope::gui {
 
@@ -96,12 +97,6 @@ int findCharFilter(ImGuiInputTextCallbackData* data) {
   return gd::acceptsFindChar(mode, static_cast<unsigned int>(data->EventChar)) ? 0 : 1;
 }
 
-void tooltipFor(const char* text) {
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip("%s", text);
-  }
-}
-
 bool toggleButton(const std::string& label, bool on, const char* tip) {
   if (on) {
     ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_Header));
@@ -110,7 +105,7 @@ bool toggleButton(const std::string& label, bool on, const char* tip) {
   if (on) {
     ImGui::PopStyleColor();
   }
-  tooltipFor(tip);
+  tooltip(tip);
   return pressed;
 }
 
@@ -288,7 +283,7 @@ std::optional<gd::FindMatch> GuiApp::updateFind(SessionUi& ui, const wv::LaneDis
   }
   if (!find.search) {
     find.search = free_worker::sharedFreedElsewhere(std::make_unique<gd::FindSearch>(
-      gd::findByteMatches, [this] { eventQueue_.post([](const gui_events::GuiEventHandlers&) {}); }));
+      gd::findByteMatches, [this] { eventQueue_.wakeWithNothingToTell(); }));
   }
   const std::vector<std::uint32_t> laneRanks = gd::findLaneRanks(lanes, decoderLanes.size());
   std::vector<std::vector<std::uint32_t>> shownRows(decoderLanes.size());
@@ -404,17 +399,17 @@ void GuiApp::drawFindBox(SessionWaveform& waveform, float right, float top, bool
     if (ImGui::ArrowButton("##find_prev", ImGuiDir_Up)) {
       stepFind(waveform, false);
     }
-    tooltipFor(tr("Previous match (Shift+F3)"));
+    tooltip(tr("Previous match (Shift+F3)"));
     ImGui::SameLine();
     if (ImGui::ArrowButton("##find_next", ImGuiDir_Down)) {
       stepFind(waveform, true);
     }
-    tooltipFor(tr("Next match (F3)"));
+    tooltip(tr("Next match (F3)"));
     ImGui::EndDisabled();
     ImGui::SameLine();
     const bool closeClicked = ImGui::Button("##find_close", ImVec2(frame, frame));
-    tooltipFor(tr("Close (Escape)"));
-    closeCross(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), (std::max)(1.0f, std::round(uiScale())));
+    tooltip(tr("Close (Escape)"));
+    closeCross(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), (std::max)(1.0f, std::round(look_.scale())));
     find.width = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + padding.x + style.ChildBorderSize;
     if (closeClicked) {
       closeFind(find);

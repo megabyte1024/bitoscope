@@ -14,6 +14,7 @@
 #include <utility>
 #include <variant>
 
+#include "block_clearing.h"
 #include "numbers_as_text.h"
 
 namespace bitoscope::cli {
@@ -695,38 +696,195 @@ constexpr bool everyRowIsNamedInHelp(std::index_sequence<Row...>) {
 
 static_assert(everyRowIsNamedInHelp(std::make_index_sequence<kOptions.size()>{}), "help leaves out option of table");
 
-std::optional<Action> actionForFlag(std::string_view flag) {
-  if (flag == "--start-capture") return Action::StartCapture;
-  if (flag == "--stop") return Action::Stop;
-  if (flag == "--pwm-start") return Action::PwmStart;
-  if (flag == "--pwm-stop") return Action::PwmStop;
-  if (flag == "--start-program") return Action::StartProgram;
-  if (flag == "--list-devices") return Action::ListDevices;
-  if (flag == "--watch-devices") return Action::WatchDevices;
-  if (flag == "--list-properties") return Action::ListProperties;
-  if (flag == "--trigger-schema") return Action::TriggerSchema;
+struct ActionSpec {
+  Action action;
+  std::string_view shown;
+  std::string_view own_flag{};
+  std::array<std::string_view, 2> asked_by_option{};
+  std::array<std::string_view, 2> requires_options{};
+};
+
+constexpr std::array<ActionSpec, 13> kActions = {{
+    {Action::StartCapture, "--start-capture", "--start-capture", {}, {"--rate-hz", "--channel-mask"}},
+    {Action::Stop, "--stop", "--stop"},
+    {Action::PwmStart, "--pwm-start", "--pwm-start", {}, {"--ports", "--freq-hz"}},
+    {Action::PwmStop, "--pwm-stop", "--pwm-stop", {}, {"--ports"}},
+    {Action::StartProgram, "--start-program", "--start-program"},
+    {Action::ListDevices, "--list-devices", "--list-devices"},
+    {Action::WatchDevices, "--watch-devices", "--watch-devices"},
+    {Action::ListProperties, "--list-properties", "--list-properties"},
+    {Action::TriggerSchema, "--trigger-schema", "--trigger-schema"},
+    {Action::CheckDriver, "--check-driver", {}, {"--check-driver"}},
+    {Action::FlashFirmware, "--flash-firmware", {}, {"--flash-firmware"}},
+    {Action::Open, "--open", {}, {"--open"}},
+    {Action::Acquire, "--samples/--time", {}, {"--samples", "--time"}},
+}};
+
+constexpr const ActionSpec* rowOf(Action action) {
+  const auto row = std::ranges::find(kActions, action, &ActionSpec::action);
+  return row == kActions.end() ? nullptr : &*row;
+}
+
+constexpr bool everyActionHasRow() {
+  for (int number = 0; number <= static_cast<int>(kLastAction); ++number) {
+    const auto action = static_cast<Action>(number);
+    const bool chosen_without_row = action == Action::Listen || action == Action::Help;
+    if (!chosen_without_row && rowOf(action) == nullptr) return false;
+  }
+  return true;
+}
+static_assert(everyActionHasRow(), "table leaves out action");
+
+const ActionSpec* actionWithFlag(std::string_view flag) {
+  const auto row = std::ranges::find(kActions, flag, &ActionSpec::own_flag);
+  return flag.empty() || row == kActions.end() ? nullptr : &*row;
+}
+
+std::optional<Action> actionAskedByOption(std::span<const std::string_view> args) {
+  const auto given = [&](std::string_view option) { return !option.empty() && std::ranges::contains(args, option); };
+  const auto row = std::ranges::find_if(
+      kActions, [&](const ActionSpec& spec) { return std::ranges::any_of(spec.asked_by_option, given); });
+  return row == kActions.end() ? std::nullopt : std::optional(row->action);
+}
+
+std::string_view shownAs(Action action) {
+  const ActionSpec* const row = rowOf(action);
+  return row == nullptr ? std::string_view() : row->shown;
+}
+
+class GivenOptions {
+ public:
+  void add(std::string_view flag) { flags_.push_back(flag); }
+  bool has(std::string_view flag) const { return std::ranges::contains(flags_, flag); }
+
+ private:
+  std::vector<std::string_view> flags_;
+};
+
+std::optional<std::string> whyNotSupported(std::string_view flag, std::optional<Action> action) {
+  if (flag == "--channels" && action == Action::StartCapture) {
+    return "--channels no longer takes bitmask; use --channel-mask MASK (for example --channel-mask 0x0F)";
+  }
+  if (flag == "--frames") {
+    return "--frames is not supported: one acquisition is one frame here. Give --samples or --time for its length";
+  }
+  if (flag == "--continuous") {
+    return "--continuous is not supported: memory for capture is sized from its length, so give --samples or --time";
+  }
   return std::nullopt;
 }
 
-std::string_view flagForAction(Action action) {
-  switch (action) {
-    case Action::StartCapture: return "--start-capture";
-    case Action::Stop: return "--stop";
-    case Action::PwmStart: return "--pwm-start";
-    case Action::PwmStop: return "--pwm-stop";
-    case Action::FlashFirmware: return "--flash-firmware";
-    case Action::StartProgram: return "--start-program";
-    case Action::Help: return "--help";
-    case Action::Acquire: return "--samples/--time";
-    case Action::ListDevices: return "--list-devices";
-    case Action::WatchDevices: return "--watch-devices";
-    case Action::ListProperties: return "--list-properties";
-    case Action::CheckDriver: return "--check-driver";
-    case Action::TriggerSchema: return "--trigger-schema";
-    case Action::Open: return "--open";
-    case Action::Listen: break;
+std::expected<const OptionSpec*, std::string> optionFor(std::string_view flag, std::optional<Action> action) {
+  if (auto why = whyNotSupported(flag, action)) return std::unexpected(std::move(*why));
+  const auto spec = std::ranges::find(kOptions, flag, &OptionSpec::flag);
+  if (spec == kOptions.end()) {
+    return std::unexpected(std::format("{}{}", flag.starts_with('-') ? "unknown option: " : "unexpected argument: ", flag));
   }
-  return "";
+  if ((spec->actions & bit(action.value_or(Action::Listen))) != 0) return &*spec;
+  if (action) return std::unexpected(std::format("{} does not apply to {}", flag, shownAs(*action)));
+  return std::unexpected(std::format("{} needs action (--samples/--time, --start-capture, --stop, --pwm-start, "
+                                     "--pwm-stop, --flash-firmware, --start-program, --open or --list-devices); "
+                                     "without one, bitoscope_cli lists every driver in driver directory", flag));
+}
+
+std::expected<GivenOptions, std::string> takeOptions(std::span<const std::string_view> args, std::optional<Action> action,
+                                                     CliOptions& opts) {
+  GivenOptions given;
+  for (size_t i = 0; i < args.size(); ++i) {
+    const std::string_view flag = canonicalFlag(args[i]);
+    if (actionWithFlag(flag) != nullptr) continue;
+    const auto spec = optionFor(flag, action);
+    if (!spec) return std::unexpected(spec.error());
+    if (!(*spec)->repeatable && given.has(flag)) return std::unexpected(std::format("{} was given more than once", flag));
+    given.add(flag);
+    if (const auto* given_switch = std::get_if<Switch>(&(*spec)->take)) {
+      opts.*(*given_switch) = true;
+      continue;
+    }
+    const bool value_follows = i + 1 < args.size() && !args[i + 1].starts_with("--") &&
+                               !(action == Action::Acquire && args[i + 1].starts_with('-'));
+    if (!value_follows) return std::unexpected(std::format("{} needs value", flag));
+    if (auto taken = std::get<TakeValue>((*spec)->take)({flag, args[++i]}, opts); !taken) {
+      return std::unexpected(std::move(taken.error()));
+    }
+  }
+  return given;
+}
+
+Taken checkRequiredOptions(Action action, const GivenOptions& given) {
+  const ActionSpec* const row = rowOf(action);
+  if (row == nullptr) return {};
+  for (const std::string_view option : row->requires_options) {
+    if (!option.empty() && !given.has(option)) return std::unexpected(std::format("{} requires {}", row->shown, option));
+  }
+  return {};
+}
+
+Taken checkTriggerSource(const GivenOptions& given) {
+  if (given.has("--trigger") && given.has("--trigger-file")) {
+    return std::unexpected("give either --trigger or --trigger-file, not both");
+  }
+  if (given.has("--trigger-line") && !given.has("--trigger-file")) {
+    return std::unexpected("--trigger-line requires --trigger-file");
+  }
+  return {};
+}
+
+Taken checkPreTrigger(const GivenOptions& given) {
+  std::vector<std::string_view> sizes;
+  for (const std::string_view flag : {"--capture-ratio", "--pre-samples", "--pre-time"}) {
+    if (given.has(flag)) sizes.push_back(flag);
+  }
+  if (sizes.size() < 2) return {};
+  std::string list;
+  for (size_t i = 0; i < sizes.size(); ++i) {
+    if (i != 0) list += (i + 1 == sizes.size() ? " and " : ", ");
+    list += sizes[i];
+  }
+  return std::unexpected(std::format("give at most one of --capture-ratio, --pre-samples and --pre-time ({} were given)", list));
+}
+
+Taken checkTrigger(const GivenOptions& given, const CliOptions& opts) {
+  if (auto source = checkTriggerSource(given); !source) return source;
+  const bool armed = given.has("--trigger") || given.has("--trigger-file");
+  for (const std::string_view flag : {"--capture-ratio", "--pre-samples", "--pre-time", "--trigger-timeout"}) {
+    if (given.has(flag) && !armed) return std::unexpected(std::format("{} requires --trigger or --trigger-file", flag));
+  }
+  if (auto pre = checkPreTrigger(given); !pre) return pre;
+  if (!armed) return {};
+  if (opts.trigger) {
+    if (auto channels = checkTriggerChannels(opts.trigger->matches, opts.channels); !channels) return channels;
+  }
+  const auto sizes = triggerSizesOf(opts, windowSizeForCapture(armed, opts.sample_rate_milli_hz));
+  if (!sizes) return std::unexpected(sizes.error());
+  return {};
+}
+
+Taken takeLength(const GivenOptions& given, CliOptions& opts) {
+  if (given.has("--samples") && given.has("--time")) {
+    return std::unexpected("give either --samples or --time, not both (length of one capture)");
+  }
+  if (!given.has("--config")) {
+    return std::unexpected("acquisition requires -c samplerate=RATE (for example -c samplerate=1m)");
+  }
+  if (!given.has("--channels")) return std::unexpected(std::format("{} requires --channels", shownAs(Action::Acquire)));
+  if (!opts.time_ms) return {};
+  const auto samples = samplesForDuration(*opts.time_ms, opts.sample_rate_milli_hz);
+  if (!samples) return std::unexpected(samples.error());
+  opts.total_samples = *samples;
+  return {};
+}
+
+Taken checkDecoderOptions(const GivenOptions& given, const CliOptions& opts) {
+  if (!opts.decoders.empty()) return {};
+  if (!opts.annotation_classes.empty()) {
+    return std::unexpected("--annotation-classes requires -P (there is no decoder to print)");
+  }
+  if (given.has("--trigger-file")) return {};
+  for (const std::string_view flag : {"--decoder-plugin", "--decoder-script-dir"}) {
+    if (given.has(flag)) return std::unexpected(std::format("{} requires -P (there is no decoder to run)", flag));
+  }
+  return {};
 }
 
 }
@@ -757,211 +915,41 @@ std::expected<TriggerSizes, std::string> triggerSizesOf(const CliOptions& opts, 
 
 std::expected<CliOptions, std::string> parseArgs(std::span<const std::string_view> args,
     uint32_t hardware_threads) {
+  using namespace args_detail;
   CliOptions opts;
-
   std::optional<Action> action;
   for (const std::string_view arg : args) {
     if (arg == "--help" || arg == "-h") {
       opts.action = Action::Help;
       return opts;
     }
-    if (const auto found = args_detail::actionForFlag(arg); found.has_value()) {
-      if (action.has_value()) {
-        return std::unexpected(std::format("give exactly one action: both {} and {} were given",
-                                           args_detail::flagForAction(*action), arg));
-      }
-      action = found;
+    const ActionSpec* const asked = actionWithFlag(arg);
+    if (asked == nullptr) continue;
+    if (action) {
+      return std::unexpected(std::format("give exactly one action: both {} and {} were given", shownAs(*action), arg));
     }
+    action = asked->action;
   }
-  if (!action.has_value() && std::ranges::find(args, std::string_view("--check-driver")) != args.end()) {
-    action = Action::CheckDriver;
-  }
-  if (!action.has_value() && std::ranges::find(args, std::string_view("--flash-firmware")) != args.end()) {
-    action = Action::FlashFirmware;
-  }
-  if (!action.has_value() && std::ranges::find(args, std::string_view("--open")) != args.end()) {
-    action = Action::Open;
-  }
-  if (!action.has_value() &&
-      std::any_of(args.begin(), args.end(),
-                  [](std::string_view a) { return a == "--samples" || a == "--time"; })) {
-    action = Action::Acquire;
-  }
+  if (!action) action = actionAskedByOption(args);
   opts.action = action.value_or(Action::Listen);
-  if (opts.action == Action::Acquire) opts.clearing_workers = acquisition::defaultClearingWorkers(hardware_threads);
+  if (opts.action == Action::Acquire) opts.clearing_workers = capture::defaultClearingWorkers(hardware_threads);
 
-  std::vector<std::string_view> seen;
-  for (size_t i = 0; i < args.size(); ++i) {
-    const std::string_view arg = args_detail::canonicalFlag(args[i]);
-    if (args_detail::actionForFlag(arg).has_value()) {
-      continue;
-    }
-
-    if (arg == "--channels" && action == Action::StartCapture) {
-      return std::unexpected(
-          "--channels no longer takes bitmask; use --channel-mask MASK (for example "
-          "--channel-mask 0x0F)");
-    }
-    if (arg == "--frames") {
-      return std::unexpected(
-          "--frames is not supported: one acquisition is one frame here. Give --samples or "
-          "--time for its length");
-    }
-    if (arg == "--continuous") {
-      return std::unexpected(
-          "--continuous is not supported: memory for capture is sized from its length, "
-          "so give --samples or --time");
-    }
-
-    const auto spec = std::find_if(args_detail::kOptions.begin(), args_detail::kOptions.end(),
-                                   [&](const args_detail::OptionSpec& s) { return s.flag == arg; });
-    if (spec == args_detail::kOptions.end()) {
-      return std::unexpected(std::format("{}{}", arg.starts_with('-') ? "unknown option: " : "unexpected argument: ",
-                                         arg));
-    }
-    if (!action.has_value() && (spec->actions & args_detail::bit(Action::Listen)) == 0) {
-      return std::unexpected(std::format("{} needs action (--samples/--time, --start-capture, --stop, --pwm-start, "
-                                         "--pwm-stop, --flash-firmware, --start-program, --open or --list-devices); "
-                                         "without one, bitoscope_cli lists every driver in driver directory", arg));
-    }
-    if (action.has_value() && (spec->actions & args_detail::bit(*action)) == 0) {
-      return std::unexpected(std::format("{} does not apply to {}", arg, args_detail::flagForAction(*action)));
-    }
-    if (!spec->repeatable && std::find(seen.begin(), seen.end(), arg) != seen.end()) {
-      return std::unexpected(std::format("{} was given more than once", arg));
-    }
-    seen.push_back(arg);
-
-    if (const auto* given_switch = std::get_if<args_detail::Switch>(&spec->take)) {
-      opts.*(*given_switch) = true;
-      continue;
-    }
-
-    if (i + 1 >= args.size() || args[i + 1].starts_with("--") ||
-        (action == Action::Acquire && args[i + 1].starts_with('-'))) {
-      return std::unexpected(std::format("{} needs value", arg));
-    }
-    if (auto taken = std::get<args_detail::TakeValue>(spec->take)({arg, args[++i]}, opts); !taken) {
-      return std::unexpected(std::move(taken.error()));
-    }
+  const auto given = takeOptions(args, action, opts);
+  if (!given) return std::unexpected(given.error());
+  if (auto complete = checkRequiredOptions(opts.action, *given); !complete) return std::unexpected(complete.error());
+  if (opts.action == Action::Open) {
+    if (auto source = checkTriggerSource(*given); !source) return std::unexpected(source.error());
   }
+  if (opts.action != Action::Acquire) return opts;
 
-  if (opts.action == Action::Acquire &&
-      std::find(seen.begin(), seen.end(), std::string_view("--pack-workers")) == seen.end()) {
-    opts.pack_workers = acquisition::defaultPackWorkers(
-        hardware_threads,
-        acquisition::captureBytesPerSecond(static_cast<uint32_t>(std::popcount(opts.channel_mask)),
-                                           opts.sample_rate_milli_hz));
+  if (!given->has("--pack-workers")) {
+    const uint64_t bytes_per_second = acquisition::captureBytesPerSecond(
+        static_cast<uint32_t>(std::popcount(opts.channel_mask)), opts.sample_rate_milli_hz);
+    opts.pack_workers = acquisition::defaultPackWorkers(hardware_threads, bytes_per_second);
   }
-
-  auto require = [&](std::string_view flag) -> std::expected<void, std::string> {
-    if (std::find(seen.begin(), seen.end(), flag) == seen.end()) {
-      return std::unexpected(std::format("{} requires {}", args_detail::flagForAction(*action), flag));
-    }
-    return {};
-  };
-  const auto checkTriggerSource = [&]() -> std::expected<void, std::string> {
-    const auto has = [&](std::string_view flag) { return std::ranges::find(seen, flag) != seen.end(); };
-    if (has("--trigger") && has("--trigger-file")) {
-      return std::unexpected("give either --trigger or --trigger-file, not both");
-    }
-    if (has("--trigger-line") && !has("--trigger-file")) {
-      return std::unexpected("--trigger-line requires --trigger-file");
-    }
-    return {};
-  };
-  std::expected<void, std::string> required;
-  switch (opts.action) {
-    case Action::StartCapture:
-      required = require("--rate-hz").and_then([&] { return require("--channel-mask"); });
-      break;
-    case Action::Acquire: {
-      const auto has = [&](std::string_view flag) {
-        return std::find(seen.begin(), seen.end(), flag) != seen.end();
-      };
-      if (has("--samples") && has("--time")) {
-        required = std::unexpected(
-            "give either --samples or --time, not both (length of one capture)");
-      } else if (!has("--config")) {
-        required = std::unexpected(
-            "acquisition requires -c samplerate=RATE (for example -c samplerate=1m)");
-      } else {
-        required = require("--channels");
-      }
-      if (required.has_value() && opts.time_ms.has_value()) {
-        const auto samples = samplesForDuration(*opts.time_ms, opts.sample_rate_milli_hz);
-        if (!samples.has_value()) {
-          required = std::unexpected(samples.error());
-        } else {
-          opts.total_samples = *samples;
-        }
-      }
-      const bool armed = has("--trigger") || has("--trigger-file");
-      if (required.has_value()) required = checkTriggerSource();
-      for (const std::string_view flag : {"--capture-ratio", "--pre-samples", "--pre-time", "--trigger-timeout"}) {
-        if (required.has_value() && has(flag) && !armed) {
-          required = std::unexpected(std::format("{} requires --trigger or --trigger-file", flag));
-        }
-      }
-      if (required.has_value()) {
-        std::vector<std::string_view> given_pre;
-        if (has("--capture-ratio")) given_pre.push_back("--capture-ratio");
-        if (has("--pre-samples")) given_pre.push_back("--pre-samples");
-        if (has("--pre-time")) given_pre.push_back("--pre-time");
-        if (given_pre.size() > 1) {
-          std::string list;
-          for (size_t i = 0; i < given_pre.size(); ++i) {
-            if (i != 0) list += (i + 1 == given_pre.size() ? " and " : ", ");
-            list += given_pre[i];
-          }
-          required = std::unexpected(std::format("give at most one of --capture-ratio, --pre-samples and --pre-time "
-                                                 "({} were given)", list));
-        } else if (opts.trigger.has_value()) {
-          required = checkTriggerChannels(opts.trigger->matches, opts.channels);
-        }
-      }
-      if (required.has_value() && armed) {
-        const auto sizes = triggerSizesOf(opts, windowSizeForCapture(armed, opts.sample_rate_milli_hz));
-        if (!sizes) required = std::unexpected(sizes.error());
-      }
-      if (required.has_value() && !opts.annotation_classes.empty() && opts.decoders.empty()) {
-        required = std::unexpected("--annotation-classes requires -P (there is no decoder to print)");
-      }
-      if (required.has_value() && opts.decoders.empty() && !has("--trigger-file")) {
-        if (has("--decoder-plugin")) {
-          required = std::unexpected("--decoder-plugin requires -P (there is no decoder to run)");
-        } else if (has("--decoder-script-dir")) {
-          required = std::unexpected("--decoder-script-dir requires -P (there is no decoder to run)");
-        }
-      }
-      break;
-    }
-    case Action::Open:
-      required = checkTriggerSource();
-      break;
-    case Action::PwmStart:
-      required = require("--ports").and_then([&] { return require("--freq-hz"); });
-      break;
-    case Action::PwmStop:
-      required = require("--ports");
-      break;
-    case Action::FlashFirmware:
-      required = require("--flash-firmware");
-      break;
-    case Action::StartProgram:
-    case Action::Listen:
-    case Action::Help:
-    case Action::Stop:
-    case Action::ListDevices:
-    case Action::WatchDevices:
-    case Action::ListProperties:
-    case Action::CheckDriver:
-    case Action::TriggerSchema:
-      break;
-  }
-  if (!required.has_value()) {
-    return std::unexpected(required.error());
-  }
+  if (auto length = takeLength(*given, opts); !length) return std::unexpected(length.error());
+  if (auto trigger = checkTrigger(*given, opts); !trigger) return std::unexpected(trigger.error());
+  if (auto decoders = checkDecoderOptions(*given, opts); !decoders) return std::unexpected(decoders.error());
   return opts;
 }
 

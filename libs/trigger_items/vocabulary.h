@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "decoder.h"
+#include "setting_names.h"
 
 namespace bitoscope::trigger_items {
 
@@ -47,6 +48,7 @@ struct Vocabulary {
   std::string decoder{};
   std::vector<UnboundRow> unbound{};
   std::string id{};
+  decode::SettingNames settings{};
 
   const Kind* kind(uint32_t wanted) const;
 };

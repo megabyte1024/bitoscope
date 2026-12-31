@@ -7,7 +7,9 @@
 #include "failure_as_error.h"
 #include "file_worker.h"
 #include "firmware_file.h"
+#include "host_firmware_update.h"
 #include "path_text.h"
+#include "typed_path.h"
 #include "wait_guard.h"
 
 #include <deque>
@@ -24,6 +26,8 @@ namespace fw = bitoscope::ipc::firmware;
 using gui_events::failureAsError;
 
 namespace {
+
+constexpr host::pipe::FirmwareConfirmations kNothingConfirmed{};
 
 bool isBusy(Stage stage) { return stage == Stage::Reading || stage == Stage::Working || stage == Stage::Running; }
 
@@ -79,8 +83,7 @@ class FirmwareUpdateModel::Update : public std::enable_shared_from_this<Update> 
   const fw::FirmwareUpdateInfo& info() const { return info_; }
   ModelView view() const;
   void chooseFile(std::string path);
-  template <typename Change>
-  void changeAndCheck(Change change);
+  void chooseModel(std::string model);
   void start();
   void startProgram();
   void cancel(bool confirmCannotCapture);
@@ -237,7 +240,7 @@ void FirmwareUpdateModel::Update::chooseFile(std::string path) {
   };
   files_.read(
       [answer, path]() -> gui_file_work::FileWorker::Then {
-        return [answer, file = firmware_file::readFirmwareFile(display_text::pathOf(path))]() mutable {
+        return [answer, file = firmware_file::readFirmwareFile(typed_text::pathOf(path))]() mutable {
           answer(std::move(file));
         };
       },
@@ -254,7 +257,7 @@ void FirmwareUpdateModel::Update::fileRead(const std::string& path, FileBytes fi
     view_.stage = Stage::Working;
   }
   post([this, path, bytes = std::move(*file)](Client& client) {
-    const auto id = client.upload(bytes, display_text::pathText(display_text::pathOf(path).filename()));
+    const auto id = client.upload(bytes, display_text::pathText(typed_text::pathOf(path).filename()));
     if (!id) {
       finishRefused(id.error(), std::nullopt);
       return;
@@ -270,15 +273,13 @@ void FirmwareUpdateModel::Update::fileRead(const std::string& path, FileBytes fi
 void FirmwareUpdateModel::Update::checkNow(Client& client) {
   uint32_t id = 0;
   std::string model;
-  host::pipe::FirmwareConfirmations confirmed;
   {
     std::lock_guard lock(mutex_);
     if (!uploadId_) return;
     id = *uploadId_;
     model = modelArgument();
-    confirmed = {view_.confirmUnknownFile, view_.confirmOtherModel};
   }
-  const auto reply = client.check(id, model, confirmed);
+  const auto reply = client.check(id, model, kNothingConfirmed);
   std::lock_guard lock(mutex_);
   if (!reply) {
     view_.stage = Stage::Refused;
@@ -292,11 +293,10 @@ void FirmwareUpdateModel::Update::checkNow(Client& client) {
   view_.stage = reply->verdict == fw::Verdict::fits ? Stage::Ready : Stage::Refused;
 }
 
-template <typename Change>
-void FirmwareUpdateModel::Update::changeAndCheck(Change change) {
+void FirmwareUpdateModel::Update::chooseModel(std::string model) {
   {
     std::lock_guard lock(mutex_);
-    change(view_);
+    view_.chosenModel = std::move(model);
     if (!uploadId_ || (view_.stage != Stage::Ready && view_.stage != Stage::Refused)) return;
     view_.stage = Stage::Working;
     view_.message = "Checking file...";
@@ -373,17 +373,15 @@ void FirmwareUpdateModel::Update::follow(Client& client, const host::DeviceLink&
 void FirmwareUpdateModel::Update::start() {
   uint32_t id = 0;
   std::string model;
-  host::pipe::FirmwareConfirmations confirmed;
   {
     std::lock_guard lock(mutex_);
     if (view_.stage != Stage::Ready || !uploadId_) return;
     id = *uploadId_;
     model = modelArgument();
-    confirmed = {view_.confirmUnknownFile, view_.confirmOtherModel};
     begin("Starting update...");
     installs_ = true;
   }
-  write([id, model = std::move(model), confirmed](Client& client) { return client.start(id, model, confirmed); });
+  write([id, model = std::move(model)](Client& client) { return client.start(id, model, kNothingConfirmed); });
 }
 
 void FirmwareUpdateModel::Update::startProgram() {
@@ -434,17 +432,7 @@ bool FirmwareUpdateModel::busy() const { return isBusy(view().stage); }
 
 void FirmwareUpdateModel::chooseFile(std::string path) { update_->chooseFile(std::move(path)); }
 
-void FirmwareUpdateModel::setChosenModel(std::string model) {
-  update_->changeAndCheck([&](ModelView& view) { view.chosenModel = std::move(model); });
-}
-
-void FirmwareUpdateModel::setConfirmUnknownFile(bool confirmed) {
-  update_->changeAndCheck([&](ModelView& view) { view.confirmUnknownFile = confirmed; });
-}
-
-void FirmwareUpdateModel::setConfirmOtherModel(bool confirmed) {
-  update_->changeAndCheck([&](ModelView& view) { view.confirmOtherModel = confirmed; });
-}
+void FirmwareUpdateModel::setChosenModel(std::string model) { update_->chooseModel(std::move(model)); }
 
 void FirmwareUpdateModel::start() { update_->start(); }
 

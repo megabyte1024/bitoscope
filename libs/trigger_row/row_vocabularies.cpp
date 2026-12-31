@@ -131,7 +131,7 @@ class StackMaker {
       reads.push_back({input, lower.id, lower.decoder.get(), read.output});
       instance.inputs.push_back({input, place->second, read.output});
     }
-    const auto configured = decode::configureReading(decoder, channels, used.options, reads);
+    const auto configured = decode::configureReading(decoder, channels, used.options, reads, registry_);
     if (!configured) refuse(std::format("decoder '{}': {}", used.name, configured.error()));
   }
 

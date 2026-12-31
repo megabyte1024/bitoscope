@@ -17,6 +17,7 @@
 #include <cmath>
 #include <format>
 
+#include "measured_text.h"
 #include "platform_services.h"
 
 namespace bitoscope::gui {
@@ -131,8 +132,8 @@ GuiApp::WaveformFrame::WaveformFrame(GuiApp& owner, gui_session::SessionId id, S
       viewTotal(viewTotalOf(waveform.sources, total)),
       cursorsAtStart(waveform.cursors.value_or(wv::CursorPair(0, 0))),
       cursorsGrabbable(waveform.showCursors && waveform.cursors.has_value()),
-      scale(owner.uiScale()),
-      dark(owner.darkInUse()),
+      scale(owner.look_.scale()),
+      dark(owner.look_.dark()),
       pixels(scale, framebufferScaleNow()),
       sizes(laneSizes(ImGui::GetFontSize())),
       colors(waveformColors(dark)) {
@@ -158,10 +159,10 @@ const wv::ColorChoice& GuiApp::WaveformFrame::colorOf(std::uint32_t lane) const 
 
 std::optional<WidthLabel> GuiApp::WaveformFrame::widthLabel(const wv::CursorPair& pair, const TimeAxis& axis) const {
   if (!waveform.showCursors) return std::nullopt;
-  const std::string time = display_text::formatTimePs(pair.deltaTimePicoseconds(source.sampleRateMilliHz()));
+  const std::string time = measured_text::formatTimePs(pair.deltaTimePicoseconds(source.sampleRateMilliHz()));
   const auto frequency = pair.deltaFrequencyMilliHz(source.sampleRateMilliHz());
   WidthLabel label;
-  label.text = frequency ? std::format("{} | {}", time, display_text::formatFrequencyRounded(*frequency, 2)) : time;
+  label.text = frequency ? std::format("{} | {}", time, measured_text::formatFrequencyRounded(*frequency, 2)) : time;
   const ImVec2 size = ImGui::CalcTextSize(label.text.c_str());
   const double midpointX = (axis.x(pair.first()) + axis.x(pair.second())) * 0.5;
   label.rect = wv::widthLabelRect(midpointX, static_cast<double>(places.tracesLeft),

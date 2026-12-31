@@ -13,10 +13,13 @@
 
 #include "bound_row.h"
 #include "decoder_stack.h"
+#include "joined_text.h"
 #include "row_vocabularies.h"
 #include "trigger_json.h"
 
 namespace bitoscope::cli {
+
+using joined_text::joined;
 
 namespace {
 
@@ -28,15 +31,6 @@ std::vector<uint32_t> channelsOf(uint32_t mask) {
   return channels;
 }
 
-std::string joined(const std::vector<std::string>& parts, std::string_view between) {
-  std::string text;
-  for (const std::string& part : parts) {
-    if (!text.empty()) text += between;
-    text += part;
-  }
-  return text;
-}
-
 }
 
 std::expected<void, std::string> moveTriggerLines(trigger_row::RowSpec& row, const CliOptions& opts) {
@@ -46,7 +40,7 @@ std::expected<void, std::string> moveTriggerLines(trigger_row::RowSpec& row, con
       std::vector<std::string> names;
       for (const trigger_row::Line& each : row.lines) names.push_back(each.name);
       return std::unexpected(std::format("no line is named '{}' in {}; it has {}", asked.name, opts.trigger_file,
-                                         joined(names, ", ")));
+                                         joined(names)));
     }
     line->deviceChannel = asked.channel;
   }
@@ -78,7 +72,7 @@ std::expected<std::vector<trigger_items::Vocabulary>, Refusal> triggerVocabulari
     const trigger_row::RowDecoder& used = row.decoders[id];
     if (std::ranges::contains(names, used.decoder)) continue;
     return refused(std::format("decoder '{}' ({}) is not available; decoders are {}", used.name, used.decoder,
-                               joined(names, ", ")));
+                               joined(names)));
   }
   auto vocabularies = trigger_row::vocabulariesOf(row, **registry);
   if (!vocabularies) return refused(trigger_row::problemText(vocabularies.error()));

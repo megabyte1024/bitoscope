@@ -9,7 +9,7 @@
 #include <initializer_list>
 #include <vector>
 
-#include "theme.h"
+#include "window_style.h"
 
 namespace bitoscope::gui {
 

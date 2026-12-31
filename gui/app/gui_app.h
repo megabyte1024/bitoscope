@@ -8,43 +8,38 @@
 #include <lookback.h>
 #include <match_box.h>
 #include <match_search.h>
+#include <raw_buffer_signal_view.h>
 #include <imgui.h>
 
 #include <capture_end_recorder.h>
+#include <capture_events.h>
 #include <capture_history.h>
 #include <capture_run.h>
 #include <capture_settings.h>
 #include <capture_status.h>
 #include <device_abilities.h>
+#include <device_events.h>
 #include <checked_field.h>
 #include <chosen_file.h>
 #include <close_flow.h>
 #include <string_view>
 #include <color_choice.h>
-#include <device_router.h>
-#include <device_worker.h>
 #include <frame_probe.h>
-#include <generator_facet.h>
 #include <generator_switch_off.h>
-#include <gui_event_handlers.h>
 #include <gui_event_queue.h>
-#include <icon_cache.h>
 #include <interaction.h>
 #include <lane_display.h>
 #include <lane_order.h>
-#include <list_again.h>
 #include <annotation_store.h>
-#include <decode_signal_view.h>
+#include <decode_events.h>
 #include <decoder.h>
 #include <decoder_config.h>
 #include <decoder_lane_model.h>
 #include <decoder_picker.h>
-#include <driver_device.h>
 #include <file_worker.h>
 #include <free_worker.h>
 #include <wait_guard.h>
 #include <find_matches.h>
-#include <firmware_update_model.h>
 #include <lane_picture_cache.h>
 #include <decoder_registry.h>
 #include <decoder_worker.h>
@@ -55,20 +50,13 @@
 #include <next_shown.h>
 #include <panel_decodes.h>
 #include <source_chain.h>
-#include <log_view.h>
 #include <logger.h>
 #include <memory_ledger.h>
-#include <new_session_wizard.h>
-#include <number_format.h>
 #include <panel_capture.h>
 #include <repeat_run.h>
-#include <unsaved_captures.h>
-#include <unsaved_mark.h>
 #include <preferences.h>
 #include <task_pool.h>
 #include <files_not_opened.h>
-#include <preferences_file.h>
-#include <properties_layout.h>
 #include <properties_panel.h>
 #include <question_queue.h>
 #include <save_command.h>
@@ -79,13 +67,11 @@
 #include <session_load.h>
 #include <session_save.h>
 #include <saved_triggers.h>
+#include <shown_trigger.h>
 #include <signal_take.h>
-#include <trigger_history.h>
-#include <trigger_store.h>
 #include <trigger_use.h>
 #include <start_flow.h>
 #include <start_memory.h>
-#include <translator.h>
 #include <whole_file.h>
 
 #include <array>
@@ -103,10 +89,23 @@
 #include <string>
 #include <vector>
 
-#include "assets.h"
-#include "theme.h"
+#include "device_properties_panel.h"
+#include "devices.h"
+#include "edited_trigger.h"
+#include "file_dialogs.h"
+#include "firmware_window.h"
+#include "help_windows.h"
+#include "log_panel.h"
+#include "look.h"
+#include "messages.h"
+#include "new_session_window.h"
+#include "replace_questions.h"
+#include "saved_trigger_panel.h"
+#include "stored_settings.h"
 #include "trigger_card.h"
 #include "trigger_diagram.h"
+#include "ui_language.h"
+#include "window_style.h"
 
 namespace bitoscope::gui {
 
@@ -117,22 +116,22 @@ inline constexpr std::string_view kSessionWindows = "session/";
 
 class GuiApp {
  public:
-  GuiApp(PlatformServices& platform, gui_prefs::StartupPreferences startup);
+  GuiApp(PlatformServices& platform, const gui_prefs::StartupPreferences& startup);
   ~GuiApp();
   GuiApp(const GuiApp&) = delete;
   GuiApp& operator=(const GuiApp&) = delete;
 
   void configure(float dpiScale);
 
-  void setDpiScale(float dpiScale);
+  void setDpiScale(float dpiScale) { look_.setDpiScale(dpiScale); }
 
-  void systemThemeChanged();
+  void systemThemeChanged() { look_.systemThemeChanged(); }
 
   void beginFrame();
 
   bool pumpBackground();
 
-  void graphicsLost();
+  void graphicsLost() { look_.forgetTextures(); }
 
   bool captureRunning() const;
   bool captureAdvanced();
@@ -163,37 +162,7 @@ class GuiApp {
   };
   std::vector<PanelCaptureStatus> panelCaptureStatuses() const;
 
-  struct PanelTrigger {
-    std::string name;
-    std::string text;
-    std::vector<std::string> sentence;
-    bool unsaved = false;
-    std::vector<std::string> listed;
-    std::vector<std::string> matches;
-    std::vector<std::string> counts;
-    std::optional<std::uint32_t> waitsAt;
-    std::vector<std::string> note;
-    std::string status;
-    struct Diagram {
-      std::vector<std::string> rows;
-      std::string help;
-      std::string tip;
-      std::string problem;
-      bool ghost = false;
-      std::vector<std::string> graph;
-    };
-    std::optional<Diagram> diagram;
-    struct Take {
-      std::vector<std::string> lines;
-      std::string text;
-      bool ready = false;
-    };
-    std::optional<Take> take;
-    std::string place;
-    std::vector<std::string> problems{};
-    std::vector<std::string> items{};
-  };
-  std::vector<PanelTrigger> panelTriggers() const;
+  std::vector<gui_trigger::ShownTrigger> panelTriggers() const;
 
  private:
   struct StripAim {
@@ -216,6 +185,8 @@ class GuiApp {
   };
 
   struct SessionUi {
+    SessionUi(DevicePropertiesPanel::Parts parts, gui_session::SessionId id) : deviceProperties(std::move(parts), id) {}
+
     std::string device;
     gui_session::PropertiesPanel propertiesPanel;
     float propertiesWidth = 0;
@@ -226,10 +197,7 @@ class GuiApp {
     std::optional<host::pipe::LaCapabilities> capabilities;
     std::string capabilitiesProblem;
     std::optional<gui_capture::CaptureSettings> settings;
-    std::optional<gui_properties::DevicePropertiesModel> deviceProperties;
-    std::vector<gui_properties::GeneratorSwitchOff> generatorSwitchOff;
-    std::map<std::string, gui_text_field::CheckedField> propertyNumbers;
-    std::map<std::string, std::string, std::less<>> propertyRefusals;
+    DevicePropertiesPanel deviceProperties;
     std::vector<waveform_view::ColorChoice> channelColors;
     std::vector<waveform_view::ColorChoice> channelDefaultColors;
     std::vector<std::string> channelNames;
@@ -293,28 +261,24 @@ class GuiApp {
     std::vector<capture::DecoderVersions> loadedDecoderVersions;
     std::map<std::string, gui_text_field::CheckedField, std::less<>> decoderNumbers;
 
-    trigger_file::TriggerFile trigger;
+    EditedTrigger edited;
     std::optional<StoredTrigger> storedTrigger;
-    TriggerViewState triggerView;
     gui_trigger::TriggerUse triggerUse;
     TriggerDiagramState triggerDiagram;
-    gui_trigger::TriggerHome triggerHome;
-    gui_trigger::TriggerHistory triggerHistory;
     std::string keptTriggerProblem;
     gui_trigger::ArmedCounts armedCounts;
-    std::uint64_t triggerLoads = 0;
-    std::uint64_t overtakeOlderTriggerLoads() { return ++triggerLoads; }
     std::shared_ptr<gui_trigger::MatchSearch> matches;
     std::shared_ptr<gui_trigger::PlaceTake> placeTake;
     std::shared_ptr<gui_trigger::PieceTake> pieceTake;
     TriggerViewState takeView;
     TriggerDiagramState takeDiagram;
     bool writingTable = false;
-    bool writingTrigger = false;
 
     waveform_view::LaneOrder laneOrder;
     std::optional<waveform_view::PinSide> lanePinSide;
   };
+
+  SessionUi& uiOf(gui_session::SessionId id);
 
   struct WaveformFrame;
   class WaveformDrawing;
@@ -326,24 +290,7 @@ class GuiApp {
   class LaneDragging;
   class WaveformPopups;
 
-  struct Wizard {
-    gui_wizard::NewSessionWizard state;
-    std::array<char, 64> address{};
-    std::array<char, 16> port{};
-    bool popupAbove = false;
-    bool driversKnown = false;
-  };
-
-  bool darkInUse() const;
-  svg_raster::Rgba8 iconColor() const;
-  std::uint32_t iconPixelSize() const;
-  void applyStyle();
-  void loadIconsAndLanguage();
-  void loadChosenFont();
-  void installFont(const FontAsset& font);
-  void installLanguage(LoadedLanguage loaded);
   void chooseLanguage(std::string preference);
-  void followLanguagePreference();
   template <typename Value>
   bool changePreference(Value gui_prefs::Preferences::*setting, const Value& value) {
     if (prefs_.*setting == value) return false;
@@ -359,28 +306,20 @@ class GuiApp {
   void zoomOut();
   void resetZoom();
   void setZoomPercent(std::int32_t percent);
-  float zoomFactor() const;
-  float uiScale() const { return dpiScale_ * zoomFactor(); }
-  std::filesystem::path preferencesPath();
   gui_prefs::Preferences currentPreferences();
   static void storeTrigger(const SessionUi& ui, gui_prefs::SessionPanelState& state);
   void savePreferencesNow();
-  void preferencesStored(std::uint64_t asked, const std::expected<gui_prefs::PreferencesStore::Stored, std::string>& stored);
   void fileWorkFailed(std::string_view name, const std::string& why);
-  void openNewSessionWizard();
-  void createSession(const gui_wizard::NewDevice& device);
   void createSessionFor(const std::string& driver, const ipc::DeviceInfo& device);
   void status(std::string message);
 
   void startDevices();
-  void applyRouterOutput(gui_devices::RouterOutput out);
-  bool askDriversToListAgain();
+  void followNamesOfDevices();
   static std::string disabledReasonText(const gui_session::DeviceDisabledReason& reason);
 
   void syncCaptureSettings(const gui_session::Session& session, SessionUi& ui);
   void takeOverDevice(const gui_session::Session& session, SessionUi& ui);
   static bool runsOrRepeats(const SessionUi& ui) { return ui.capture.running() || ui.repeat.on(); }
-  static std::uint64_t steadyNowMs();
   std::optional<std::string> startBlockedText(gui_session::SessionId id, const SessionUi& ui) const;
   void pressStart(gui_session::SessionId id, bool repeats,
                   std::optional<std::filesystem::path> seriesFile = std::nullopt);
@@ -416,7 +355,6 @@ class GuiApp {
   void captureFinished(std::uint64_t run, const std::expected<acquisition::SessionResult, std::string>& result);
   std::string settingsProblemText(const gui_capture::SettingsProblem& problem) const;
   void startAnswered(gui_session::SessionId id, SessionUi& ui);
-  void drawSessionOfQuestion(gui_session::SessionId id) const;
   void drawUnsavedQuestion(gui_session::SessionId id, SessionUi& ui);
   void drawStartAnywayQuestion(gui_session::SessionId id, SessionUi& ui);
   void drawStartRefusal(gui_session::SessionId id, SessionUi& ui);
@@ -464,11 +402,7 @@ class GuiApp {
   void tellOtherTabs(const SaveJob& job, const gui_capture::KnownFile& file, gui_session_file::Wrote wrote) const;
   void captureSaved(SaveJob& job, const gui_session_file::SavedFile& file, std::string_view replacedRecent);
   void captureNotSaved(SaveJob& job, const std::string& why, std::string message);
-  enum class ReplaceReason { FileExists, HoldsOtherCapture, ChangedMeanwhile };
-  using ReplaceAnswer = std::function<void(bool replace)>;
-  void askToReplace(gui_session::SessionId session, const std::filesystem::path& path, ReplaceReason reason,
-                    ReplaceAnswer answered);
-  void askToReplace(SaveJob job, const std::filesystem::path& path, ReplaceReason reason,
+  void askToReplace(SaveJob job, const std::filesystem::path& path, ReplaceQuestions::Reason reason,
                     std::function<void(SaveJob job)> save);
   void requestOpen();
   enum class OpenedBy { Dialog, RecentFiles, Restore, TriedAgain };
@@ -482,7 +416,6 @@ class GuiApp {
   void recentFileMissing(const std::filesystem::path& path);
   void lookForRecentFiles();
   void finishRestore();
-  bool runFileRequest();
   void opened(const std::filesystem::path& path,
               std::expected<std::vector<gui_session_file::LoadedPanel>, std::string> result, OpenedBy by);
   void noteRecentFile(const std::filesystem::path& path, std::string_view replaced = {});
@@ -491,12 +424,9 @@ class GuiApp {
   static std::string saveBlockedText(gui_capture::PanelCapture::SaveBlocked why);
   void drawOpenRecentMenu();
   std::uint64_t tell(std::string text);
-  std::uint64_t tell(std::string title, std::string text);
   void drawQuestions();
   void drawLeaveWithoutWaitingQuestion();
-  void drawMessage(std::uint64_t number);
   void drawFilesNotOpened();
-  void drawReplaceQuestion(std::uint64_t number);
 
   void syncWaveform(gui_session::SessionId id, SessionUi& ui, const std::optional<gui_waveform_frame::LiveSource>& live);
   void dropWaveformCapture(SessionUi& ui);
@@ -537,24 +467,9 @@ class GuiApp {
                                                   std::span<const gui_decode::DecoderLaneModel> decoderLanes,
                                                   std::uint64_t anchor);
   void drawFindBox(SessionWaveform& waveform, float right, float top, bool dark);
-  std::uint32_t iconTexturePixels(std::uint32_t layoutPixels) const;
-  bool iconButton(const char* id, Icon icon, const char* tooltip, bool mirrored = false,
-                  bool selected = false);
-  bool iconButtonSized(const char* id, Icon icon, std::uint32_t pixelSize, const char* tooltip,
-                       bool mirrored = false, bool selected = false);
-  struct IconTextLook {
-    std::optional<std::uint32_t> iconPixels{};
-    float widestText = (std::numeric_limits<float>::max)();
-    bool alwaysWidest = false;
-    bool selected = false;
-    bool dimmed = false;
-  };
-  bool iconTextButton(const char* id, Icon icon, const std::string& label, const IconTextLook& look);
-  bool iconTextButton(const char* id, Icon icon, const char* label) { return iconTextButton(id, icon, label, {}); }
   void drawMenuBar();
   void drawStatusBar();
   void buildDefaultLayout(ImGuiID dockspace);
-  void dockLogAtBottom(ImGuiID dockspace);
   void drawNoSessionHint();
   void drawSession(const gui_session::Session& session, ImGuiID centralNode, bool toFront);
   void drawSessionToolbar(const gui_session::Session& session, SessionUi& ui);
@@ -564,7 +479,6 @@ class GuiApp {
   void drawRepeatStrip(SessionUi& ui);
   void drawWaveformToolbar(SessionUi& ui);
   static void nextToolbarGroup(float width);
-  float iconButtonWidth() const;
   float waveformToolbarWidth() const;
   gui_format::ChannelGridSpec toolbarChannelSpec(std::size_t channels, std::size_t perRow) const;
   float toolbarChannelGroupWidth(std::size_t channels, std::size_t perRow) const;
@@ -574,33 +488,6 @@ class GuiApp {
                     float tracesMinimum, float below);
   void drawPropertiesActivityBar(SessionUi& ui, float width);
   void drawDeviceProperties(gui_session::SessionId id, SessionUi& ui);
-  void drawPropertyFacetSection(SessionUi& ui, const std::string& facetName,
-                                gui_properties::FacetPropertiesModel& model, bool capturing, bool withNode);
-  void drawPropertySection(SessionUi& ui, const char* title, const std::vector<std::string>& facets, bool capturing);
-  void drawGeneratorSwitchOffProblems(SessionUi& ui);
-  void resetFacetToDefault(SessionUi& ui, const std::string& facetName, gui_properties::FacetPropertiesModel& model,
-                           bool capturing);
-  void drawPropertyFacet(SessionUi& ui, const std::string& facetName, gui_properties::FacetPropertiesModel& model,
-                         bool capturing);
-  void drawPropertyChildren(SessionUi& ui, const std::string& facetName, gui_properties::FacetPropertiesModel& model,
-                            const std::vector<gui_properties::PropertyTreeNode>& children, bool capturing);
-  void drawPropertyRow(SessionUi& ui, const std::string& facetName, gui_properties::FacetPropertiesModel& model,
-                       const gui_properties::PropertyDisplay& property, bool capturing,
-                       gui_format::PropertyTreeColumns columns);
-  struct OpenedByPanel {
-    gui_devices::DeviceQueue& queue;
-    std::uint64_t opening = 0;
-  };
-  std::optional<OpenedByPanel> deviceOf(const SessionUi& ui);
-  void sendProperty(SessionUi& ui, const std::string& facetName, const gui_properties::PropertyValue& value);
-  void sendProperties(SessionUi& ui, const std::string& facetName,
-                      const std::vector<gui_properties::PropertyValue>& values);
-  void changeGenerator(SessionUi& ui, const std::string& facetName, const std::string& label,
-                       gui_properties::StopOutputs stops, std::vector<gui_properties::PropertyValue> values);
-  void propertyRefused(SessionUi& ui, const std::string& facetName, std::string_view what, const std::string& reason);
-  void outputsStopped(std::string_view driverDeviceId, const gui_properties::StopOutputs& answer);
-  void switchGeneratorOutputsOff(SessionUi& ui);
-
   const decode::DecoderRegistry& decoderRegistry() const;
   void startDecoders();
   void decodersReady(std::shared_ptr<const gui_decode::DecoderCatalog> catalog);
@@ -713,36 +600,22 @@ class GuiApp {
   enum class ChannelPresetLook { Text, Icons };
   void drawChannelPresets(const SessionUi& ui, std::vector<bool>& selected, const std::vector<std::uint32_t>& entryChannel,
                           ChannelPresetLook look);
-  bool drawNewSessionWizard();
-  void openFirmwareWindow();
-  bool drawFirmwareWindow();
-  bool updateFirmwareWindow();
-  void openFirmwareDevice();
-  void firmwareDeviceOpened(std::string_view driverDeviceId,
-                            const std::expected<host::OpenedDevice, host::OpenRefusal>& opened);
-  void leaveFirmwareDevice();
-  void closeFirmwareWindow();
-  void beginFirmwareHold();
-  void endFirmwareHold();
-  bool drawWizardDevicePage(Wizard& wizard);
-  void drawLog();
-  bool drawAbout();
-  bool drawKeyboardShortcuts();
 
   PlatformServices& platform_;
   gui_frame_probe::FrameProbe* frameProbe_ = nullptr;
   log::Logger logger_;
   std::optional<wait_guard::NoWaitThread> noWaitThread_;
-  log::LogView logView_;
-  i18n::Translator translator_;
 
   gui_events::GuiEventQueue eventQueue_;
-  gui_events::GuiEventHandlers eventHandlers_;
-  free_worker::FreeWorker freeWorker_{[this](std::uint64_t number) {
-    eventQueue_.post([number](const gui_events::GuiEventHandlers& handlers) {
-      if (handlers.onMemoryFreed) handlers.onMemoryFreed(number);
-    });
-  }};
+  gui_devices::DeviceEvents deviceEvents_;
+  gui_capture::CaptureEvents captureEvents_;
+  gui_decode::DecodeEvents decodeEvents_;
+  struct MemoryEvents {
+    std::function<void(std::uint64_t number)> onFreed;
+  };
+  MemoryEvents memoryEvents_;
+  free_worker::FreeWorker freeWorker_{
+    [this](std::uint64_t number) { eventQueue_.tell(&MemoryEvents::onFreed, number); }};
   free_worker::FreesElsewhere freesElsewhere_{freeWorker_};
   std::unique_ptr<gui_file_work::FileWorker> fileWorker_ = std::make_unique<gui_file_work::FileWorker>(
     eventQueue_, [this](std::string_view name, const std::string& why) { fileWorkFailed(name, why); });
@@ -752,39 +625,28 @@ class GuiApp {
   std::vector<gui_decode::PickerEntry> pickerEntries_;
   std::unique_ptr<gui_decode::DecoderWorker> decoderWorker_;
 
+  Messages messages_;
   gui_prefs::Preferences prefs_;
-  std::shared_ptr<gui_prefs::PreferencesStore> preferencesStore_;
-  bool preferencesUnreadable_ = false;
-  gui_prefs::Preferences preferencesInFile_;
-  std::uint64_t storesAsked_ = 0;
-  std::uint64_t storesAnswered_ = 0;
-  std::optional<std::uint64_t> notStoredMessage_;
-
-  float dpiScale_ = 1.0f;
+  StoredSettings settings_;
+  UiLanguage language_;
+  Look look_;
+  LogPanel logPanel_;
+  HelpWindows help_;
   float laneDividerPressX_ = 0.0f;
   std::int32_t laneDividerPressCentiEm_ = gui_prefs::kLaneNameWidthDefaultCentiEm;
-  bool systemDark_ = false;
-  bool styleDirty_ = false;
-
-  std::uint64_t fontAsked_ = 0;
-  ImFont* installedFont_ = nullptr;
-  std::uint64_t fontSerial_ = 0;
-  std::filesystem::path assetDir_;
-  std::vector<std::string> preferredLanguages_;
-  std::vector<std::string> catalogs_;
-  std::uint64_t languageAsked_ = 0;
-
-  gui_icons::IconCache icons_;
 
   gui_session::SessionList sessions_;
-  gui_devices::DeviceRouter router_{sessions_};
+  Devices devices_{sessions_, eventQueue_, logger_};
+  NewSessionWindow newSession_;
+  FirmwareWindow firmware_;
+  FileDialogs fileDialogs_;
+  ReplaceQuestions replaceQuestions_;
+  SavedTriggerPanel savedTriggers_;
   std::map<gui_session::SessionId, SessionUi> sessionUi_;
   bool layoutFromPreferences_ = false;
   bool resetLayout_ = false;
   bool dockLogAtBottom_ = false;
   bool layoutBuilt_ = false;
-  bool showAbout_ = false;
-  bool showKeyboardShortcuts_ = false;
 
   gui_capture::CaptureEndRecorder captureEnds_;
   std::uint64_t nextRun_ = 1;
@@ -793,78 +655,18 @@ class GuiApp {
 
   std::unique_ptr<gui_task_pool::TaskPool> renderPool_;
 
-  struct FileRequest {
-    enum class Kind { Save, SaveEach, Open, RepeatName, OpenTrigger, SaveTriggerAs, SaveMatches };
-    Kind kind = Kind::Save;
-    gui_session::SessionId session = 0;
-    std::optional<std::chrono::steady_clock::time_point> folderAskedAt{};
-    std::optional<std::filesystem::path> folder{};
-    std::uint64_t number = 0;
-    std::optional<SaveJob> job{};
-  };
-  struct TriggerShelf {
-    gui_trigger::TriggerListing own;
-    gui_trigger::TriggerListing examples;
-    bool read = false;
-    bool reading = false;
-    bool stale = false;
-  };
-  struct TriggerWrite {
-    gui_session::SessionId session = 0;
-    std::filesystem::path file;
-    trigger_file::TriggerFile trigger;
-    std::optional<trigger_file::TriggerFile> known;
-    bool dialogAskedIfThere = false;
-    bool replace = false;
-    std::optional<gui_trigger::TakenTrigger> next;
-  };
-  struct TriggerQuestion {
-    enum class Kind { Unsaved, SaveName, Rename, Replace, Changed, Delete };
-    Kind kind = Kind::Unsaved;
-    gui_session::SessionId session = 0;
-    std::optional<gui_trigger::TakenTrigger> next{};
-    TriggerWrite write{};
-    std::array<char, 128> text{};
-    std::uint64_t number = 0;
-  };
-  std::filesystem::path triggerFolder();
-  std::filesystem::path exampleFolder() const;
-  void readTriggerList();
-  void triggerListRead(gui_trigger::TriggerListing own, gui_trigger::TriggerListing examples);
-  std::vector<std::string> listedTriggerTexts() const;
+  SavedTriggerPanel::Parts partsOfSavedTriggers();
   void triggerFailed(const std::string& text);
-  void chooseTrigger(gui_session::SessionId id, const std::filesystem::path& file);
-  void offerTrigger(gui_session::SessionId id, gui_trigger::TakenTrigger next);
-  void applyTrigger(gui_session::SessionId id, gui_trigger::TakenTrigger next);
-  bool savesTrigger(gui_session::SessionId id, const SessionUi& ui) const;
-  void saveTriggerOf(gui_session::SessionId id, std::optional<gui_trigger::TakenTrigger> next);
-  void writeOwnTrigger(const TriggerWrite& write);
-  void triggerWritten(const TriggerWrite& write, const std::expected<gui_trigger::Saved, std::string>& result);
-  void renameTriggerOf(gui_session::SessionId id, std::string name);
-  void deleteTriggerOf(gui_session::SessionId id);
-  void openTriggerFolder();
-  void runTriggerDialog(const FileRequest& request);
-  void runMatchTableDialog(const FileRequest& request);
+  void askWhereToSaveMatches(gui_session::SessionId id);
+  void showMatchTableDialog(gui_session::SessionId id, const std::filesystem::path& folder);
   void saveMatches(gui_session::SessionId id, const gui_file_work::ChosenFile& chosen, bool replace);
   void matchTableWritten(gui_session::SessionId id, const std::filesystem::path& path,
                          const std::expected<void, whole_file::NotWritten>& result);
-  std::filesystem::path dialogFolderOf(const FileRequest& request);
-  void lookForDialogFolder(FileRequest& request);
-  void askFileFor(SaveJob job, FileRequest::Kind kind);
-  void askForFile(FileRequest request);
-  void runSaveDialog(FileRequest request);
-  void dialogFolderFound(std::uint64_t number, const std::filesystem::path& folder);
-  void drawTriggerListEntries(gui_session::SessionId id, const gui_trigger::TriggerListing& listing, int firstId);
-  void drawTriggerNameRow(gui_session::SessionId id, SessionUi& ui);
-  void drawTriggerLines(SessionUi& ui, const std::vector<TriggerLane>& lanes);
-  static const char* titleOf(TriggerQuestion::Kind kind);
-  void askAboutTrigger(TriggerQuestion question);
-  void drawTriggerQuestion(std::uint64_t number);
-  void triggerAnswered(TriggerQuestion question);
-  TriggerShelf triggerShelf_;
-  std::vector<TriggerQuestion> triggerQuestions_;
-  std::vector<FileRequest> fileRequests_;
-  std::uint64_t foldersAsked_ = 0;
+  enum class SaveInto { OneFile, NumberedFiles };
+  void askWhereToSave(SaveJob job, SaveInto into);
+  void askWhereToRepeat(gui_session::SessionId id);
+  void showSaveDialog(gui_session::SessionId id, SaveJob* job, SaveInto into, const std::filesystem::path& folder);
+  void showOpenDialog(const std::filesystem::path& folder);
   std::vector<std::filesystem::path> filesBeingOpened_;
   std::map<std::string, bool, std::less<>> recentFileExists_;
   std::set<std::string> recentFilesLookedFor_;
@@ -875,63 +677,10 @@ class GuiApp {
   gui_prefs::FilesNotOpened filesNotOpened_;
   std::optional<gui_session::SessionId> focusSession_;
   gui_popup::QuestionQueue questions_;
-  struct Message {
-    std::uint64_t number = 0;
-    std::string title;
-    std::string text;
-  };
-  std::vector<Message> messages_;
-  std::uint64_t questionsAsked_ = 0;
-  struct ReplaceQuestion {
-    std::uint64_t number = 0;
-    gui_session::SessionId session = 0;
-    std::filesystem::path path;
-    ReplaceReason reason = ReplaceReason::FileExists;
-    ReplaceAnswer answered;
-  };
-  std::vector<ReplaceQuestion> replaceQuestions_;
 
   gui_capture::CloseFlow closeFlow_;
   gui_capture::CloseFlow::Action lastCloseAction_;
   bool closeConfirmed_ = false;
-  bool settingsGivenUp_ = false;
-
-  std::optional<Wizard> wizard_;
-
-  struct FirmwareWindow {
-    enum class Page { ChooseDevice, Opening, Update };
-    Page page = Page::ChooseDevice;
-    std::size_t pickedIndex = 0;
-    std::string driver;
-    std::string deviceId;
-    std::string deviceName;
-    bool held = false;
-    bool flaggedUpdating = false;
-    bool browse = false;
-    bool runPage = false;
-    bool leavingUpdateMode = false;
-    struct LastResult {
-      ipc::firmware::Finished finished;
-      bool leftUpdateMode = false;
-    };
-    std::optional<LastResult> lastResult;
-    std::string error;
-    std::array<char, 1024> path{};
-    std::unique_ptr<gui_firmware::FirmwareUpdateModel> model;
-    gui_firmware::Stage seenStage = gui_firmware::Stage::Idle;
-  };
-  gui_firmware::FirmwareEventBoard firmwareEvents_;
-  std::optional<FirmwareWindow> firmwareWindow_;
-  std::uint64_t firmwareOpensAsked_ = 0;
-  int logMinimumLevel_ = 1;
-  bool logAutoScroll_ = true;
-  bool logJustShown_ = false;
-  bool logGrew_ = false;
-  bool logGrewSinceFrame_ = false;
-  ImGuiSelectionBasicStorage logSelection_;
-
-  std::unique_ptr<gui_devices::DeviceWorker> deviceWorker_;
-  gui_devices::ListAgainMemory listAgainMemory_;
 };
 
 }

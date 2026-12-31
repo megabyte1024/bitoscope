@@ -8,7 +8,6 @@
 #include <format>
 #include <utility>
 
-#include "display_text.h"
 #include "spec_display.h"
 
 namespace bitoscope::gui_decode {
@@ -19,31 +18,14 @@ namespace {
 
 std::string starredIf(std::string label, bool required) { return required ? std::format("{} *", label) : label; }
 
-bool isOwnIdRest(std::string_view rest) {
-  if (rest.empty()) return true;
-  if (rest.size() < 2 || rest.front() != '-') return false;
-  return std::all_of(rest.begin() + 1, rest.end(), [](char c) { return c >= '0' && c <= '9'; });
+bool isNumbered(std::string_view text, std::string_view name) {
+  if (name.empty() || !text.starts_with(name)) return false;
+  const std::string_view number = text.substr(name.size());
+  if (number.empty()) return true;
+  return number.size() > 1 && number.front() == '-' &&
+         std::all_of(number.begin() + 1, number.end(), [](char c) { return c >= '0' && c <= '9'; });
 }
 
-std::string withCapital(std::string label) {
-  if (!label.empty() && label.front() >= 'a' && label.front() <= 'z') label.front() = static_cast<char>(label.front() - 'a' + 'A');
-  return label;
-}
-
-std::string ownDisplayName(std::string_view decoderName) {
-  std::string text(decoderName);
-  std::replace(text.begin(), text.end(), '_', ' ');
-  const bool severalWords = text != decoderName;
-  std::string shown = display_text::displayName(text);
-  return severalWords ? withCapital(std::move(shown)) : shown;
-}
-
-}
-
-std::string decoderDisplay(const decode::DecoderRegistry& registry, std::string_view decoderName) {
-  const auto decoder = registry.create(decoderName);
-  if (!decoder) return display_text::displayName(decoderName);
-  return decode::displayOf(**decoder);
 }
 
 std::string decoderListName(std::span<const DecoderConfig> configs, std::size_t index,
@@ -51,43 +33,29 @@ std::string decoderListName(std::span<const DecoderConfig> configs, std::size_t 
   const DecoderConfig& config = configs[index];
   const auto kind = std::count_if(configs.begin(), configs.begin() + static_cast<std::ptrdiff_t>(index),
                                   [&](const DecoderConfig& c) { return c.decoderName() == config.decoderName(); });
-  return std::format("{} #{}", decoderDisplay(registry, config.decoderName()), kind + 1);
+  return std::format("{} #{}", decode::displayOf(registry, config.decoderName()), kind + 1);
 }
 
-std::string displayInstanceName(std::string_view id, std::string_view decoderName) {
-  if (decoderName.empty() || !id.starts_with(decoderName) || !isOwnIdRest(id.substr(decoderName.size()))) {
-    return std::string(id);
-  }
-  return std::format("{}{}", ownDisplayName(decoderName), id.substr(decoderName.size()));
+std::string displayInstanceName(const DecoderConfig& config, const decode::DecoderRegistry& registry) {
+  const std::string& own = config.decoderName();
+  if (!isNumbered(config.id(), own)) return config.id();
+  return std::format("{}{}", decode::displayOf(registry, own), config.id().substr(own.size()));
 }
 
-std::string storedInstanceId(std::string_view typed, std::string_view decoderName) {
-  const std::string shown = ownDisplayName(decoderName);
-  if (decoderName.empty() || !typed.starts_with(shown) || !isOwnIdRest(typed.substr(shown.size()))) {
-    return std::string(typed);
-  }
+std::string storedInstanceId(std::string_view typed, std::string_view decoderName,
+                             const decode::DecoderRegistry& registry) {
+  const std::string shown = decode::displayOf(registry, decoderName);
+  if (!isNumbered(typed, shown)) return std::string(typed);
   return std::format("{}{}", decoderName, typed.substr(shown.size()));
 }
 
 std::string decoderBarName(std::span<const DecoderConfig> configs, std::size_t index,
                            const decode::DecoderRegistry& registry) {
   const DecoderConfig& config = configs[index];
-  const std::string_view own = config.decoderName();
-  const bool givenByDecoder = config.id().starts_with(own) && isOwnIdRest(std::string_view(config.id()).substr(own.size()));
-  return givenByDecoder ? decoderListName(configs, index, registry) : config.id();
+  return isNumbered(config.id(), config.decoderName()) ? decoderListName(configs, index, registry) : config.id();
 }
 
-std::string humanLabel(std::string_view id, std::string_view display) {
-  if (!display.empty()) return display_text::displayName(display);
-  std::string text(id);
-  std::replace(text.begin(), text.end(), '_', ' ');
-  return withCapital(display_text::displayName(text));
-}
-
-std::string inputLabel(const decode::InputSpec& spec) {
-  return starredIf(humanLabel(spec.name, spec.display), spec.required);
-}
-std::string optionLabel(const decode::OptionSpec& spec) { return humanLabel(spec.name, spec.display); }
+std::string inputLabel(const decode::InputSpec& spec) { return starredIf(decode::displayOf(spec), spec.required); }
 
 std::string channelTooltip(const decode::ChannelSpec& spec) { return spec.description; }
 std::string optionTooltip(const decode::OptionSpec& spec) { return spec.description; }
@@ -105,7 +73,7 @@ std::string bindingLabel(std::string_view binding, std::span<const DecoderConfig
   if (!decoder) return std::string(binding);
   for (const decode::OutputSpec& spec : (*decoder)->outputs()) {
     if (spec.name == output) {
-      return std::format("{}.{}", displayInstanceName(id, config->decoderName()), decode::displayOf(spec));
+      return std::format("{}.{}", displayInstanceName(*config, registry), decode::displayOf(spec));
     }
   }
   return std::string(binding);
@@ -113,13 +81,13 @@ std::string bindingLabel(std::string_view binding, std::span<const DecoderConfig
 
 std::string decoderLaneLabel(const DecoderConfig& config, std::span<const DecoderConfig> configs,
                              const decode::DecoderRegistry& registry) {
-  const std::string decoder = decoderDisplay(registry, config.decoderName());
+  const std::string decoder = decode::displayOf(registry, config.decoderName());
   if (!config.inputBindings().empty()) {
     return std::format("{} <- {}", decoder, bindingLabel(config.inputBindings().begin()->second, configs, registry));
   }
   return config.id() == config.decoderName()
              ? decoder
-             : std::format("{} ({})", decoder, displayInstanceName(config.id(), config.decoderName()));
+             : std::format("{} ({})", decoder, displayInstanceName(config, registry));
 }
 
 }

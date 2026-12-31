@@ -49,6 +49,6 @@ class PluginLink {
 std::string endingText(PluginLink& link);
 std::string brokenOffText(PluginLink& link, std::string_view mode, const ipc::FrameError& error);
 
-std::expected<void, WriteError> writeFrame(PluginLink& link, std::span<const uint8_t> message, Deadline until);
+std::expected<void, WriteError> writeFrame(PluginLink& link, const ipc::Frame& frame, Deadline until);
 
 }

@@ -71,6 +71,7 @@ Vocabulary vocabularyOf(const decode::Decoder& configured) {
                                        configured.resolvedOptions());
   vocabulary.decoder = decode::displayOf(configured);
   vocabulary.id = configured.name();
+  vocabulary.settings = decode::SettingNames(configured);
   for (const decode::RowSource& made : configured.rowSources()) {
     const auto source = std::ranges::find(vocabulary.rows, made.source_row, &decode::AnnotationRow::id);
     const std::string name = source == vocabulary.rows.end() ? std::to_string(made.source_row) : source->name;

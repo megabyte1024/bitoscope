@@ -28,10 +28,10 @@
 #include <trigger_use.h>
 
 #include "drawn_parts.h"
-#include "theme.h"
 #include "tr.h"
 #include "trigger_card.h"
 #include "waveform_shapes.h"
+#include "window_style.h"
 
 namespace bitoscope::gui {
 
@@ -72,7 +72,7 @@ std::vector<std::string> GuiApp::triggerLaneNames(const SessionUi& ui) {
 }
 
 void GuiApp::followTrigger(SessionUi& ui) {
-  ui.triggerHistory.follow(ui.trigger, ui.triggerHome, ui.triggerView.marks.selected());
+  ui.edited.history.follow(ui.edited.trigger, ui.edited.home, ui.edited.view.marks.selected());
 }
 
 std::vector<gt::SessionDecoder> GuiApp::sessionDecoders(const SessionUi& ui) const {
@@ -107,17 +107,17 @@ std::vector<gt::SessionDecoder> GuiApp::sessionDecoders(const SessionUi& ui) con
 }
 
 void GuiApp::takeAwaitedDecoder(SessionUi& ui, std::span<const gt::SessionDecoder> decoders) {
-  const auto& awaited = ui.triggerView.awaitedDecoder;
+  const auto& awaited = ui.edited.view.awaitedDecoder;
   if (!awaited) return;
   const auto added = std::ranges::find_if(decoders, [&](const gt::SessionDecoder& decoder) {
     return !std::ranges::contains(awaited->known, decoder.id);
   });
   if (added == decoders.end()) return;
   followTrigger(ui);
-  gt::takeDecoder(ui.trigger, awaited->place, decoders, static_cast<std::size_t>(added - decoders.begin()),
-                  ui.triggerView.decoderLinks);
-  ui.triggerView.itemsToType = awaited->place;
-  ui.triggerView.awaitedDecoder.reset();
+  gt::takeDecoder(ui.edited.trigger, awaited->place, decoders, static_cast<std::size_t>(added - decoders.begin()),
+                  ui.edited.view.decoderLinks);
+  ui.edited.view.itemsToType = awaited->place;
+  ui.edited.view.awaitedDecoder.reset();
 }
 
 gt::KnownDecoders GuiApp::knownDecoders() const { return {decoderRegistry(), decoders_->complete, decodersArrived_}; }
@@ -126,39 +126,39 @@ std::vector<gt::SessionDecoder> GuiApp::followTriggerAndLanes(SessionUi& ui) {
   std::vector<gt::SessionDecoder> decoders = sessionDecoders(ui);
   takeAwaitedDecoder(ui, decoders);
   followTrigger(ui);
-  const bool changed = ui.triggerView.follower.follow(ui.trigger, ui.triggerHome, ui.triggerView.decoderLinks, decoders,
+  const bool changed = ui.edited.view.follower.follow(ui.edited.trigger, ui.edited.home, ui.edited.view.decoderLinks, decoders,
                                                       triggerLaneNames(ui));
-  ui.triggerView.words.follow(ui.trigger.row, knownDecoders(), currentTranslator());
-  if (changed) ui.triggerHistory.settle(ui.trigger, ui.triggerHome, ui.triggerView.marks.selected());
+  ui.edited.view.words.follow(ui.edited.trigger.row, knownDecoders(), currentTranslator());
+  if (changed) ui.edited.history.settle(ui.edited.trigger, ui.edited.home, ui.edited.view.marks.selected());
   return decoders;
 }
 
 void GuiApp::stepTriggerHistory(SessionUi& ui, bool forward) {
   followTrigger(ui);
-  auto there = forward ? ui.triggerHistory.redo() : ui.triggerHistory.undo();
+  auto there = forward ? ui.edited.history.redo() : ui.edited.history.undo();
   if (!there) return;
-  ui.trigger = std::move(there->trigger);
-  ui.triggerHome = std::move(there->home);
-  ui.triggerView.marks.restored(there->selected);
-  forgetTriggerFields(ui.triggerView);
+  ui.edited.trigger = std::move(there->trigger);
+  ui.edited.home = std::move(there->home);
+  ui.edited.view.marks.restored(there->selected);
+  forgetTriggerFields(ui.edited.view);
   savePreferencesNow();
 }
 
 bool GuiApp::startRefusedByTrigger(gui_session::SessionId id, SessionUi& ui) {
   followTriggerAndLanes(ui);
   const std::vector<std::uint32_t> captured = capturedChannels(triggerLanes(ui));
-  const gt::RowWords& words = ui.triggerView.words.words();
+  const gt::RowWords& words = ui.edited.view.words.words();
   const auto problem =
-    gt::triggerProblem(ui.trigger.row, {captured, ui.settings->sampleRateMilliHz, &words});
+    gt::triggerProblem(ui.edited.trigger.row, {captured, ui.settings->sampleRateMilliHz, &words});
   if (!problem) return false;
   cannotStart(id, ui, problem->step ? trf("Step {0}: {1}", *problem->step + 1, problem->text) : problem->text);
   showTriggerView(ui);
-  if (problem->step) ui.triggerView.marks.show(*problem->step);
+  if (problem->step) ui.edited.view.marks.show(*problem->step);
   return true;
 }
 
 std::vector<trigger_items::Vocabulary> GuiApp::triggerWords(const SessionUi& ui) const {
-  return ui.triggerView.words.words().vocabularies;
+  return ui.edited.view.words.words().vocabularies;
 }
 
 std::vector<TriggerLane> GuiApp::triggerLanes(const SessionUi& ui) {
@@ -177,10 +177,10 @@ std::vector<TriggerLane> GuiApp::triggerLanes(const SessionUi& ui) {
 }
 
 std::vector<std::string> GuiApp::shownSentence(const SessionUi& ui) const {
-  if (!ui.trigger.row.steps.empty()) {
-    gt::RowWordsCache words = ui.triggerView.words;
-    return trigger_sentence::triggerSentence(ui.trigger.row, currentTranslator(),
-                               words.follow(ui.trigger.row, knownDecoders(), currentTranslator()).vocabularies);
+  if (!ui.edited.trigger.row.steps.empty()) {
+    gt::RowWordsCache words = ui.edited.view.words;
+    return trigger_sentence::triggerSentence(ui.edited.trigger.row, currentTranslator(),
+                               words.follow(ui.edited.trigger.row, knownDecoders(), currentTranslator()).vocabularies);
   }
   if (ui.keptTriggerProblem.empty()) return {};
   return {trf("Trigger kept in capture cannot be read: {}", ui.keptTriggerProblem)};
@@ -199,7 +199,7 @@ void GuiApp::drawTriggerSentence(const SessionUi& ui) {
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(style.ItemSpacing.x, std::round(ImGui::GetFontSize() * 0.15f)));
   ImGui::BeginGroup();
   ImGui::SetCursorScreenPos(ImVec2(at.x + pad.x, at.y + pad.y));
-  const bool unread = ui.trigger.row.steps.empty() && !ui.keptTriggerProblem.empty();
+  const bool unread = ui.edited.trigger.row.steps.empty() && !ui.keptTriggerProblem.empty();
   if (!unread) {
     ImVec4 soft = ImGui::GetStyleColorVec4(ImGuiCol_Text);
     soft.w = 0.72f;
@@ -210,7 +210,7 @@ void GuiApp::drawTriggerSentence(const SessionUi& ui) {
     ImGui::PopStyleColor();
   }
   const std::vector<std::string> empty = unread ? shownSentence(ui) : std::vector<std::string>{tr("Start is pressed.")};
-  for (const std::string& line : ui.trigger.row.steps.empty() ? empty : ui.triggerView.texts.sentence()) {
+  for (const std::string& line : ui.edited.trigger.row.steps.empty() ? empty : ui.edited.view.texts.sentence()) {
     ImGui::SetCursorPosX(left);
     boldText(trigger_sentence::withUnitsKept(line), textWidth);
   }
@@ -297,7 +297,7 @@ std::optional<gui_trigger::KeepNote> GuiApp::keepNoteOf(const SessionUi& ui, con
   if (!ui.settings) return std::nullopt;
   const auto range = gui_capture::triggerRange(ui.settings->lengthSamples, ui.settings->preTriggerPercent);
   if (!range) return std::nullopt;
-  return gt::keepNote(ui.trigger.row, ui.settings->lengthSamples, range->pre, ui.settings->sampleRateMilliHz,
+  return gt::keepNote(ui.edited.trigger.row, ui.settings->lengthSamples, range->pre, ui.settings->sampleRateMilliHz,
                       translator);
 }
 
@@ -322,16 +322,16 @@ void GuiApp::showTriggerView(SessionUi& ui) {
 
 void GuiApp::showTriggerStep(SessionUi& ui, std::size_t step) {
   showTriggerView(ui);
-  ui.triggerView.marks.show(step);
+  ui.edited.view.marks.show(step);
 }
 
 void GuiApp::followTriggerInUse(SessionUi& ui) {
   ui.triggerUse = {};
-  const trigger_row::RowSpec& row = ui.trigger.row;
+  const trigger_row::RowSpec& row = ui.edited.trigger.row;
   if (row.steps.empty()) return;
-  const gt::RowWords& words = ui.triggerView.words.follow(row, knownDecoders(), currentTranslator());
+  const gt::RowWords& words = ui.edited.view.words.follow(row, knownDecoders(), currentTranslator());
   const std::vector<std::uint32_t> captured = capturedChannels(triggerLanes(ui));
-  refreshTexts(ui.trigger, ui.triggerView, {captured, ui.settings ? ui.settings->sampleRateMilliHz : 0, &words});
+  refreshTexts(ui.edited.trigger, ui.edited.view, {captured, ui.settings ? ui.settings->sampleRateMilliHz : 0, &words});
   if (gt::matchesOf(row)) return;
   ui.triggerUse = row.decoders.empty() || ui.decoders.empty()
                     ? gt::triggerUse(row, {})
@@ -339,18 +339,18 @@ void GuiApp::followTriggerInUse(SessionUi& ui) {
 }
 
 void GuiApp::drawTriggerInUse(gui_session::SessionId id, SessionUi& ui, float textWidth) {
-  const bool none = ui.trigger.row.steps.empty();
+  const bool none = ui.edited.trigger.row.steps.empty();
   const std::vector<std::string> sentence =
-    none ? std::vector<std::string>{tr("Start is pressed.")} : ui.triggerView.texts.sentence();
-  const std::string text = none ? tr("No trigger") : gt::nameOrSentence(ui.trigger.name, sentence);
+    none ? std::vector<std::string>{tr("Start is pressed.")} : ui.edited.view.texts.sentence();
+  const std::string text = none ? tr("No trigger") : gt::nameOrSentence(ui.edited.trigger.name, sentence);
   ImGui::SameLine();
-  if (iconTextButton("trigger_in_use", Icon::Trigger, text,
+  if (look_.iconTextButton("trigger_in_use", Icon::Trigger, text,
                      {.widestText = textWidth, .alwaysWidest = true, .dimmed = none})) {
     sessions_.setActive(id);
     showTriggerView(ui);
   }
   if (!ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) return;
-  std::string tip = none || ui.trigger.name.empty() ? std::string() : std::format("{}\n", text);
+  std::string tip = none || ui.edited.trigger.name.empty() ? std::string() : std::format("{}\n", text);
   tip += tr("Capture starts when");
   for (const std::string& line : sentence) tip += std::format("\n{}", trigger_sentence::withUnitsKept(line));
   wrappedTooltip(std::format("{}\n{}", tip, tr("Click to show Trigger view")), ImGui::GetFontSize());
@@ -378,25 +378,25 @@ void GuiApp::drawTriggerDiagramPane(SessionUi& ui, ImVec2 size, float nameWidth)
     ImGui::EndChild();
     return;
   }
-  ui.armedCounts.keepFor(ui.trigger.row);
+  ui.armedCounts.keepFor(ui.edited.trigger.row);
   const std::vector<TriggerLane> lanes = triggerLanes(ui);
-  TriggerDiagramContext context{ui.trigger, ui.triggerView, lanes, darkInUse(), runsOrRepeats(ui), nameWidth,
+  TriggerDiagramContext context{ui.edited.trigger, ui.edited.view, lanes, look_.dark(), runsOrRepeats(ui), nameWidth,
                                 ui.armedCounts.cardTexts(currentTranslator()), waitsAtStep(ui), std::nullopt};
   context.takeRefusal = pieceTakeRefusal(ui);
-  context.vocabularies = ui.triggerView.words.words().vocabularies;
-  context.wordsVersion = ui.triggerView.words.version();
+  context.vocabularies = ui.edited.view.words.words().vocabularies;
+  context.wordsVersion = ui.edited.view.words.version();
   drawTriggerDiagram(context, ui.triggerDiagram);
   if (context.tabChanged) savePreferencesNow();
-  if (context.addKind && gt::addStep(ui.trigger, *context.addKind)) {
-    readyNewStep(ui.trigger, ui.triggerView, {0}, decoders);
-    ui.triggerView.marks.added(0);
-    forgetTriggerFields(ui.triggerView);
+  if (context.addKind && gt::addStep(ui.edited.trigger, *context.addKind)) {
+    readyNewStep(ui.edited.trigger, ui.edited.view, {0}, decoders);
+    ui.edited.view.marks.added(0);
+    forgetTriggerFields(ui.edited.view);
     savePreferencesNow();
   }
   if (context.takeAsked) ui.pieceTake->open();
   if (context.taken) {
-    ui.trigger = std::move(context.taken->trigger);
-    forgetTriggerFields(ui.triggerView);
+    ui.edited.trigger = std::move(context.taken->trigger);
+    forgetTriggerFields(ui.edited.view);
     savePreferencesNow();
   }
   if (!runsOrRepeats(ui) && !ImGui::GetIO().WantTextInput) {
@@ -407,18 +407,18 @@ void GuiApp::drawTriggerDiagramPane(SessionUi& ui, ImVec2 size, float nameWidth)
 }
 
 void GuiApp::drawTriggerProperties(gui_session::SessionId id, SessionUi& ui) {
-  TriggerViewState& state = ui.triggerView;
+  TriggerViewState& state = ui.edited.view;
   const std::vector<TriggerLane> lanes = triggerLanes(ui);
   const std::vector<gt::SessionDecoder> decoders = followTriggerAndLanes(ui);
   state.awaitedDecoder.reset();
 
   const std::vector<std::uint32_t> captured = capturedChannels(lanes);
   const std::uint64_t rate = ui.settings ? ui.settings->sampleRateMilliHz : 0;
-  refreshTexts(ui.trigger, state, {captured, rate, &state.words.words()});
+  refreshTexts(ui.edited.trigger, state, {captured, rate, &state.words.words()});
 
   ImGui::SeparatorText(tr("Trigger"));
   ImGui::BeginDisabled(runsOrRepeats(ui));
-  drawTriggerNameRow(id, ui);
+  savedTriggers_.drawNameRow(id, ui.edited);
   ImGui::EndDisabled();
   drawTriggerSentence(ui);
   const bool diagramOpen = ui.triggerDiagram.open;
@@ -430,14 +430,14 @@ void GuiApp::drawTriggerProperties(gui_session::SessionId id, SessionUi& ui) {
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
     ImGui::SetTooltip("%s", tr("Shows trigger below signals: drawing that mouse changes, and graph that shows where it waits"));
   }
-  drawTriggerLines(ui, lanes);
+  savedTriggers_.drawLines(ui.edited, lanes, runsOrRepeats(ui), look_.dark());
 
   ImGui::BeginDisabled(runsOrRepeats(ui));
-  ui.armedCounts.keepFor(ui.trigger.row);
-  TriggerViewContext context{ui.trigger, state, lanes, rate, darkInUse(), {}, std::nullopt,
+  ui.armedCounts.keepFor(ui.edited.trigger.row);
+  TriggerViewContext context{ui.edited.trigger, state, lanes, rate, look_.dark(), {}, std::nullopt,
                              ui.armedCounts.cardTexts(currentTranslator()), waitsAtStep(ui), decoders};
   state.itemsShown.clear();
-  for (std::size_t step = 0; step < ui.trigger.row.steps.size(); ++step) {
+  for (std::size_t step = 0; step < ui.edited.trigger.row.steps.size(); ++step) {
     if (step > 0) drawTriggerConnector(context, step);
     drawTriggerCard(context, step);
   }
@@ -445,14 +445,14 @@ void GuiApp::drawTriggerProperties(gui_session::SessionId id, SessionUi& ui) {
   drawAddTriggerStep(context);
   if (ui.settings) {
     ImGui::Spacing();
-    drawBeforeAndAfterTrigger(*ui.settings, darkInUse());
+    drawBeforeAndAfterTrigger(*ui.settings, look_.dark());
     drawKeepNote(ui);
   }
   ImGui::EndDisabled();
   ImGui::Spacing();
   drawMatchesBox(id, ui);
 
-  const std::size_t steps = ui.trigger.row.steps.size();
+  const std::size_t steps = ui.edited.trigger.row.steps.size();
   const std::size_t step = state.marks.selected().value_or(steps);
   if (step < steps && !runsOrRepeats(ui) && !ImGui::GetIO().WantTextInput) {
     if (ImGui::Shortcut(ImGuiKey_Delete)) {
@@ -467,7 +467,7 @@ void GuiApp::drawTriggerProperties(gui_session::SessionId id, SessionUi& ui) {
   }
   bool changed = false;
   for (const TriggerEdit& edit : context.edits) {
-    if (edit(ui.trigger, state)) changed = true;
+    if (edit(ui.edited.trigger, state)) changed = true;
   }
   if (changed) savePreferencesNow();
   if (context.addDecoder) {

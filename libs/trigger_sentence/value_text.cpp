@@ -6,7 +6,7 @@
 
 #include <format>
 
-#include "numbers_as_text.h"
+#include "typed_numbers.h"
 
 namespace bitoscope::trigger_sentence {
 
@@ -17,7 +17,7 @@ constexpr uint32_t kMostDecimal = 9;
 }
 
 std::expected<uint32_t, std::string> parseValue(std::string_view text) {
-  return display_text::parseCount(text, "value", 0, UINT32_MAX, display_text::WrittenAs::AnyBase)
+  return typed_text::parseCount(text, "value", 0, UINT32_MAX, typed_text::WrittenAs::AnyBase)
       .transform([](uint64_t value) { return static_cast<uint32_t>(value); });
 }
 

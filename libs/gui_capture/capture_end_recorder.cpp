@@ -6,6 +6,8 @@
 
 #include <variant>
 
+#include "host_la_acquisition.h"
+
 namespace bitoscope::gui_capture {
 
 void CaptureEndRecorder::onFacetEvent(std::string_view driverDeviceId, const bitoscope::ipc::FacetEvent& event) {

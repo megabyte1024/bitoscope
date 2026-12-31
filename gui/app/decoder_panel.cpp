@@ -22,6 +22,7 @@
 #include <channel_choices.h>
 #include <channel_names.h>
 #include <decode_budget.h>
+#include <decode_signal_view.h>
 #include <default_channel_colors.h>
 #include <decoder_chain_config.h>
 #include <decoder_labels.h>
@@ -29,7 +30,6 @@
 #include <decoder_picker.h>
 #include <decoder_settings.h>
 #include <derivation_context.h>
-#include <display_text.h>
 #include <option_widget.h>
 #include <picker_height.h>
 #include <plugin_stderr_line.h>
@@ -39,35 +39,15 @@
 #include "drawn_parts.h"
 #include "gui_app.h"
 #include "platform_services.h"
-#include "theme.h"
 #include "tr.h"
+#include "widgets.h"
+#include "window_style.h"
 
 namespace bitoscope::gui {
 
 namespace {
 
 namespace gd = gui_decode;
-
-bool comboOf(const char* label, int& index, const std::vector<std::string>& items) {
-  if (items.empty()) return false;
-  bool changed = false;
-  index = std::clamp(index, 0, static_cast<int>(items.size()) - 1);
-  if (ImGui::BeginCombo(label, items[static_cast<std::size_t>(index)].c_str())) {
-    for (int i = 0; i < static_cast<int>(items.size()); ++i) {
-      const bool selected = i == index;
-      ImGui::PushID(i);
-      const bool clicked = ImGui::Selectable(items[static_cast<std::size_t>(i)].c_str(), selected);
-      ImGui::PopID();
-      if (clicked) {
-        index = i;
-        changed = true;
-      }
-      if (selected) ImGui::SetItemDefaultFocus();
-    }
-    ImGui::EndCombo();
-  }
-  return changed;
-}
 
 bool channelComboOf(const char* label, int& index, std::span<const gd::CapturedChannel> captured,
                     std::span<const std::string> names, std::span<const waveform_view::ColorChoice> colors, bool dark) {
@@ -546,7 +526,7 @@ GuiApp::DecoderSettingsChange GuiApp::drawDecoderSettings(SessionUi& ui, std::si
   DecoderSettingsChange change;
   if (index >= ui.decoders.size()) return change;
   const decode::DecoderRegistry& registry = decoderRegistry();
-  const bool dark = darkInUse();
+  const bool dark = look_.dark();
   const ImGuiStyle& style = ImGui::GetStyle();
   gd::DecoderConfig& config = ui.decoders[index];
   auto decoder = registry.create(config.decoderName());
@@ -770,11 +750,6 @@ void GuiApp::drawDecodersProperties(SessionUi& ui) {
   int removeIndex = -1;
   DecoderSettingsChange change;
 
-  const auto disabledText = [](const std::string& text) {
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped("%s", text.c_str());
-    ImGui::PopStyleColor();
-  };
   if (!decoders_->complete) {
     disabledText(tr("Decoders are starting"));
   } else if (names.empty()) {
@@ -782,9 +757,7 @@ void GuiApp::drawDecodersProperties(SessionUi& ui) {
   }
   if (ui.decodersWait) {
     for (const auto& [name, settings] : ui.loadedDecoderSetup) {
-      std::string shown = display_text::displayName(name);
-      std::ranges::replace(shown, '_', ' ');
-      disabledText(std::format("{}: {}", shown, tr("waiting for decoders")));
+      disabledText(std::format("{}: {}", name, tr("waiting for decoders")));
     }
   } else if (!names.empty()) {
     added = drawDecoderPicker(ui);

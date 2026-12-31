@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 
+#include "measured_text.h"
 #include "mul_div.h"
 #include "numbers_as_text.h"
 
@@ -44,7 +45,7 @@ inline std::string formatDuration(uint64_t samples, uint64_t milli_hz) {
   if (const uint64_t seconds = fixed_math::mulDivFloor(samples, 1'000, milli_hz); seconds >= kMostSecondsInPicoseconds) {
     return std::format("{} s", withThousands(seconds));
   }
-  return display_text::formatTime(fixed_math::mulDivFloor(samples, kPicosecondsPerSecondTimesMilli, milli_hz));
+  return measured_text::formatTime(fixed_math::mulDivFloor(samples, kPicosecondsPerSecondTimesMilli, milli_hz));
 }
 
 inline std::string formatSize(uint64_t bytes) {

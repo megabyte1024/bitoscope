@@ -26,8 +26,8 @@
 
 #include "drawn_parts.h"
 #include "session_waveform.h"
-#include "theme.h"
 #include "tr.h"
+#include "window_style.h"
 
 namespace bitoscope::gui {
 
@@ -140,14 +140,14 @@ void GuiApp::takePlace(gui_session::SessionId id, SessionUi& ui, gt::PlaceTake::
 
 void GuiApp::takeRow(gui_session::SessionId id, SessionUi& ui, trigger_row::RowSpec row, gt::PlaceWish wish) {
   if (wish == gt::PlaceWish::Replace) {
-    offerTrigger(id, gt::takenFromSignal(std::move(row)));
+    savedTriggers_.offer(id, gt::takenFromSignal(std::move(row)));
     return;
   }
-  const std::size_t step = ui.trigger.row.steps.size();
+  const std::size_t step = ui.edited.trigger.row.steps.size();
   followTrigger(ui);
-  if (!gt::addTakenSteps(ui.trigger, row)) return;
-  forgetTriggerFields(ui.triggerView);
-  ui.triggerView.marks.added(step);
+  if (!gt::addTakenSteps(ui.edited.trigger, row)) return;
+  forgetTriggerFields(ui.edited.view);
+  ui.edited.view.marks.added(step);
   showTriggerView(ui);
   savePreferencesNow();
 }
@@ -171,7 +171,7 @@ std::string GuiApp::placeText(const SessionUi& ui) const {
 }
 
 void GuiApp::takeMenuItems(SessionUi& ui, bool canTake, const std::function<void(gt::PlaceWish)>& choose) {
-  const std::size_t steps = ui.trigger.row.steps.size();
+  const std::size_t steps = ui.edited.trigger.row.steps.size();
   const bool canAdd = canTake && steps < trigger_row::kMaxSteps;
   if (ImGui::MenuItem(withId(tr("Trigger on this"), "trigger_on_this").c_str(), nullptr, false, canTake)) {
     choose(ImGui::GetIO().KeyShift && steps > 0 && canAdd ? gt::PlaceWish::AddStep : gt::PlaceWish::Replace);
@@ -371,7 +371,7 @@ void GuiApp::drawPieceTakeLines(SessionUi& ui, std::span<const TriggerLane> lane
     ImGui::AlignTextToFramePadding();
     const ImVec2 at(ImGui::GetCursorScreenPos().x, ImGui::GetCursorScreenPos().y + style.FramePadding.y);
     const float nameRight = ImGui::GetWindowPos().x + right - edgesWidth - style.ItemSpacing.x;
-    drawChannelChoice(at, channelChipWidth(), there.channel, there.name, lanes[there.channel].color, darkInUse(),
+    drawChannelChoice(at, channelChipWidth(), there.channel, there.name, lanes[there.channel].color, look_.dark(),
                       nameRight);
     ImGui::SetCursorPosX((std::max)(ImGui::GetCursorPosX(), right - edgesWidth));
     ImGui::TextDisabled("%s", edges.c_str());
@@ -417,11 +417,11 @@ void GuiApp::drawPieceTake(SessionUi& ui, float nameWidth) {
   if (ImGui::BeginChild("take_result", ImVec2(0, 0), ImGuiChildFlags_NavFlattened)) {
     const bool taken = shown.taken != nullptr && shown.taken->has_value();
     const bool refused = shown.failure || (shown.taken != nullptr && !shown.taken->has_value());
-    wrapped(pieceTakeText(ui), refused ? errorTextColor(darkInUse())
+    wrapped(pieceTakeText(ui), refused ? errorTextColor(look_.dark())
                                        : ImGui::GetStyleColorVec4(taken ? ImGuiCol_Text : ImGuiCol_TextDisabled));
     if (taken) {
       const trigger_file::TriggerFile preview{{}, {}, (*shown.taken)->row};
-      TriggerDiagramContext context{preview, ui.takeView, lanes, darkInUse(), true, (std::min)(nameWidth, em * 8.0f),
+      TriggerDiagramContext context{preview, ui.takeView, lanes, look_.dark(), true, (std::min)(nameWidth, em * 8.0f),
                                     {},      std::nullopt, std::nullopt};
       const float height = (std::max)(ImGui::GetContentRegionAvail().y, em * kLeastPreviewEm);
       if (ImGui::BeginChild("take_preview", ImVec2(0, height))) drawTriggerPreview(context, ui.takeDiagram);

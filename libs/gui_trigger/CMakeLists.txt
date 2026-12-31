@@ -48,7 +48,7 @@ target_include_directories(bitoscope_gui_trigger PUBLIC ${CMAKE_CURRENT_SOURCE_D
 target_link_libraries(bitoscope_gui_trigger
     PUBLIC bitoscope_trigger_file bitoscope_trigger_items bitoscope_trigger_row bitoscope_trigger_sentence bitoscope_trigger
            bitoscope_i18n
-    PRIVATE bitoscope_display_text bitoscope_fixed_math bitoscope_save_name bitoscope_match_table
+    PRIVATE bitoscope_display_text bitoscope_typed_text bitoscope_fixed_math bitoscope_save_name bitoscope_match_table
             bitoscope_free_worker
 )
 target_compile_features(bitoscope_gui_trigger PUBLIC cxx_std_23)

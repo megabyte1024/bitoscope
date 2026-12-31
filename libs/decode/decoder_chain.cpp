@@ -5,13 +5,18 @@
 #include "decoder_chain.h"
 
 #include <algorithm>
+#include <exception>
 #include <format>
+#include <new>
 #include <utility>
 
 #include "chain_inputs.h"
 #include "chain_stepper.h"
+#include "joined_text.h"
 
 namespace bitoscope::decode {
+
+using joined_text::joined;
 
 namespace {
 
@@ -24,12 +29,6 @@ std::string listPositions(const std::vector<std::size_t>& indices) {
     out += std::format("-P {}", indices[i] + 1);
   }
   return out;
-}
-
-std::string joined(const std::vector<std::string>& names) {
-  std::string out;
-  for (const std::string& n : names) out += std::format("{}{}", out.empty() ? "" : ", ", n);
-  return out.empty() ? std::string("(none)") : out;
 }
 
 struct Named {
@@ -139,7 +138,8 @@ std::expected<ChainPlan, ChainRefusal> planDecoders(std::span<const DecoderSpec>
         for (std::size_t j = 0; j < i; ++j) {
           if (std::find(known.begin(), known.end(), named[j].id) == known.end()) known.push_back(named[j].id);
         }
-        return refuse(i, std::format("unknown decoder id '{}'; known ids: {}", id, joined(known)), {field});
+        const std::string listed = known.empty() ? "(none)" : joined(known);
+        return refuse(i, std::format("unknown decoder id '{}'; known ids: {}", id, listed), {field});
       }
       if (matches.size() > 1) return std::unexpected(ChainRefusal{i, Kind::IdOfSeveral, {}, {field}, id, matches});
       const std::size_t from = matches.front();
@@ -155,7 +155,7 @@ std::expected<ChainPlan, ChainRefusal> planDecoders(std::span<const DecoderSpec>
     if (auto configured = configureFromSpec(*decoder, spec, captured, inputs); !configured) {
       return refuse(i, std::move(configured.error().why), std::move(configured.error().fields));
     }
-    if (auto fits = checkInputsFit(*decoder, inputs); !fits) {
+    if (auto fits = checkInputsFit(*decoder, inputs, registry); !fits) {
       return refuse(i, std::move(fits.error().why), std::move(fits.error().fields));
     }
     if (auto fits = decoder->checkCapture(facts); !fits) {
@@ -185,6 +185,18 @@ std::expected<ChainPlan, std::string> planChain(std::span<const std::string> spe
   if (!plan) return refused(plan.error().decoder, commandLineText(plan.error()));
   for (std::size_t i = 0; i < specs.size(); ++i) plan->instances[i].spec = specs[i];
   return std::move(*plan);
+}
+
+ChainOutcome withThrownAsOutcome(const std::function<ChainOutcome()>& run) {
+  try {
+    return run();
+  } catch (const std::bad_alloc&) {
+    throw;
+  } catch (const std::exception& e) {
+    return std::unexpected(std::format("decoder failed: {}", e.what()));
+  } catch (...) {
+    return std::unexpected(std::string("decoder failed with unknown error"));
+  }
 }
 
 std::vector<ChainOutcome> runChain(std::span<ChainInstance> instances, const SignalView& view,

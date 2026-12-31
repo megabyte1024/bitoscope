@@ -14,7 +14,6 @@
 
 #include "asked_text.h"
 #include "decoder_stack.h"
-#include "display_text.h"
 #include "edit_row.h"
 #include "message_text.h"
 #include "step_access.h"
@@ -228,8 +227,9 @@ std::string settingsText(std::span<const std::pair<std::string, std::string>> se
 
 using Settings = std::vector<std::pair<std::string, std::string>>;
 
-void addOptions(Settings& settings, const std::map<std::string, std::string>& options) {
-  for (const auto& [name, value] : options) settings.emplace_back(display_text::displayName(name), value);
+void addOptions(Settings& settings, const std::map<std::string, std::string>& options,
+                const decode::SettingNames& names) {
+  for (const auto& [name, value] : options) settings.emplace_back(names.name(name), names.value(name, value));
 }
 
 void dropDefaults(std::map<std::string, std::string>& options, const decode::Decoder& made) {
@@ -255,6 +255,7 @@ void describe(SessionDecoder& decoder, const decode::DecoderRegistry& decoders) 
   });
   if (noDataLine) vocabulary.unbound.clear();
   decoder.rows = rowsOf(vocabulary);
+  decoder.names = std::move(vocabulary.settings);
 }
 
 RowSpec withoutDefaultOptions(RowSpec row, const decode::DecoderRegistry& decoders) {
@@ -279,31 +280,31 @@ std::vector<DecoderChoice> decoderChoices(const RowSpec& row, const StepPlace& p
     const SessionDecoder& decoder = session[i];
     Settings settings;
     for (const SessionDecoder::Channel& channel : decoder.channels) {
-      settings.emplace_back(display_text::displayName(channel.name), channel.lane);
+      settings.emplace_back(decoder.names.name(channel.name), channel.lane);
     }
     for (const auto& [input, read] : decoder.reads) {
-      settings.emplace_back(display_text::displayName(input), std::format("{}.{}", read.decoder, read.output));
+      settings.emplace_back(decoder.names.name(input), std::format("{}.{}", read.decoder, read.output));
     }
-    addOptions(settings, decoder.options);
+    addOptions(settings, decoder.options, decoder.names);
     choices.push_back({decoder.shown, {}, settingsText(settings), &decoder == current, i, kNoDecoder});
   }
   for (size_t i = 0; i < row.decoders.size(); ++i) {
     const RowDecoder& kept = row.decoders[i];
     if (linkedTo(kept.name, links, session) != nullptr) continue;
+    const decode::SettingNames names = i < vocabularies.size() ? vocabularies[i].settings : decode::SettingNames();
     Settings settings;
     for (const DecoderLine& line : kept.lines) {
-      settings.emplace_back(display_text::displayName(trigger_file::shownText(line.channel)), lineName(row, line.line));
+      settings.emplace_back(trigger_file::shownText(names.name(line.channel)), lineName(row, line.line));
     }
     for (const auto& [input, read] : kept.reads) {
       const std::string below = read.decoder < row.decoders.size() ? row.decoders[read.decoder].name : std::string();
-      settings.emplace_back(display_text::displayName(trigger_file::shownText(input)),
+      settings.emplace_back(trigger_file::shownText(names.name(input)),
                             std::format("{}.{}", trigger_file::shownText(below), trigger_file::shownText(read.output)));
     }
-    addOptions(settings, kept.options);
+    addOptions(settings, kept.options, names);
     const auto id = static_cast<DecoderId>(i);
     const bool described = i < vocabularies.size() && !vocabularies[i].decoder.empty();
-    const std::string kind = described ? vocabularies[i].decoder
-                                       : display_text::displayName(trigger_file::shownText(kept.decoder));
+    const std::string kind = described ? vocabularies[i].decoder : trigger_file::shownText(kept.decoder);
     const std::string name = trigger_items::sameName(kept.name, kept.decoder)
                                  ? kind
                                  : std::format("{} ({})", kind, trigger_file::shownText(kept.name));

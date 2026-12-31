@@ -12,9 +12,9 @@
 #include "cli_drivers.h"
 #include "cli_run.h"
 #include "console_code_page.h"
-#include "display_text_file.h"
 #include "last_handler.h"
 #include "program_config.h"
+#include "settings_directory.h"
 #include "shutdown_signal.h"
 #include "status_line.h"
 
@@ -29,14 +29,9 @@ int runProgram(int argc, char** argv) {
     environment.out = &std::cout;
     environment.err = &std::cerr;
     environment.executable = bitoscope::cli::currentExecutable(argc > 0 ? argv[0] : "");
-    namespace dtf = bitoscope::display_text_file;
-    const std::filesystem::path settings = dtf::settingsDirectory(dtf::systemSettingsFacts());
-    for (const std::string& line : dtf::linesToShow(
-             dtf::applyAbbreviations({environment.executable.parent_path(), settings, dtf::abbreviationsFromEnvironment()}),
-             true)) {
-      std::cerr << "bitoscope: " << line << "\n";
-    }
-    const bitoscope::program_config::ProgramConfig config = bitoscope::program_config::readProgramConfig(settings);
+    namespace program_config = bitoscope::program_config;
+    const program_config::ProgramConfig config =
+        program_config::readProgramConfig(program_config::settingsDirectory(program_config::systemSettingsFacts()));
     for (const std::string& problem : config.problems) std::cerr << "bitoscope: " << problem << "\n";
     environment.decoder_memory_limit_mib = config.decoder_memory_limit_mib;
     environment.interrupted = [] { return bitoscope::cli::ShutdownSignal::requested(); };

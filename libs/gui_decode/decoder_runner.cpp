@@ -21,9 +21,9 @@
 
 #include "chain_stepper.h"
 #include "decode_budget.h"
+#include "decode_events.h"
 #include "decoded_annotations.h"
 #include "free_worker.h"
-#include "gui_event_handlers.h"
 #include "job_memory.h"
 #include "live_run_capture.h"
 
@@ -32,7 +32,7 @@ namespace bitoscope::gui_decode {
 namespace {
 
 namespace decode = bitoscope::decode;
-using Result = std::expected<std::shared_ptr<const DecodedAnnotations>, std::string>;
+using Result = DecodeEvents::Result;
 
 struct RunShared {
   std::uint64_t run;
@@ -45,29 +45,22 @@ struct RunShared {
 };
 
 void post(gui_events::GuiEventQueue& queue, std::uint64_t run, std::size_t index, Result result) {
-  auto shared = std::make_shared<const Result>(std::move(result));
-  queue.post([run, index, shared](const gui_events::GuiEventHandlers& handlers) {
-    if (handlers.onDecoderResult) handlers.onDecoderResult(run, index, *shared);
-  });
+  queue.tell(&DecodeEvents::onDecoderResult, run, index, std::move(result));
 }
 
 void postChecked(gui_events::GuiEventQueue& queue, std::uint64_t run, std::size_t index,
                  std::optional<std::string> refusal) {
-  queue.post([run, index, refusal = std::move(refusal)](const gui_events::GuiEventHandlers& handlers) {
-    if (handlers.onDecoderChecked) handlers.onDecoderChecked(run, index, refusal);
-  });
+  queue.tell(&DecodeEvents::onDecoderChecked, run, index, std::move(refusal));
 }
 
 void postOverBudget(gui_events::GuiEventQueue& queue, std::uint64_t run, std::size_t index) {
-  queue.post([run, index](const gui_events::GuiEventHandlers& handlers) {
-    if (handlers.onDecoderOverBudget) handlers.onDecoderOverBudget(run, index);
-  });
+  queue.tell(&DecodeEvents::onDecoderOverBudget, run, index);
 }
 
 void postProgress(gui_events::GuiEventQueue& queue, std::uint64_t run, std::size_t index,
                   std::shared_ptr<const DecodeProgress> progress) {
-  queue.post([run, index, progress = std::move(progress)](const gui_events::GuiEventHandlers& handlers) {
-    if (handlers.onDecoderProgress) handlers.onDecoderProgress(run, index, *progress);
+  queue.tell<DecodeEvents>([run, index, progress = std::move(progress)](const DecodeEvents& listener) {
+    if (listener.onDecoderProgress) listener.onDecoderProgress(run, index, *progress);
   });
 }
 
@@ -209,19 +202,6 @@ struct Slot {
   std::atomic<bool> outOfBudget{false};
   std::atomic<bool> refused{false};
 };
-
-template <typename Run>
-decode::ChainOutcome guarded(Run&& run) {
-  try {
-    return run();
-  } catch (const std::bad_alloc&) {
-    throw;
-  } catch (const std::exception& e) {
-    return std::unexpected(std::format("decoder failed: {}", e.what()));
-  } catch (...) {
-    return std::unexpected(std::string("decoder failed with unknown error"));
-  }
-}
 
 std::vector<bool> samplesOnly(const decode::ChainPlan& plan) {
   std::vector<bool> out;
@@ -437,7 +417,7 @@ struct DecoderRunner::Work {
     };
     hooks.decode = [this](std::size_t i, decode::Decoder& decoder, const decode::Reading& reading,
                           decode::AnnotationSink& sink, decode::StreamOutputs* outputs) {
-      return guarded([&] { return store(i, decoder, decoder.decode(reading, sink, outputs)); });
+      return decode::withThrownAsOutcome([&] { return store(i, decoder, decoder.decode(reading, sink, outputs)); });
     };
     hooks.after_instance = [this](std::size_t i, const decode::ChainOutcome& outcome) {
       Slot& slot = slots[i];
@@ -504,10 +484,6 @@ DecoderRunner::DecoderRunner(std::uint64_t run, std::shared_ptr<const LiveRunCap
         std::move(memory), std::move(threadSetup), std::move(clock), std::function<void(std::size_t)>{}, live,
         cancel_.get_token(), endPrograms_.get_token(), std::move(threadReturned))) {
   work_->begin();
-}
-
-bool DecoderRunner::readsGrowingCapture(std::size_t position) const {
-  return work_->live != nullptr && position < work_->readsSamplesOnly.size() && work_->readsSamplesOnly[position];
 }
 
 const std::vector<bool>& DecoderRunner::readsSamplesOnly() const { return work_->readsSamplesOnly; }

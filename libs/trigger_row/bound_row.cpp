@@ -13,13 +13,13 @@
 #include "asked_items.h"
 #include "decoder_stack.h"
 #include "each_kind.h"
-#include "mul_div.h"
-#include "numbers_as_text.h"
 #include "magnitude.h"
+#include "measured_text.h"
+#include "mul_div.h"
 
 namespace bitoscope::trigger_row {
 
-using display_text::formatTime;
+using measured_text::formatTime;
 
 namespace {
 

@@ -24,12 +24,12 @@
 #include "platform_services.h"
 #include "session_waveform.h"
 #include "signal_lanes.h"
-#include "theme.h"
 #include "tr.h"
 #include "waveform_drawing.h"
 #include "waveform_frame.h"
 #include "waveform_popups.h"
 #include "waveform_renderer.h"
+#include "window_style.h"
 
 namespace bitoscope::gui {
 
@@ -193,7 +193,7 @@ void GuiApp::trimCapture(gui_session::SessionId id, SessionUi& ui, gc::TrimSide 
 
 float GuiApp::waveformToolbarWidth() const {
   constexpr float kButtons = 5.0f;
-  return iconButtonWidth() * kButtons + ImGui::GetStyle().ItemSpacing.x * (kButtons - 1.0f);
+  return look_.iconButtonWidth() * kButtons + ImGui::GetStyle().ItemSpacing.x * (kButtons - 1.0f);
 }
 
 void GuiApp::drawWaveformToolbar(SessionUi& ui) {
@@ -202,19 +202,19 @@ void GuiApp::drawWaveformToolbar(SessionUi& ui) {
   const double centre = ready ? waveform->viewport->widthPixels() * 0.5 : 0.0;
   nextToolbarGroup(waveformToolbarWidth());
   ImGui::BeginDisabled(!ready);
-  if (iconButton("zoom_in", Icon::ZoomIn, tr("Zoom in (+)"))) {
+  if (look_.iconButton("zoom_in", Icon::ZoomIn, tr("Zoom in (+)"))) {
     waveformCommand(ui, wv::ViewCommand::ZoomIn, centre);
   }
   ImGui::SameLine();
-  if (iconButton("zoom_out", Icon::ZoomOut, tr("Zoom out (-)"))) {
+  if (look_.iconButton("zoom_out", Icon::ZoomOut, tr("Zoom out (-)"))) {
     waveformCommand(ui, wv::ViewCommand::ZoomOut, centre);
   }
   ImGui::SameLine();
-  if (iconButton("zoom_fit", Icon::ZoomFit, tr("Zoom to fit (F)"))) {
+  if (look_.iconButton("zoom_fit", Icon::ZoomFit, tr("Zoom to fit (F)"))) {
     waveformCommand(ui, wv::ViewCommand::ZoomToFit, centre);
   }
   ImGui::SameLine();
-  if (iconButton("zoom_1to1", Icon::Zoom1to1, tr("Zoom 1:1, one sample per pixel (0)"))) {
+  if (look_.iconButton("zoom_1to1", Icon::Zoom1to1, tr("Zoom 1:1, one sample per pixel (0)"))) {
     waveformCommand(ui, wv::ViewCommand::Zoom1to1, centre);
   }
   ImGui::SameLine();
@@ -222,7 +222,7 @@ void GuiApp::drawWaveformToolbar(SessionUi& ui) {
   const bool cursorsDisabled = ready && !shown && !wv::canPlaceMarkersAndCursors(waveform->sources.source()->sampleCount());
   ImGui::BeginDisabled(cursorsDisabled);
   constexpr bool mirrored = false;
-  if (iconButton("cursors", Icon::Cursors, shown ? tr("Hide cursors (C)") : tr("Show cursors (C)"),
+  if (look_.iconButton("cursors", Icon::Cursors, shown ? tr("Hide cursors (C)") : tr("Show cursors (C)"),
                  mirrored, shown)) {
     waveformCommand(ui, wv::ViewCommand::ToggleCursors, centre);
   }
@@ -241,10 +241,10 @@ void GuiApp::drawWaveform(gui_session::SessionId sessionId, SessionUi& ui, float
       BITOSCOPE_DRAW_PART(popupsPart, frameProbe_, Popups);
       WaveformPopups(*this, sessionId, ui).draw();
     } else if (ui.waveform != nullptr && !ui.waveform->note.empty()) {
-      drawCentredText(ui.waveform->note.c_str(), ui.waveform->noteIsProblem, darkInUse());
+      drawCentredText(ui.waveform->note.c_str(), ui.waveform->noteIsProblem, look_.dark());
     } else {
       constexpr bool problem = false;
-      drawCentredText(tr("No capture yet"), problem, darkInUse());
+      drawCentredText(tr("No capture yet"), problem, look_.dark());
     }
   }
   ImGui::EndChild();

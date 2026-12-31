@@ -6,7 +6,7 @@
 
 #include <format>
 
-#include "path_text.h"
+#include "typed_path.h"
 
 namespace bitoscope::gui_test_input {
 
@@ -26,7 +26,7 @@ PreferencesChoice choosePreferencesFile(bool hookActive, std::optional<std::stri
     choice.note = "BITOSCOPE_PREFERENCES is set but empty: no preferences file is read or saved";
     return choice;
   }
-  std::filesystem::path wanted = display_text::pathOf(*overrideValue);
+  std::filesystem::path wanted = typed_text::pathOf(*overrideValue);
   if (!wanted.is_absolute()) {
     choice.file.clear();
     choice.note = std::format(

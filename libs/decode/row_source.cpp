@@ -17,9 +17,10 @@ namespace bitoscope::decode {
 namespace {
 
 bool isYesNo(const OptionSpec& o) {
-  const std::vector<std::string>& v = o.allowed_values;
-  return o.type == OptionType::String && v.size() == 2 && std::find(v.begin(), v.end(), "yes") != v.end() &&
-         std::find(v.begin(), v.end(), "no") != v.end();
+  const auto allows = [&o](std::string_view value) {
+    return std::ranges::find(o.allowed_values, value, &AllowedValue::value) != o.allowed_values.end();
+  };
+  return o.type == OptionType::String && o.allowed_values.size() == 2 && allows("yes") && allows("no");
 }
 
 }

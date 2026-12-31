@@ -108,35 +108,35 @@ class PluginConnection {
  private:
   struct Pending {
     bool done = false;
-    std::expected<ipc::Envelope, RequestError> result = std::unexpected(RequestError{});
+    std::expected<ipc::PluginMessage, RequestError> result = std::unexpected(RequestError{});
   };
   class Awaited;
 
   struct Posted {
     std::string what;
-    std::function<void(std::expected<ipc::Envelope, RequestError>)> answered;
+    std::function<void(std::expected<ipc::PluginMessage, RequestError>)> answered;
   };
 
   enum class Wait { fixed, restartedByOpenProgress };
 
   std::expected<void, RequestError> takesProperties(std::string_view facet) const;
-  std::expected<void, RequestError> propertiesAnswer(std::expected<ipc::Envelope, RequestError> answer,
+  std::expected<void, RequestError> propertiesAnswer(std::expected<ipc::PluginMessage, RequestError> answer,
                                                      const std::string& what) const;
   RequestError noAnswer(std::string_view what, uint64_t id, std::chrono::milliseconds waited) const;
 
-  std::expected<ipc::Envelope, RequestError> request(ipc::Body body, std::string_view what,
+  std::expected<ipc::PluginMessage, RequestError> request(ipc::HostBody body, std::string_view what,
                                                      std::chrono::milliseconds timeout, Wait wait = Wait::fixed);
   void readLoop();
   void readMessages();
-  void dispatch(ipc::Envelope envelope);
-  bool complete(uint64_t id, std::expected<ipc::Envelope, RequestError> result);
+  void dispatch(ipc::PluginMessage message);
+  bool complete(uint64_t id, std::expected<ipc::PluginMessage, RequestError> result);
   void closeWith(std::string reason) noexcept;
   RequestError closedError() const;
   std::map<uint64_t, Posted>::node_type takePosted();
   std::string endedWords(std::string_view detail);
   std::string named(std::string_view words) const;
   void notice(std::string text);
-  std::expected<void, RequestError> send(const ipc::Envelope& envelope, std::string_view what, Deadline until);
+  std::expected<void, RequestError> send(const ipc::HostMessage& message, std::string_view what, Deadline until);
 
   std::unique_ptr<PluginLink> link_;
   PluginEvents events_;

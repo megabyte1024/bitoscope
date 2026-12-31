@@ -17,12 +17,12 @@
 
 #include "bitoscope_decoder_testing.h"
 #include "bitoscope_decoder_testing_cpp.h"
-#include "decode_input.h"
-#include "decode_job.h"
 #include "declared_decoder.h"
+#include "decode_input.h"
 #include "decoder_model.h"
 #include "decoder_plugin.h"
 #include "derived_row_run.h"
+#include "prepared_job.h"
 
 namespace sdk = bitoscope::plugin_c_sdk;
 namespace dec = bitoscope::ipc::decoder;

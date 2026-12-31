@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-#include "gui_app.h"
+#include "saved_trigger_panel.h"
 
 #include <imgui_internal.h>
 
@@ -10,22 +10,20 @@
 #include <cfloat>
 #include <cstdio>
 #include <format>
-#include <string>
 #include <system_error>
-#include <utility>
 
 #include <numbers_as_text.h>
-#include <popup.h>
 
 #include "drawn_parts.h"
 #include "path_text.h"
-#include "platform_services.h"
-#include "theme.h"
 #include "tr.h"
+#include "typed_path.h"
+#include "widgets.h"
+#include "window_style.h"
 
 namespace bitoscope::gui {
 
-using display_text::pathOf;
+using typed_text::pathOf;
 using display_text::pathText;
 
 namespace {
@@ -38,57 +36,54 @@ using Then = gui_file_work::FileWorker::Then;
 constexpr const char* kTriggerFolder = "triggers";
 constexpr float kListWidthEm = 22.0f;
 
-void tooltipAlways(const std::string& text) {
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip("%s", text.c_str());
-  }
-}
-
 std::string shownTriggerName(const TriggerFile& trigger) {
   if (!trigger.name.empty()) return trigger.name;
   return trigger == TriggerFile{} ? tr("New trigger") : tr("Unnamed trigger");
 }
 
+PlatformServices::FileDialog dialogOfTriggers(const fs::path& startIn) {
+  PlatformServices::FileDialog dialog;
+  dialog.fileTypeName = tr("Trigger");
+  dialog.allFilesName = tr("All files");
+  dialog.folder = startIn;
+  dialog.extension = "json";
+  return dialog;
 }
 
-bool GuiApp::savesTrigger(gui_session::SessionId id, const SessionUi& ui) const {
-  return ui.writingTrigger || std::ranges::contains(triggerQuestions_, id, &TriggerQuestion::session);
 }
 
-void GuiApp::askAboutTrigger(TriggerQuestion question) {
-  question.number = ++questionsAsked_;
-  triggerQuestions_.push_back(std::move(question));
-}
+void SavedTriggerPanel::start(const fs::path& assets) { examples_ = assets / kTriggerFolder; }
 
-fs::path GuiApp::triggerFolder() {
-  const fs::path preferences = preferencesPath();
+fs::path SavedTriggerPanel::folder() const {
+  const fs::path preferences = parts_.platform.preferencesFile();
   return preferences.empty() ? preferences : preferences.parent_path() / kTriggerFolder;
 }
 
-fs::path GuiApp::exampleFolder() const { return assetDir_ / kTriggerFolder; }
+bool SavedTriggerPanel::saves(gui_session::SessionId id) const {
+  const EditedTrigger* const edited = parts_.triggerOf(id);
+  return (edited != nullptr && edited->writing) || std::ranges::contains(questions_, id, &Question::session);
+}
 
-void GuiApp::readTriggerList() {
-  if (triggerShelf_.reading) {
-    triggerShelf_.stale = true;
+void SavedTriggerPanel::readList() {
+  if (shelf_.reading) {
+    shelf_.stale = true;
     return;
   }
-  triggerShelf_.reading = true;
-  fileWorker_->read([this, folder = triggerFolder(), examples = exampleFolder()]() -> Then {
-    return [this, own = gt::listTriggers(folder), shipped = gt::listTriggers(examples)] {
-      triggerListRead(own, shipped);
-    };
-  }, [this](const std::string& why) { triggerListRead({{}, false, why}, {}); });
+  shelf_.reading = true;
+  parts_.files.read([this, own = folder(), examples = examples_]() -> Then {
+    return [this, saved = gt::listTriggers(own), shipped = gt::listTriggers(examples)] { listRead(saved, shipped); };
+  }, [this](const std::string& why) { listRead({{}, false, why}, {}); });
 }
 
-void GuiApp::triggerListRead(gt::TriggerListing own, gt::TriggerListing examples) {
-  triggerShelf_.own = std::move(own);
-  triggerShelf_.examples = std::move(examples);
-  triggerShelf_.read = true;
-  triggerShelf_.reading = false;
-  if (std::exchange(triggerShelf_.stale, false)) readTriggerList();
+void SavedTriggerPanel::listRead(gt::TriggerListing own, gt::TriggerListing examples) {
+  shelf_.own = std::move(own);
+  shelf_.examples = std::move(examples);
+  shelf_.read = true;
+  shelf_.reading = false;
+  if (std::exchange(shelf_.stale, false)) readList();
 }
 
-std::vector<std::string> GuiApp::listedTriggerTexts() const {
+std::vector<std::string> SavedTriggerPanel::listedTexts() const {
   std::vector<std::string> texts;
   const auto add = [&texts](const gt::TriggerListing& listing) {
     const std::vector<std::string> names = gt::listedNames(listing.triggers);
@@ -97,276 +92,271 @@ std::vector<std::string> GuiApp::listedTriggerTexts() const {
       texts.push_back(problem.empty() ? names[i] : std::format("{} - {}", names[i], problem));
     }
   };
-  add(triggerShelf_.own);
-  if (!triggerShelf_.examples.triggers.empty()) texts.emplace_back("Examples");
-  add(triggerShelf_.examples);
+  add(shelf_.own);
+  if (!shelf_.examples.triggers.empty()) texts.emplace_back("Examples");
+  add(shelf_.examples);
   return texts;
 }
 
-void GuiApp::triggerFailed(const std::string& text) {
-  logger_.log(log::LogLevel::error, "trigger", text);
-  tell(text);
-}
-
-void GuiApp::chooseTrigger(gui_session::SessionId id, const fs::path& file) {
-  const auto ui = sessionUi_.find(id);
-  if (ui == sessionUi_.end()) return;
-  const std::uint64_t asked = ui->second.overtakeOlderTriggerLoads();
-  const auto notOpened = [this, id, file, asked](const std::string& why) {
-    const auto found = sessionUi_.find(id);
-    if (found == sessionUi_.end() || found->second.triggerLoads != asked) return;
-    triggerFailed(trf("Trigger was not opened: {}", std::format("{}: {}", pathText(file), why)));
+void SavedTriggerPanel::choose(gui_session::SessionId id, const fs::path& file) {
+  EditedTrigger* const edited = parts_.triggerOf(id);
+  if (edited == nullptr) return;
+  const auto stillWanted = [this, id, asked = edited->overtakeOlderLoads()] {
+    const EditedTrigger* const now = parts_.triggerOf(id);
+    return now != nullptr && now->loads == asked;
   };
-  fileWorker_->read([this, id, file, asked, notOpened, examples = exampleFolder()]() -> Then {
+  const auto notOpened = [this, file, stillWanted](const std::string& why) {
+    if (stillWanted()) parts_.failed(trf("Trigger was not opened: {}", std::format("{}: {}", pathText(file), why)));
+  };
+  parts_.files.read([this, id, file, stillWanted, notOpened, examples = examples_]() -> Then {
     const bool example = gt::isInFolder(file, examples);
-    return [this, id, file, asked, notOpened, example, read = gt::loadTrigger(file)] {
-      const auto found = sessionUi_.find(id);
-      if (found == sessionUi_.end() || found->second.triggerLoads != asked) return;
+    return [this, id, file, stillWanted, notOpened, example, read = gt::loadTrigger(file)] {
       if (!read) {
         notOpened(read.error());
         return;
       }
+      if (!stillWanted()) return;
       TriggerFile trigger = *read;
       if (trigger.name.empty()) trigger.name = pathText(file.stem());
-      gt::TakenTrigger taken =
-        gt::takeTrigger(std::move(trigger), example ? fs::path() : file, givenLaneNames(found->second));
+      gt::TakenTrigger taken = gt::takeTrigger(std::move(trigger), example ? fs::path() : file, parts_.laneNames(id));
       if (!example) taken.home.file = *read;
-      offerTrigger(id, std::move(taken));
+      offer(id, std::move(taken));
     };
   }, notOpened);
 }
 
-void GuiApp::offerTrigger(gui_session::SessionId id, gt::TakenTrigger next) {
-  const auto ui = sessionUi_.find(id);
-  if (ui == sessionUi_.end()) return;
-  ui->second.overtakeOlderTriggerLoads();
-  if (!gt::hasUnsavedChanges(ui->second.trigger, ui->second.triggerHome)) {
-    applyTrigger(id, std::move(next));
+void SavedTriggerPanel::offer(gui_session::SessionId id, gt::TakenTrigger next) {
+  EditedTrigger* const edited = parts_.triggerOf(id);
+  if (edited == nullptr) return;
+  edited->overtakeOlderLoads();
+  if (!edited->hasUnsavedChanges()) {
+    apply(id, std::move(next));
     return;
   }
-  askAboutTrigger({.kind = TriggerQuestion::Kind::Unsaved, .session = id, .next = std::move(next)});
+  ask({.kind = Question::Kind::Unsaved, .session = id, .next = std::move(next)});
 }
 
-void GuiApp::applyTrigger(gui_session::SessionId id, gt::TakenTrigger next) {
-  const auto found = sessionUi_.find(id);
-  const gui_session::Session* session = sessions_.find(id);
-  if (found == sessionUi_.end() || session == nullptr) return;
-  SessionUi& ui = found->second;
-  if (runsOrRepeats(ui)) {
-    logger_.logf(log::LogLevel::warning, "trigger", "{}: trigger was not changed: capture is running",
-                 session->name);
+void SavedTriggerPanel::apply(gui_session::SessionId id, gt::TakenTrigger next) {
+  EditedTrigger* const edited = parts_.triggerOf(id);
+  const gui_session::Session* session = parts_.sessions.find(id);
+  if (edited == nullptr || session == nullptr) return;
+  log::Logger& logger = parts_.logger;
+  if (parts_.locked(id)) {
+    logger.logf(log::LogLevel::warning, "trigger", "{}: trigger was not changed: capture is running", session->name);
     return;
   }
-  ui.trigger = std::move(next.trigger);
-  ui.triggerHome = std::move(next.home);
-  ui.triggerView = TriggerViewState{};
+  edited->trigger = std::move(next.trigger);
+  edited->home = std::move(next.home);
+  edited->view = TriggerViewState{};
   if (const auto& shared = next.lanes.shared) {
-    ui.triggerView.linesNote = trf("Lines keep channels of file: {0} and {1} would share channel {2}", shared->one,
-                                   shared->other, shared->channel);
+    edited->view.linesNote = trf("Lines keep channels of file: {0} and {1} would share channel {2}", shared->one,
+                                 shared->other, shared->channel);
   }
-  ui.triggerView.openLines = !next.lanes.moved.empty() || next.lanes.shared;
+  edited->view.openLines = !next.lanes.moved.empty() || next.lanes.shared;
   if (next.fromSignal) {
-    logger_.logf(log::LogLevel::info, "trigger", "{}: trigger taken from signal", session->name);
-    if (ui.pieceTake) ui.pieceTake->close();
-    showTriggerView(ui);
-  } else if (ui.trigger != TriggerFile{}) {
-    logger_.logf(log::LogLevel::info, "trigger", "{}: trigger '{}' loaded{}", session->name, ui.trigger.name,
-                 ui.triggerHome.path.empty() ? std::string() : std::format(" from {}", ui.triggerHome.path));
+    logger.logf(log::LogLevel::info, "trigger", "{}: trigger taken from signal", session->name);
+    parts_.takenFromSignal(id);
+  } else if (edited->trigger != TriggerFile{}) {
+    logger.logf(log::LogLevel::info, "trigger", "{}: trigger '{}' loaded{}", session->name, edited->trigger.name,
+                edited->home.path.empty() ? std::string() : std::format(" from {}", edited->home.path));
   }
   for (const gt::MovedLine& line : next.lanes.moved) {
-    logger_.logf(log::LogLevel::info, "trigger", "{}: {} is on channel {} here", session->name, line.name,
-                 line.channel);
+    logger.logf(log::LogLevel::info, "trigger", "{}: {} is on channel {} here", session->name, line.name, line.channel);
   }
-  if (!ui.triggerView.linesNote.empty()) {
-    logger_.logf(log::LogLevel::info, "trigger", "{}: {}", session->name, ui.triggerView.linesNote);
+  if (!edited->view.linesNote.empty()) {
+    logger.logf(log::LogLevel::info, "trigger", "{}: {}", session->name, edited->view.linesNote);
   }
-  savePreferencesNow();
+  parts_.storeSettings();
 }
 
-void GuiApp::saveTriggerOf(gui_session::SessionId id, std::optional<gt::TakenTrigger> next) {
-  const auto ui = sessionUi_.find(id);
-  if (ui == sessionUi_.end()) return;
-  const gt::TriggerHome& home = ui->second.triggerHome;
-  if (home.path.empty()) {
-    TriggerQuestion question{.kind = TriggerQuestion::Kind::SaveName, .session = id, .next = std::move(next)};
-    std::snprintf(question.text.data(), question.text.size(), "%s", ui->second.trigger.name.c_str());
-    askAboutTrigger(std::move(question));
+void SavedTriggerPanel::save(gui_session::SessionId id, std::optional<gt::TakenTrigger> next) {
+  const EditedTrigger* const edited = parts_.triggerOf(id);
+  if (edited == nullptr) return;
+  if (edited->home.path.empty()) {
+    Question question{.kind = Question::Kind::SaveName, .session = id, .next = std::move(next)};
+    std::snprintf(question.text.data(), question.text.size(), "%s", edited->trigger.name.c_str());
+    ask(std::move(question));
     return;
   }
-  TriggerWrite write;
-  write.session = id;
-  write.file = pathOf(home.path);
-  write.trigger = ui->second.trigger;
-  write.known = home.file;
-  write.next = std::move(next);
-  writeOwnTrigger(write);
+  Write own;
+  own.session = id;
+  own.file = pathOf(edited->home.path);
+  own.trigger = edited->trigger;
+  own.known = edited->home.file;
+  own.next = std::move(next);
+  write(own);
 }
 
-void GuiApp::writeOwnTrigger(const TriggerWrite& write) {
-  if (const auto ui = sessionUi_.find(write.session); ui != sessionUi_.end()) ui->second.writingTrigger = true;
-  const auto notSaved = [this, write](const std::string& why) { triggerWritten(write, std::unexpected(why)); };
-  fileWorker_->write(pathText(write.file.filename()), [this, write]() -> Then {
+void SavedTriggerPanel::write(const Write& write) {
+  if (EditedTrigger* const edited = parts_.triggerOf(write.session)) edited->writing = true;
+  const auto notSaved = [this, write](const std::string& why) { written(write, std::unexpected(why)); };
+  parts_.files.write(pathText(write.file.filename()), [this, write]() -> Then {
     const bool replace = write.replace || gui_file_work::agreedToReplace({write.file, write.dialogAskedIfThere});
     return [this, write, result = gt::saveTrigger(write.file, write.trigger, write.known, replace)] {
-      triggerWritten(write, result);
+      written(write, result);
     };
   }, notSaved);
 }
 
-void GuiApp::triggerWritten(const TriggerWrite& write, const std::expected<gt::Saved, std::string>& result) {
-  const auto found = sessionUi_.find(write.session);
-  if (found != sessionUi_.end()) found->second.writingTrigger = false;
+void SavedTriggerPanel::written(const Write& write, const std::expected<gt::Saved, std::string>& result) {
+  EditedTrigger* const edited = parts_.triggerOf(write.session);
+  if (edited != nullptr) edited->writing = false;
   if (!result) {
-    triggerFailed(trf("Trigger was not saved: {}", result.error()));
+    parts_.failed(trf("Trigger was not saved: {}", result.error()));
     return;
   }
-  if (found == sessionUi_.end()) return;
+  if (edited == nullptr) return;
   if (*result != gt::Saved::Done) {
     const bool exists = *result == gt::Saved::Exists;
-    askAboutTrigger({.kind = exists ? TriggerQuestion::Kind::Replace : TriggerQuestion::Kind::Changed,
-                     .session = write.session,
-                     .write = write});
+    ask({.kind = exists ? Question::Kind::Replace : Question::Kind::Changed, .session = write.session, .write = write});
     return;
   }
-  SessionUi& ui = found->second;
-  gt::TriggerHome& home = ui.triggerHome;
+  gt::TriggerHome& home = edited->home;
   home.path = pathText(write.file);
   home.fromFile = true;
   home.file = write.trigger;
   home.loaded = write.trigger;
-  ui.trigger.name = write.trigger.name;
-  ui.triggerHistory.fileChanged(home, ui.trigger.name);
-  logger_.logf(log::LogLevel::info, "trigger", "trigger saved to {}", home.path);
-  savePreferencesNow();
-  readTriggerList();
-  if (write.next) applyTrigger(write.session, *write.next);
+  edited->trigger.name = write.trigger.name;
+  edited->history.fileChanged(home, edited->trigger.name);
+  parts_.logger.logf(log::LogLevel::info, "trigger", "trigger saved to {}", home.path);
+  parts_.storeSettings();
+  readList();
+  if (write.next) apply(write.session, *write.next);
 }
 
-void GuiApp::renameTriggerOf(gui_session::SessionId id, std::string name) {
-  const auto ui = sessionUi_.find(id);
-  if (ui == sessionUi_.end() || name.empty()) return;
-  const gt::TriggerHome& home = ui->second.triggerHome;
-  if (home.path.empty()) {
-    ui->second.trigger.name = std::move(name);
-    savePreferencesNow();
+void SavedTriggerPanel::rename(gui_session::SessionId id, std::string name) {
+  EditedTrigger* const edited = parts_.triggerOf(id);
+  if (edited == nullptr || name.empty()) return;
+  if (edited->home.path.empty()) {
+    edited->trigger.name = std::move(name);
+    parts_.storeSettings();
     return;
   }
-  const fs::path file = pathOf(home.path);
-  const auto notRenamed = [this](const std::string& why) { triggerFailed(trf("Trigger was not renamed: {}", why)); };
-  fileWorker_->write(pathText(file.filename()), [this, id, file, name, notRenamed, known = home.file]() -> Then {
+  const fs::path file = pathOf(edited->home.path);
+  const auto notRenamed = [this](const std::string& why) { parts_.failed(trf("Trigger was not renamed: {}", why)); };
+  parts_.files.write(pathText(file.filename()), [this, id, file, name, notRenamed, known = edited->home.file]() -> Then {
     return [this, id, name, notRenamed, result = gt::renameTrigger(file, name, known)] {
       if (!result) {
         notRenamed(result.error());
         return;
       }
-      const auto found = sessionUi_.find(id);
-      if (found == sessionUi_.end()) return;
-      found->second.trigger.name = name;
-      gt::TriggerHome& renamed = found->second.triggerHome;
+      EditedTrigger* const now = parts_.triggerOf(id);
+      if (now == nullptr) return;
+      now->trigger.name = name;
+      gt::TriggerHome& renamed = now->home;
       renamed.path = pathText(result->file);
       if (renamed.file) renamed.file->name = name;
       if (renamed.loaded) renamed.loaded->name = name;
-      found->second.triggerHistory.fileChanged(renamed, name);
-      logger_.logf(log::LogLevel::info, "trigger", "trigger renamed to {}", renamed.path);
-      savePreferencesNow();
-      readTriggerList();
+      now->history.fileChanged(renamed, name);
+      parts_.logger.logf(log::LogLevel::info, "trigger", "trigger renamed to {}", renamed.path);
+      parts_.storeSettings();
+      readList();
     };
   }, notRenamed);
 }
 
-void GuiApp::deleteTriggerOf(gui_session::SessionId id) {
-  const auto ui = sessionUi_.find(id);
-  if (ui == sessionUi_.end() || ui->second.triggerHome.path.empty()) return;
-  const fs::path file = pathOf(ui->second.triggerHome.path);
-  const auto notDeleted = [this](const std::string& why) { triggerFailed(trf("Trigger was not deleted: {}", why)); };
-  fileWorker_->write(pathText(file.filename()), [this, id, file, notDeleted]() -> Then {
+void SavedTriggerPanel::remove(gui_session::SessionId id) {
+  const EditedTrigger* const edited = parts_.triggerOf(id);
+  if (edited == nullptr || edited->home.path.empty()) return;
+  const fs::path file = pathOf(edited->home.path);
+  const auto notDeleted = [this](const std::string& why) { parts_.failed(trf("Trigger was not deleted: {}", why)); };
+  parts_.files.write(pathText(file.filename()), [this, id, file, notDeleted]() -> Then {
     return [this, id, file, notDeleted, result = gt::removeTrigger(file)] {
       if (!result) {
         notDeleted(result.error());
         return;
       }
-      if (const auto found = sessionUi_.find(id); found != sessionUi_.end()) {
-        gt::TriggerHome& home = found->second.triggerHome;
-        home.path.clear();
-        home.file.reset();
-        home.loaded.reset();
-        found->second.triggerHistory.fileChanged(home, found->second.trigger.name);
+      if (EditedTrigger* const now = parts_.triggerOf(id)) {
+        now->home.path.clear();
+        now->home.file.reset();
+        now->home.loaded.reset();
+        now->history.fileChanged(now->home, now->trigger.name);
       }
-      logger_.logf(log::LogLevel::info, "trigger", "trigger file deleted: {}", pathText(file));
-      savePreferencesNow();
-      readTriggerList();
+      parts_.logger.logf(log::LogLevel::info, "trigger", "trigger file deleted: {}", pathText(file));
+      parts_.storeSettings();
+      readList();
     };
   }, notDeleted);
 }
 
-void GuiApp::openTriggerFolder() {
-  const fs::path folder = triggerFolder();
-  const auto notOpened = [this, folder](const std::string& why) {
-    triggerFailed(trf("Folder could not be opened: {}", std::format("{}: {}", pathText(folder), why)));
+void SavedTriggerPanel::openFolder() {
+  const auto notOpened = [this, own = folder()](const std::string& why) {
+    parts_.failed(trf("Folder could not be opened: {}", std::format("{}: {}", pathText(own), why)));
   };
-  fileWorker_->read([folder, notOpened, &platform = platform_]() -> Then {
+  parts_.files.read([own = folder(), notOpened, &platform = parts_.platform]() -> Then {
     std::error_code error;
-    fs::create_directories(folder, error);
-    const std::expected<void, std::string> opened =
-      error ? std::unexpected(error.message()) : platform.openFolder(folder);
+    fs::create_directories(own, error);
+    const std::expected<void, std::string> opened = error ? std::unexpected(error.message()) : platform.openFolder(own);
     return [notOpened, opened] {
       if (!opened) notOpened(opened.error());
     };
   }, notOpened);
 }
 
-void GuiApp::runTriggerDialog(const FileRequest& request) {
-  const auto ui = sessionUi_.find(request.session);
-  if (ui == sessionUi_.end()) return;
-  PlatformServices::FileDialog dialog;
-  dialog.fileTypeName = tr("Trigger");
-  dialog.allFilesName = tr("All files");
-  dialog.folder = *request.folder;
-  dialog.extension = "json";
-  if (request.kind == FileRequest::Kind::OpenTrigger) {
-    dialog.title = tr("Open trigger");
-    const auto chosen = platform_.askOpenPath(dialog);
-    if (!chosen) {
-      triggerFailed(trf("Open dialog could not be shown: {}", chosen.error()));
-    } else if (*chosen) {
-      chooseTrigger(request.session, **chosen);
-    }
-    return;
-  }
-  TriggerWrite write;
-  write.session = request.session;
-  write.trigger = ui->second.trigger;
-  dialog.title = tr("Save trigger");
-  dialog.fileName = gt::triggerFileName(write.trigger.name);
-  const auto chosen = platform_.askSavePath(dialog);
+void SavedTriggerPanel::askToOpen(gui_session::SessionId id) {
+  parts_.dialogs.ask({.onlyOnceAs = std::format("trigger/open/{}", id),
+                      .folder = [this] { return folder(); },
+                      .makeFolder = true,
+                      .show = [this, id](const fs::path& startIn) { showOpenDialog(id, startIn); }});
+}
+
+void SavedTriggerPanel::askToSaveAs(gui_session::SessionId id) {
+  parts_.dialogs.ask({.onlyOnceAs = std::format("trigger/save/{}", id),
+                      .folder = [this] { return folder(); },
+                      .makeFolder = true,
+                      .show = [this, id](const fs::path& startIn) { showSaveDialog(id, startIn); }});
+}
+
+void SavedTriggerPanel::showOpenDialog(gui_session::SessionId id, const fs::path& startIn) {
+  if (parts_.triggerOf(id) == nullptr) return;
+  PlatformServices::FileDialog dialog = dialogOfTriggers(startIn);
+  dialog.title = tr("Open trigger");
+  const auto chosen = parts_.platform.askOpenPath(dialog);
   if (!chosen) {
-    triggerFailed(trf("Save dialog could not be shown: {}", chosen.error()));
+    parts_.failed(trf("Open dialog could not be shown: {}", chosen.error()));
+  } else if (*chosen) {
+    choose(id, **chosen);
+  }
+}
+
+void SavedTriggerPanel::showSaveDialog(gui_session::SessionId id, const fs::path& startIn) {
+  const EditedTrigger* const edited = parts_.triggerOf(id);
+  if (edited == nullptr) return;
+  Write own;
+  own.session = id;
+  own.trigger = edited->trigger;
+  PlatformServices::FileDialog dialog = dialogOfTriggers(startIn);
+  dialog.title = tr("Save trigger");
+  dialog.fileName = gt::triggerFileName(own.trigger.name);
+  const auto chosen = parts_.platform.askSavePath(dialog);
+  if (!chosen) {
+    parts_.failed(trf("Save dialog could not be shown: {}", chosen.error()));
     return;
   }
   if (!*chosen) return;
-  write.file = (*chosen)->path;
-  write.dialogAskedIfThere = (*chosen)->dialogAskedIfThere;
-  if (gt::isInFolder(write.file, exampleFolder())) {
-    triggerFailed(tr("Trigger was not saved: examples are not replaced, choose other folder"));
+  own.file = (*chosen)->path;
+  own.dialogAskedIfThere = (*chosen)->dialogAskedIfThere;
+  if (gt::isInFolder(own.file, examples_)) {
+    parts_.failed(tr("Trigger was not saved: examples are not replaced, choose other folder"));
     return;
   }
-  write.trigger.name = gt::nameForFile(write.trigger.name, write.file);
-  writeOwnTrigger(write);
+  own.trigger.name = gt::nameForFile(own.trigger.name, own.file);
+  write(own);
 }
 
-void GuiApp::drawTriggerListEntries(gui_session::SessionId id, const gt::TriggerListing& listing, int firstId) {
+void SavedTriggerPanel::drawListEntries(gui_session::SessionId id, const EditedTrigger& edited,
+                                        const gt::TriggerListing& listing, int firstId) {
   const std::vector<std::string> names = gt::listedNames(listing.triggers);
-  const SessionUi& ui = sessionUi_[id];
   for (std::size_t i = 0; i < names.size(); ++i) {
     const gt::ListedTrigger& entry = listing.triggers[i];
     ImGui::PushID(firstId + static_cast<int>(i));
     ImGui::BeginDisabled(!entry.problem.empty());
-    const bool current = pathText(entry.file) == ui.triggerHome.path;
+    const bool current = pathText(entry.file) == edited.home.path;
     const ImVec2 at = ImGui::GetCursorScreenPos();
-    if (ImGui::Selectable("##trigger", current)) chooseTrigger(id, entry.file);
+    if (ImGui::Selectable("##trigger", current)) choose(id, entry.file);
     ImGui::GetWindowDrawList()->AddText(at, ImGui::GetColorU32(ImGuiCol_Text), names[i].c_str());
     ImGui::EndDisabled();
-    if (!entry.problem.empty()) tooltipAlways(entry.problem);
+    if (!entry.problem.empty()) tooltip(entry.problem.c_str());
     ImGui::PopID();
   }
   if (listing.more) {
@@ -378,65 +368,65 @@ void GuiApp::drawTriggerListEntries(gui_session::SessionId id, const gt::Trigger
   }
 }
 
-void GuiApp::drawTriggerNameRow(gui_session::SessionId id, SessionUi& ui) {
+void SavedTriggerPanel::drawNameRow(gui_session::SessionId id, EditedTrigger& edited) {
   constexpr int kExampleIds = 10'000;
   const ImGuiStyle& style = ImGui::GetStyle();
-  const std::string save = withId(tr("Save"), "trigger_save");
-  const std::string more = withId("...", "trigger_more");
+  const std::string saveLabel = withId(tr("Save"), "trigger_save");
+  const std::string moreLabel = withId("...", "trigger_more");
   const float buttons = ImGui::CalcTextSize(tr("Save")).x + ImGui::CalcTextSize("...").x +
                         4 * style.FramePadding.x + 2 * style.ItemSpacing.x;
-  std::string shown = shownTriggerName(ui.trigger);
-  if (gt::hasUnsavedChanges(ui.trigger, ui.triggerHome)) shown += " *";
+  std::string shown = shownTriggerName(edited.trigger);
+  if (edited.hasUnsavedChanges()) shown += " *";
   ImGui::SetNextItemWidth((std::max)(ImGui::GetContentRegionAvail().x - buttons, ImGui::GetFontSize() * 4.0f));
   ImGui::SetNextWindowSizeConstraints(ImVec2(ImGui::GetFontSize() * kListWidthEm, 0), ImVec2(FLT_MAX, FLT_MAX));
   if (ImGui::BeginCombo("##name", shown.c_str(), ImGuiComboFlags_HeightLarge)) {
-    if (ImGui::IsWindowAppearing()) readTriggerList();
-    if (!triggerShelf_.read) {
+    if (ImGui::IsWindowAppearing()) readList();
+    if (!shelf_.read) {
       ImGui::TextDisabled("%s", tr("Reading..."));
     } else {
-      if (triggerShelf_.own.triggers.empty()) ImGui::TextDisabled("%s", tr("No saved trigger"));
-      drawTriggerListEntries(id, triggerShelf_.own, 0);
-      if (!triggerShelf_.examples.triggers.empty()) {
+      if (shelf_.own.triggers.empty()) ImGui::TextDisabled("%s", tr("No saved trigger"));
+      drawListEntries(id, edited, shelf_.own, 0);
+      if (!shelf_.examples.triggers.empty()) {
         ImGui::SeparatorText(tr("Examples"));
-        drawTriggerListEntries(id, triggerShelf_.examples, kExampleIds);
+        drawListEntries(id, edited, shelf_.examples, kExampleIds);
       }
     }
     ImGui::EndCombo();
   }
-  if (!ui.triggerHome.path.empty()) tooltipAlways(ui.triggerHome.path);
+  if (!edited.home.path.empty()) tooltip(edited.home.path.c_str());
   ImGui::SameLine();
-  ImGui::BeginDisabled(ui.trigger.row.steps.empty());
-  if (ImGui::Button(save.c_str())) saveTriggerOf(id, std::nullopt);
+  ImGui::BeginDisabled(edited.trigger.row.steps.empty());
+  if (ImGui::Button(saveLabel.c_str())) save(id);
   ImGui::EndDisabled();
   ImGui::SameLine();
-  if (ImGui::Button(more.c_str())) ImGui::OpenPopup("trigger_menu");
+  if (ImGui::Button(moreLabel.c_str())) ImGui::OpenPopup("trigger_menu");
   if (!ImGui::BeginPopup("trigger_menu")) return;
-  const bool empty = ui.trigger == TriggerFile{};
-  if (ImGui::MenuItem(withId(tr("Save as..."), "save_as").c_str(), nullptr, false, !ui.trigger.row.steps.empty())) {
-    askForFile({FileRequest::Kind::SaveTriggerAs, id});
+  const bool empty = edited.trigger == TriggerFile{};
+  if (ImGui::MenuItem(withId(tr("Save as..."), "save_as").c_str(), nullptr, false, !edited.trigger.row.steps.empty())) {
+    askToSaveAs(id);
   }
   if (ImGui::MenuItem(withId(tr("Rename..."), "rename").c_str(), nullptr, false, !empty)) {
-    TriggerQuestion question{.kind = TriggerQuestion::Kind::Rename, .session = id};
-    std::snprintf(question.text.data(), question.text.size(), "%s", ui.trigger.name.c_str());
-    askAboutTrigger(std::move(question));
+    Question question{.kind = Question::Kind::Rename, .session = id};
+    std::snprintf(question.text.data(), question.text.size(), "%s", edited.trigger.name.c_str());
+    ask(std::move(question));
   }
-  if (ImGui::MenuItem(withId(tr("Delete..."), "delete").c_str(), nullptr, false, !ui.triggerHome.path.empty())) {
-    askAboutTrigger({.kind = TriggerQuestion::Kind::Delete, .session = id});
+  if (ImGui::MenuItem(withId(tr("Delete..."), "delete").c_str(), nullptr, false, !edited.home.path.empty())) {
+    ask({.kind = Question::Kind::Delete, .session = id});
   }
   ImGui::Separator();
   if (ImGui::MenuItem(withId(tr("Open file..."), "open_file").c_str())) {
-    askForFile({FileRequest::Kind::OpenTrigger, id});
+    askToOpen(id);
   }
-  if (ImGui::MenuItem(withId(tr("Open folder"), "open_folder").c_str())) openTriggerFolder();
+  if (ImGui::MenuItem(withId(tr("Open folder"), "open_folder").c_str())) openFolder();
   ImGui::Separator();
-  if (ImGui::MenuItem(withId(tr("New trigger"), "new").c_str())) offerTrigger(id, {});
+  if (ImGui::MenuItem(withId(tr("New trigger"), "new").c_str())) offer(id, {});
   ImGui::EndPopup();
 }
 
-void GuiApp::drawTriggerLines(SessionUi& ui, const std::vector<TriggerLane>& lanes) {
-  TriggerViewState& state = ui.triggerView;
-  const std::vector<trigger_row::Line>& lines = ui.trigger.row.lines;
-  if (!ui.triggerHome.fromFile || lines.empty()) return;
+void SavedTriggerPanel::drawLines(EditedTrigger& edited, std::span<const TriggerLane> lanes, bool locked, bool dark) {
+  TriggerViewState& state = edited.view;
+  const std::vector<trigger_row::Line>& lines = edited.trigger.row.lines;
+  if (!edited.home.fromFile || lines.empty()) return;
   const bool missing = std::ranges::any_of(lines, [&lanes](const trigger_row::Line& line) {
     return line.deviceChannel >= lanes.size() || !lanes[line.deviceChannel].captured;
   });
@@ -445,7 +435,7 @@ void GuiApp::drawTriggerLines(SessionUi& ui, const std::vector<TriggerLane>& lan
   state.linesMissing = missing;
   if (!ImGui::CollapsingHeader(withId(tr("Lines"), "lines").c_str())) return;
   if (!state.linesNote.empty()) ImGui::TextWrapped("%s", state.linesNote.c_str());
-  ImGui::BeginDisabled(runsOrRepeats(ui));
+  ImGui::BeginDisabled(locked);
   const float em = ImGui::GetFontSize();
   const float chip = em * 0.8f;
   const float nameColumn = em * 7.0f;
@@ -477,27 +467,43 @@ void GuiApp::drawTriggerLines(SessionUi& ui, const std::vector<TriggerLane>& lan
         if (ImGui::Selectable("##line", lane.channel == channel)) {
           picked = std::pair{static_cast<trigger_row::LineId>(i), lane.channel};
         }
-        drawChannelChoice(at, chip, lane.channel, lane.name, lane.color, darkInUse());
+        drawChannelChoice(at, chip, lane.channel, lane.name, lane.color, dark);
         ImGui::PopID();
       }
       ImGui::EndCombo();
     }
     if (!captured) {
-      ImGui::PushStyleColor(ImGuiCol_Text, errorTextColor(darkInUse()));
+      ImGui::PushStyleColor(ImGuiCol_Text, errorTextColor(dark));
       ImGui::TextWrapped("%s", trigger_row::notCapturedText(lines[i]).c_str());
       ImGui::PopStyleColor();
     }
     ImGui::PopID();
   }
-  if (picked && gt::setLineChannel(ui.trigger, picked->first, picked->second)) {
+  if (picked && gt::setLineChannel(edited.trigger, picked->first, picked->second)) {
     state.linesNote.clear();
-    savePreferencesNow();
+    parts_.storeSettings();
   }
   ImGui::EndDisabled();
 }
 
-const char* GuiApp::titleOf(TriggerQuestion::Kind kind) {
-  using Kind = TriggerQuestion::Kind;
+void SavedTriggerPanel::ask(Question question) {
+  question.number = ++questionsAsked_;
+  questions_.push_back(std::move(question));
+}
+
+std::vector<gui_popup::Question> SavedTriggerPanel::questions() {
+  std::erase_if(questions_, [this](const Question& question) { return parts_.triggerOf(question.session) == nullptr; });
+  std::vector<gui_popup::Question> asked;
+  for (const Question& question : questions_) {
+    asked.push_back({.key = std::format("trigger/{}", question.number),
+                     .title = withId(titleOf(question.kind), "trigger/question"),
+                     .content = [this, number = question.number] { drawQuestion(number); }});
+  }
+  return asked;
+}
+
+const char* SavedTriggerPanel::titleOf(Question::Kind kind) {
+  using Kind = Question::Kind;
   switch (kind) {
   case Kind::Unsaved:
     return tr("Save unsaved changes?");
@@ -515,19 +521,17 @@ const char* GuiApp::titleOf(TriggerQuestion::Kind kind) {
   return tr("Delete trigger");
 }
 
-void GuiApp::drawTriggerQuestion(std::uint64_t number) {
-  using Kind = TriggerQuestion::Kind;
-  const auto asked = std::ranges::find(triggerQuestions_, number, &TriggerQuestion::number);
-  TriggerQuestion& question = *asked;
+void SavedTriggerPanel::drawQuestion(std::uint64_t number) {
+  using Kind = Question::Kind;
+  const auto asked = std::ranges::find(questions_, number, &Question::number);
+  Question& question = *asked;
   const Kind kind = question.kind;
-  const SessionUi& ui = sessionUi_[question.session];
-  const gui_session::Session* session = sessions_.find(question.session);
   const bool named = kind == Kind::SaveName || kind == Kind::Rename;
   bool entered = false;
-  if (kind != Kind::Unsaved) drawSessionOfQuestion(question.session);
+  if (kind != Kind::Unsaved) drawSessionOfQuestion(parts_.sessions, question.session);
   switch (kind) {
   case Kind::Unsaved: {
-    const std::string name = session != nullptr ? session->name : std::string();
+    const std::string& name = parts_.sessions.find(question.session)->name;
     const bool isNew = !question.next || question.next->trigger == TriggerFile{};
     ImGui::TextWrapped("%s", (isNew ? trf("Trigger in {} is not saved. New trigger replaces it.", name)
                                     : trf("Trigger in {} is not saved. Other trigger replaces it.", name))
@@ -550,7 +554,7 @@ void GuiApp::drawTriggerQuestion(std::uint64_t number) {
     break;
   case Kind::Delete:
     ImGui::TextWrapped("%s", trf("Delete file {}? Trigger stays in this session, not saved.",
-                                 ui.triggerHome.path).c_str());
+                                 parts_.triggerOf(question.session)->home.path).c_str());
     break;
   }
   ImGui::Separator();
@@ -569,48 +573,48 @@ void GuiApp::drawTriggerQuestion(std::uint64_t number) {
   ImGui::SameLine();
   const bool cancel = ImGui::Button(withId(tr("Cancel"), "cancel").c_str()) || ImGui::IsKeyPressed(ImGuiKey_Escape);
   if (accepted || dontSave || cancel) {
-    TriggerQuestion answered = std::move(question);
-    triggerQuestions_.erase(asked);
+    Question closed = std::move(question);
+    questions_.erase(asked);
     if (accepted) {
-      triggerAnswered(std::move(answered));
-    } else if (dontSave && answered.next) {
-      applyTrigger(answered.session, std::move(*answered.next));
+      answered(std::move(closed));
+    } else if (dontSave && closed.next) {
+      apply(closed.session, std::move(*closed.next));
     }
   }
 }
 
-void GuiApp::triggerAnswered(TriggerQuestion question) {
-  using Kind = TriggerQuestion::Kind;
-  const auto ui = sessionUi_.find(question.session);
-  if (ui == sessionUi_.end()) return;
+void SavedTriggerPanel::answered(Question question) {
+  using Kind = Question::Kind;
+  const EditedTrigger* const edited = parts_.triggerOf(question.session);
+  if (edited == nullptr) return;
   switch (question.kind) {
   case Kind::Unsaved:
-    saveTriggerOf(question.session, std::move(question.next));
+    save(question.session, std::move(question.next));
     break;
   case Kind::SaveName: {
-    if (triggerFolder().empty()) {
-      triggerFailed(tr("Trigger was not saved: platform named no configuration directory"));
+    if (folder().empty()) {
+      parts_.failed(tr("Trigger was not saved: platform named no configuration directory"));
       break;
     }
-    TriggerWrite write;
-    write.session = question.session;
-    write.trigger = ui->second.trigger;
-    write.trigger.name = question.text.data();
-    write.file = triggerFolder() / pathOf(gt::triggerFileName(write.trigger.name));
-    write.next = std::move(question.next);
-    writeOwnTrigger(write);
+    Write named;
+    named.session = question.session;
+    named.trigger = edited->trigger;
+    named.trigger.name = question.text.data();
+    named.file = folder() / pathOf(gt::triggerFileName(named.trigger.name));
+    named.next = std::move(question.next);
+    write(named);
     break;
   }
   case Kind::Rename:
-    renameTriggerOf(question.session, question.text.data());
+    rename(question.session, question.text.data());
     break;
   case Kind::Replace:
   case Kind::Changed:
     question.write.replace = true;
-    writeOwnTrigger(question.write);
+    write(question.write);
     break;
   case Kind::Delete:
-    deleteTriggerOf(question.session);
+    remove(question.session);
     break;
   }
 }

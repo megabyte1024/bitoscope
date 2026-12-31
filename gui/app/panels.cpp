@@ -15,21 +15,15 @@
 #include <device_label.h>
 #include <dock_focus.h>
 #include <device_status.h>
-#include <decoder_versions.h>
 #include <driver_version.h>
-#include <driver_watch_mark.h>
-#include <icon_size.h>
+#include <generator_facet.h>
 #include <lane_name_fit.h>
-#include <log_copy.h>
-#include <log_scroll.h>
-#include <new_session_wizard.h>
 #include <numbers_as_text.h>
 #include <popup.h>
-#include <pipe_device_host.h>
+#include <properties_layout.h>
 #include <property_editor_model.h>
 #include <property_tree_layout.h>
 #include <toolbar_layout.h>
-#include <version_format.h>
 
 #include <algorithm>
 #include <array>
@@ -43,12 +37,14 @@
 #include <string>
 #include <vector>
 
+#include "device_texts.h"
 #include "drawn_parts.h"
 #include "gui_app.h"
-#include "path_text.h"
 #include "platform_services.h"
+#include "property_rows.h"
 #include "session_waveform.h"
 #include "tr.h"
+#include "widgets.h"
 
 namespace bitoscope::gui {
 
@@ -70,179 +66,8 @@ constexpr float kChannelHeaderEm = 7.0f;
 constexpr float kTriggerNameEm = 11.0f;
 constexpr float kTriggerNameShareOfToolbar = 0.15f;
 
-struct ShortcutRow {
-  const char* shortcut;
-  const char* action;
-};
-
 std::string sessionWindowTitle(const gui_session::Session& session) {
   return std::format("{}###{}{}", session.tabTitle(), kSessionWindows, session.name);
-}
-
-void tooltip(const char* text) {
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip("%s", text);
-  }
-}
-
-std::string driverVersionLine(std::string_view driver, std::string_view version) {
-  return version.empty() ? trf("Driver {}, no version given", driver) : trf("Driver {}, version {}", driver, version);
-}
-
-void versionRow(const std::string& name, const std::string& version) {
-  ImGui::BulletText("%s", name.c_str());
-  ImGui::SameLine();
-  ImGui::TextDisabled("%s", version.empty() ? tr("no version given") : version.c_str());
-}
-
-bool comboOf(const char* label, int& index, const std::vector<std::string>& items) {
-  if (items.empty()) return false;
-  bool changed = false;
-  index = std::clamp(index, 0, static_cast<int>(items.size()) - 1);
-  if (ImGui::BeginCombo(label, items[static_cast<std::size_t>(index)].c_str())) {
-    for (int i = 0; i < static_cast<int>(items.size()); ++i) {
-      const bool selected = i == index;
-      if (ImGui::Selectable(items[static_cast<std::size_t>(i)].c_str(), selected)) {
-        index = i;
-        changed = true;
-      }
-      if (selected) {
-        ImGui::SetItemDefaultFocus();
-      }
-    }
-    ImGui::EndCombo();
-  }
-  return changed;
-}
-
-float propertyControlWidthMin() { return ImGui::GetFontSize() * 6.0f; }
-
-gui_format::PropertyTreeColumns propertyColumnsFor(const std::vector<std::string>& labels) {
-  std::vector<float> widths;
-  widths.reserve(labels.size());
-  for (const std::string& label : labels) {
-    widths.push_back(ImGui::CalcTextSize(label.c_str()).x);
-  }
-  return gui_format::propertyTreeColumns(widths, ImGui::GetStyle().ItemSpacing.x,
-                                         ImGui::GetContentRegionAvail().x, propertyControlWidthMin());
-}
-
-void propertyRowLabel(const char* label, gui_format::PropertyTreeColumns columns, const char* help = nullptr) {
-  const float rowStartX = ImGui::GetCursorPosX();
-  ImGui::AlignTextToFramePadding();
-  const bool wrapLabel = columns.labelText > 0.0f;
-  if (wrapLabel) {
-    ImGui::PushTextWrapPos(rowStartX + columns.labelText);
-  }
-  ImGui::TextUnformatted(label);
-  if (wrapLabel) {
-    ImGui::PopTextWrapPos();
-  }
-  if (help != nullptr && help[0] != '\0') {
-    tooltip(help);
-  }
-  ImGui::SameLine(rowStartX + columns.label);
-  ImGui::SetNextItemWidth(columns.control);
-}
-
-std::string driverStatus(const gui_devices::DriverEntry& entry) {
-  switch (entry.state) {
-  case gui_devices::ListingState::Listing:
-    return tr("Looking for devices...");
-  case gui_devices::ListingState::Failed:
-    return trf("Could not list devices: {}", entry.problem);
-  case gui_devices::ListingState::Listed:
-    break;
-  }
-  const auto n = entry.devices.size();
-  const std::string count = trfn("{} device found", "{} devices found", n, n);
-  return gui_devices::driverWatchMark(entry).mark == gui_devices::WatchMark::Watched
-           ? trf("{}; plug-and-play: follows devices plugged in and out", count)
-           : count;
-}
-
-std::string reasonWordsText(gui_devices::ReasonWords words) {
-  switch (words) {
-  case gui_devices::ReasonWords::None:
-    break;
-  case gui_devices::ReasonWords::Busy:
-    return tr("in use by another program");
-  case gui_devices::ReasonWords::NoPermission:
-    return tr("no permission");
-  case gui_devices::ReasonWords::FirmwareLoading:
-    return tr("firmware loading");
-  case gui_devices::ReasonWords::DriverEnded:
-    return tr("driver is started again");
-  case gui_devices::ReasonWords::Other:
-    return tr("not available");
-  case gui_devices::ReasonWords::NoAnswerYet:
-    return tr("no answer yet");
-  case gui_devices::ReasonWords::WaitingForDevice:
-    return tr("waiting for device to come back");
-  }
-  return {};
-}
-
-std::string reasonWithDetail(gui_devices::ReasonWords words, const std::string& detail) {
-  const std::string text = reasonWordsText(words);
-  if (text.empty() || detail.empty()) {
-    return text.empty() ? detail : text;
-  }
-  return trf("{}: {}", text, detail);
-}
-
-std::string baudRateText(std::uint32_t baudRate) {
-  return trf("{} baud", display_text::withThousands(baudRate));
-}
-
-std::string timeOfDay(std::chrono::system_clock::time_point when) {
-  const auto seconds = std::chrono::floor<std::chrono::seconds>(when);
-  try {
-    return std::format("{:%H:%M:%S}", std::chrono::zoned_time(std::chrono::current_zone(), seconds));
-  } catch (const std::exception&) {
-    return std::format("{:%H:%M:%S}", seconds);
-  }
-}
-
-const char* levelLabel(log::LogLevel level) {
-  switch (level) {
-  case log::LogLevel::debug:
-    return tr("debug");
-  case log::LogLevel::warning:
-    return tr("warning");
-  case log::LogLevel::error:
-    return tr("error");
-  case log::LogLevel::info:
-  case log::LogLevel::unspecified:
-    break;
-  }
-  return tr("info");
-}
-
-std::string selectedLogText(const std::vector<const log::LogRecord*>& shown,
-                            const std::vector<ImGuiID>& ids, const ImGuiSelectionBasicStorage& selection) {
-  std::vector<std::size_t> picked;
-  for (std::size_t i = 0; i < shown.size(); ++i) {
-    if (selection.Contains(ids[i])) {
-      picked.push_back(i);
-    }
-  }
-  std::vector<std::string> times;
-  times.reserve(picked.size());
-  for (std::size_t i : picked) {
-    times.push_back(timeOfDay(shown[i]->timestamp));
-  }
-  std::vector<gui_format::LogCopyLine> lines;
-  lines.reserve(picked.size());
-  for (std::size_t k = 0; k < picked.size(); ++k) {
-    const log::LogRecord& record = *shown[picked[k]];
-    lines.push_back({times[k], levelLabel(record.level), record.source, record.message});
-  }
-  return gui_format::logCopyText(lines);
-}
-
-ImVec4 selectedButtonFill() {
-  return ImGui::GetStyleColorVec4(ImGuiCol_Header);
 }
 
 void preTriggerSlider(gui_capture::CaptureSettings& settings, const char* id, const char* format) {
@@ -286,78 +111,6 @@ void drawToolbarDeviceText(const std::string& text, float width, bool disabled) 
 
 }
 
-std::uint32_t GuiApp::iconTexturePixels(std::uint32_t layoutPixels) const {
-  return gui_icons::iconRasterPixels(layoutPixels, ImGui::GetIO().DisplayFramebufferScale.x);
-}
-
-bool GuiApp::iconButton(const char* id, Icon icon, const char* tip, bool mirrored, bool selected) {
-  return iconButtonSized(id, icon, iconPixelSize(), tip, mirrored, selected);
-}
-
-bool GuiApp::iconButtonSized(const char* id, Icon icon, std::uint32_t pixelSize, const char* tip,
-                             bool mirrored, bool selected) {
-  const float edge = static_cast<float>(pixelSize);
-  if (selected) {
-    ImGui::PushStyleColor(ImGuiCol_Button, selectedButtonFill());
-  }
-  const auto texture =
-    icons_.get(static_cast<std::size_t>(icon), iconTexturePixels(pixelSize), iconColor());
-  bool pressed = false;
-  if (texture != gui_icons::kNoTexture) {
-    const ImVec2 uv0 = mirrored ? ImVec2(1, 0) : ImVec2(0, 0);
-    const ImVec2 uv1 = mirrored ? ImVec2(0, 1) : ImVec2(1, 1);
-    pressed = ImGui::ImageButton(id, ImTextureRef(static_cast<ImTextureID>(texture)),
-                                 ImVec2(edge, edge), uv0, uv1);
-  } else {
-    const ImVec2 padding = ImGui::GetStyle().FramePadding;
-    ImGui::PushID(id);
-    pressed = ImGui::Button("?", ImVec2(edge + 2 * padding.x, edge + 2 * padding.y));
-    ImGui::PopID();
-  }
-  if (selected) {
-    ImGui::PopStyleColor();
-  }
-  tooltip(tip);
-  return pressed;
-}
-
-bool GuiApp::iconTextButton(const char* id, Icon icon, const std::string& label, const IconTextLook& look) {
-  const std::uint32_t size = look.iconPixels.value_or(iconPixelSize());
-  const float edge = static_cast<float>(size);
-  const ImGuiStyle& style = ImGui::GetStyle();
-  const char* const labelEnd = label.data() + label.size();
-  const ImVec2 text = ImGui::CalcTextSize(label.data(), labelEnd);
-  const float textWidth = look.alwaysWidest ? look.widestText : (std::min)(text.x, look.widestText);
-  const ImVec2 button(style.FramePadding.x * 2 + edge + style.ItemInnerSpacing.x + textWidth,
-                      style.FramePadding.y * 2 + (std::max)(edge, text.y));
-  if (look.selected) ImGui::PushStyleColor(ImGuiCol_Button, selectedButtonFill());
-  ImGui::PushID(id);
-  const bool pressed = ImGui::Button("##button", button);
-  ImGui::PopID();
-  if (look.selected) ImGui::PopStyleColor();
-  const ImVec2 at = ImGui::GetItemRectMin();
-  ImDrawList* draw = ImGui::GetWindowDrawList();
-  const auto texture =
-    icons_.get(static_cast<std::size_t>(icon), iconTexturePixels(size), iconColor());
-  const float iconTop = at.y + (button.y - edge) * 0.5f;
-  const float iconLeft = at.x + style.FramePadding.x;
-  if (texture != gui_icons::kNoTexture) {
-    draw->AddImage(ImTextureRef(static_cast<ImTextureID>(texture)), ImVec2(iconLeft, iconTop),
-                   ImVec2(iconLeft + edge, iconTop + edge), ImVec2(0, 0), ImVec2(1, 1),
-                   ImGui::GetColorU32(ImVec4(1, 1, 1, 1)));
-  }
-  const ImVec2 textAt(iconLeft + edge + style.ItemInnerSpacing.x, at.y + (button.y - text.y) * 0.5f);
-  const ImVec2 textEnd(textAt.x + textWidth, textAt.y + text.y);
-  if (look.dimmed) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-  if (textWidth < text.x) {
-    ImGui::RenderTextEllipsis(draw, textAt, textEnd, textEnd.x, label.data(), labelEnd, &text);
-  } else {
-    draw->AddText(textAt, ImGui::GetColorU32(ImGuiCol_Text), label.data(), labelEnd);
-  }
-  if (look.dimmed) ImGui::PopStyleColor();
-  return pressed;
-}
-
 static bool beginTopLevelMenu(const std::string& label) {
   ImGui::PushStyleColor(ImGuiCol_Header, ImGui::GetStyleColorVec4(ImGuiCol_HeaderHovered));
   ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImGui::GetStyleColorVec4(ImGuiCol_HeaderHovered));
@@ -372,7 +125,7 @@ void GuiApp::drawMenuBar() {
   }
   if (beginTopLevelMenu(withId(tr("File"), "menu/file"))) {
     if (ImGui::MenuItem(tr("New session..."))) {
-      openNewSessionWizard();
+      newSession_.open();
     }
     if (ImGui::MenuItem(tr("Open..."))) {
       requestOpen();
@@ -382,7 +135,7 @@ void GuiApp::drawMenuBar() {
       ImGui::EndMenu();
     }
     const auto activeSession = sessions_.active();
-    const auto saveBlocked = activeSession ? saveBlockedOf(sessionUi_[*activeSession])
+    const auto saveBlocked = activeSession ? saveBlockedOf(uiOf(*activeSession))
                                            : std::optional(gui_capture::PanelCapture::SaveBlocked::NoCapture);
     if (ImGui::MenuItem(tr("Save"), nullptr, false, !saveBlocked)) {
       requestSave(*activeSession, gui_session_file::SaveCommand::Save);
@@ -398,7 +151,7 @@ void GuiApp::drawMenuBar() {
     }
     ImGui::Separator();
     if (ImGui::MenuItem(tr("Update firmware..."))) {
-      openFirmwareWindow();
+      firmware_.open();
     }
     ImGui::Separator();
     if (ImGui::MenuItem(tr("Exit"))) {
@@ -523,7 +276,7 @@ void GuiApp::drawMenuBar() {
       if (ImGui::MenuItem("English", nullptr, prefs_.language == "en")) {
         chooseLanguage("en");
       }
-      for (const std::string& catalog : catalogs_) {
+      for (const std::string& catalog : language_.catalogs()) {
         if (ImGui::MenuItem(catalog.c_str(), nullptr, prefs_.language == catalog)) {
           chooseLanguage(catalog);
         }
@@ -551,7 +304,7 @@ void GuiApp::drawMenuBar() {
   if (beginTopLevelMenu(withId(tr("Session"), "menu/session"))) {
     const auto active = sessions_.active();
     const bool stop = active && sessions_.startStopAction(*active) == gui_session::StartStop::Stop;
-    const auto startBlocked = active && !stop ? startBlockedText(*active, sessionUi_[*active]) : std::nullopt;
+    const auto startBlocked = active && !stop ? startBlockedText(*active, uiOf(*active)) : std::nullopt;
     const bool enabled = active && (stop ? canStop(*active) : sessions_.canStart(*active) && !startBlocked);
     if (ImGui::MenuItem(stop ? tr("Stop") : tr("Start"), nullptr, false, enabled)) {
       if (stop) {
@@ -580,13 +333,11 @@ void GuiApp::drawMenuBar() {
   }
   if (beginTopLevelMenu(withId(tr("Help"), "menu/help"))) {
     if (ImGui::MenuItem(tr("Keyboard shortcuts"))) {
-      showKeyboardShortcuts_ = true;
-      gui_popup::open("keyboard_shortcuts");
+      help_.openKeyboardShortcuts();
     }
     ImGui::Separator();
     if (ImGui::MenuItem(tr("About bitoscope"))) {
-      showAbout_ = true;
-      gui_popup::open("about");
+      help_.openAbout();
     }
     ImGui::EndMenu();
   }
@@ -609,8 +360,8 @@ void GuiApp::drawStatusBar() {
                                                 : trf("{}: {}", session->name, capture))
                                  .c_str());
       }
-      const std::string right = trf("{} - {} - {}%", translator_.language(),
-                                    darkInUse() ? tr("dark") : tr("light"), prefs_.zoomPercent);
+      const std::string right = trf("{} - {} - {}%", language_.translator().language(),
+                                    look_.dark() ? tr("dark") : tr("light"), prefs_.zoomPercent);
       const float width = ImGui::CalcTextSize(right.c_str()).x;
       ImGui::SameLine(ImGui::GetWindowWidth() - width - ImGui::GetStyle().WindowPadding.x * 2);
       ImGui::TextDisabled("%s", right.c_str());
@@ -628,18 +379,6 @@ void GuiApp::buildDefaultLayout(ImGuiID dockspace) {
   for (const auto& session : sessions_.sessions()) {
     ImGui::DockBuilderDockWindow(sessionWindowTitle(session).c_str(), dockspace);
   }
-  ImGui::DockBuilderFinish(dockspace);
-}
-
-void GuiApp::dockLogAtBottom(ImGuiID dockspace) {
-  const ImGuiDockNode* root = ImGui::DockBuilderGetNode(dockspace);
-  if (root == nullptr || root->IsSplitNode()) {
-    return;
-  }
-  ImGuiID rest = 0;
-  const ImGuiID bottom =
-    ImGui::DockBuilderSplitNode(dockspace, ImGuiDir_Down, 0.28f, nullptr, &rest);
-  ImGui::DockBuilderDockWindow(withId("", kLogId).c_str(), bottom);
   ImGui::DockBuilderFinish(dockspace);
 }
 
@@ -690,7 +429,7 @@ void GuiApp::drawFrame() {
   }
   layoutBuilt_ = true;
   if (dockLogAtBottom_) {
-    dockLogAtBottom(dockspace);
+    logPanel_.dockAtBottom(dockspace);
     dockLogAtBottom_ = false;
   }
   ImGui::DockSpaceOverViewport(dockspace, ImGui::GetMainViewport());
@@ -705,16 +444,18 @@ void GuiApp::drawFrame() {
     return gui_dock_focus::isLaidOut(sessionWindowTitle(session).c_str());
   });
   for (const auto& session : sessions) {
-    syncCaptureSettings(session, sessionUi_[session.id]);
+    syncCaptureSettings(session, uiOf(session.id));
     const bool toFront = noTabAppearsAndTakesFront && focusSession_ == session.id;
     if (toFront) focusSession_.reset();
     drawSession(session, centralId, toFront);
   }
   if (prefs_.toolPanels.logOpen) {
-    drawLog();
+    logPanel_.draw(prefs_.toolPanels.logOpen, look_.dark());
   }
-  const bool dialogDrawsQuestionsItself =
-    drawAbout() || drawKeyboardShortcuts() || drawNewSessionWizard() || drawFirmwareWindow();
+  const auto questions = [this] { drawQuestions(); };
+  const bool dialogDrawsQuestionsItself = help_.draw(devices_.catalog(), *decoders_, questions) ||
+                                          newSession_.draw(look_.dark(), questions) ||
+                                          firmware_.draw(look_.dark(), questions);
   if (!dialogDrawsQuestionsItself) {
     drawQuestions();
   }
@@ -736,7 +477,7 @@ void GuiApp::drawSession(const gui_session::Session& session, ImGuiID centralNod
       sessions_.setActive(session.id);
     }
     ImGui::PushID(static_cast<int>(session.id));
-    SessionUi& ui = sessionUi_[session.id];
+    SessionUi& ui = uiOf(session.id);
     drawSessionToolbar(session, ui);
     ImGui::Separator();
     drawSessionBody(session, ui);
@@ -757,7 +498,7 @@ void GuiApp::closeSession(gui_session::SessionId id) {
   if (!sessions_.close(id)) {
     return;
   }
-  SessionUi& closing = sessionUi_[id];
+  SessionUi& closing = uiOf(id);
   bool sharedElsewhere = false;
   if (!closing.abilities.driverDeviceId().empty()) {
     for (const auto& [otherId, otherUi] : sessionUi_) {
@@ -768,12 +509,12 @@ void GuiApp::closeSession(gui_session::SessionId id) {
     }
   }
   if (!sharedElsewhere) {
-    switchGeneratorOutputsOff(closing);
+    closing.deviceProperties.leaveOutputsOff();
   }
   retireWaveform(closing);
-  if (!closing.triggerHome.path.empty() && gui_trigger::hasUnsavedChanges(closing.trigger, closing.triggerHome)) {
+  if (!closing.edited.home.path.empty() && closing.edited.hasUnsavedChanges()) {
     logger_.logf(log::LogLevel::warning, "trigger", "{}: closed with changes of trigger that are not saved in {}",
-                 name, closing.triggerHome.path);
+                 name, closing.edited.home.path);
   }
   sessionUi_.erase(id);
   focusSession_ = sessions_.active();
@@ -804,7 +545,7 @@ void GuiApp::drawSessionToolbar(const gui_session::Session& session, SessionUi& 
   const bool startEnabled = sessions_.canStart(session.id) && !startBlocked;
   const bool enabled = stop ? canStop(session.id) : startEnabled;
   ImGui::BeginDisabled(!enabled);
-  if (iconTextButton("startstop", stop ? Icon::Stop : Icon::Start, stop ? tr("Stop") : tr("Start"))) {
+  if (look_.iconTextButton("startstop", stop ? Icon::Stop : Icon::Start, stop ? tr("Stop") : tr("Start"))) {
     sessions_.setActive(session.id);
     if (stop) {
       pressStop(session.id);
@@ -818,7 +559,7 @@ void GuiApp::drawSessionToolbar(const gui_session::Session& session, SessionUi& 
   }
   ImGui::SameLine();
   ImGui::BeginDisabled(!startEnabled);
-  if (iconTextButton("repeat", Icon::Repeat, tr("Repeat"))) {
+  if (look_.iconTextButton("repeat", Icon::Repeat, tr("Repeat"))) {
     sessions_.setActive(session.id);
     pressStart(session.id, true);
   }
@@ -831,14 +572,14 @@ void GuiApp::drawSessionToolbar(const gui_session::Session& session, SessionUi& 
   ImGui::SameLine();
   const auto saveBlocked = saveBlockedOf(ui);
   ImGui::BeginDisabled(saveBlocked.has_value());
-  if (iconButton("save", Icon::Save,
+  if (look_.iconButton("save", Icon::Save,
                  saveBlocked ? saveBlockedText(*saveBlocked).c_str() : tr("Save capture..."))) {
     sessions_.setActive(session.id);
     requestSave(session.id, gui_session_file::SaveCommand::Save);
   }
   ImGui::EndDisabled();
   ImGui::SameLine();
-  if (iconButton("load", Icon::Open, tr("Open saved session..."))) {
+  if (look_.iconButton("load", Icon::Open, tr("Open saved session..."))) {
     requestOpen();
   }
 
@@ -877,7 +618,7 @@ void GuiApp::drawSessionToolbar(const gui_session::Session& session, SessionUi& 
   gui_devices::HeaderStatus status{};
   std::string suffix;
   if (deviceShown && !deviceConnected) {
-    status = gui_devices::sessionHeaderStatus(router_, session);
+    status = gui_devices::sessionHeaderStatus(devices_.router(), session);
     if (status.kind == gui_devices::HeaderKind::Lost) {
       suffix = tr("(disconnected)");
     } else if (status.kind == gui_devices::HeaderKind::Waiting) {
@@ -911,24 +652,24 @@ void GuiApp::drawSessionToolbar(const gui_session::Session& session, SessionUi& 
     tooltip(tr("Device"));
   } else {
     const std::string driverLine =
-      driverVersionLine(gui_devices::shownDriverName(router_.catalog(), session.device->driver),
-                        gui_devices::sessionDriverVersion(router_, *session.device));
+      driverVersionLine(gui_devices::shownDriverName(devices_.catalog(), session.device->driver),
+                        gui_devices::sessionDriverVersion(devices_.router(), *session.device));
     if (deviceConnected) {
       tooltip(std::format("{}{}\n{}", fullName, tr("Device"), driverLine).c_str());
     } else {
       tooltip((fullName + driverLine).c_str());
       ImGui::SameLine();
       if (status.kind == gui_devices::HeaderKind::Lost) {
-        ImGui::PushStyleColor(ImGuiCol_Text, errorTextColor(darkInUse()));
+        ImGui::PushStyleColor(ImGuiCol_Text, errorTextColor(look_.dark()));
         ImGui::TextUnformatted(suffix.c_str());
         ImGui::PopStyleColor();
         tooltip(std::format("{}\n{}", trf("Device lost: {}", status.detail), driverLine).c_str());
         if (status.canConnectAgain) {
           ImGui::SameLine();
           const float height =
-            style.FramePadding.y * 2 + (std::max)(static_cast<float>(iconPixelSize()), ImGui::GetTextLineHeight());
+            style.FramePadding.y * 2 + (std::max)(static_cast<float>(look_.iconPixels()), ImGui::GetTextLineHeight());
           if (ImGui::Button(withId(tr("Connect again"), "connect_again").c_str(), ImVec2(0, height))) {
-            applyRouterOutput(router_.connectAgain(session.id));
+            devices_.connectAgain(session.id);
           }
           tooltip(trf("Device lost: {}", status.detail).c_str());
         }
@@ -956,8 +697,8 @@ void GuiApp::drawSessionToolbar(const gui_session::Session& session, SessionUi& 
     ImGui::BeginGroup();
     lengthCombo(ui, withId("", "length").c_str());
     refusalUnderToolbarField(ui.lengthField.refusal(),
-                             toolbarRowTop + style.FramePadding.y * 2.0f + static_cast<float>(iconPixelSize()),
-                             darkInUse());
+                             toolbarRowTop + style.FramePadding.y * 2.0f + static_cast<float>(look_.iconPixels()),
+                             look_.dark());
     ImGui::EndGroup();
     drawToolbarChannels(ui, ui.settings->channels, {}, channelsPerRow);
     nextToolbarGroup(preTriggerWidth);
@@ -977,14 +718,14 @@ void GuiApp::drawSessionToolbar(const gui_session::Session& session, SessionUi& 
 void GuiApp::drawSessionBody(const gui_session::Session& session, SessionUi& ui) {
   const bool onLeft = prefs_.propertiesSide == gui_prefs::PropertiesSide::Left;
   const bool open = ui.propertiesPanel.isShown();
-  const float scale = uiScale();
+  const float scale = look_.scale();
   const float available = ImGui::GetContentRegionAvail().x;
   const float height = ImGui::GetContentRegionAvail().y;
   const float left = ImGui::GetCursorScreenPos().x;
   const float right = left + available;
   const float splitter = kSplitterWidth * scale;
   const float activityBar =
-    static_cast<float>(iconPixelSize()) + ImGui::GetStyle().FramePadding.x * 2 +
+    static_cast<float>(look_.iconPixels()) + ImGui::GetStyle().FramePadding.x * 2 +
     ImGui::GetStyle().WindowPadding.x * 2;
   const float narrowest = kPropertiesWidthMin * scale;
   static_assert(kChannelHeaderEm * 100.0f == static_cast<float>(gui_prefs::kLaneNameWidthDefaultCentiEm));
@@ -1077,7 +818,7 @@ void GuiApp::drawSessionBody(const gui_session::Session& session, SessionUi& ui)
                                 : view == gui_session::PropertiesView::Decoders ? "decoderProperties"
                                                                                 : "triggerProperties";
     const bool trigger = view == gui_session::PropertiesView::Trigger;
-    const bool unused = trigger && !ui.triggerView.paneScrolls;
+    const bool unused = trigger && !ui.edited.view.paneScrolls;
     if (unused) {
       for (const ImGuiCol color : {ImGuiCol_ScrollbarBg, ImGuiCol_ScrollbarGrab, ImGuiCol_ScrollbarGrabHovered,
                                    ImGuiCol_ScrollbarGrabActive}) {
@@ -1099,7 +840,7 @@ void GuiApp::drawSessionBody(const gui_session::Session& session, SessionUi& ui)
         break;
       case gui_session::PropertiesView::Trigger:
         drawTriggerProperties(session.id, ui);
-        ui.triggerView.paneScrolls = ImGui::GetScrollMaxY() > 0;
+        ui.edited.view.paneScrolls = ImGui::GetScrollMaxY() > 0;
         break;
       }
     }
@@ -1131,7 +872,7 @@ void GuiApp::drawSessionBody(const gui_session::Session& session, SessionUi& ui)
 }
 
 void GuiApp::drawTriggerDiagramSplitter(SessionUi& ui, float width, float bodyBottom, float bodyHeight) {
-  const float scale = uiScale();
+  const float scale = look_.scale();
   const float splitter = kSplitterWidth * scale;
   ImGui::InvisibleButton("timingSplitter", ImVec2((std::max)(1.0f, width), splitter));
   const bool dragging = ImGui::IsItemActive();
@@ -1162,10 +903,10 @@ void GuiApp::drawPropertiesActivityBar(SessionUi& ui, float width) {
                             const char* label) {
       const std::optional<gui_session::PropertiesView> shown = ui.propertiesPanel.shownView();
       const bool selected = shown.has_value() && *shown == view;
-      const float buttonWidth = static_cast<float>(iconPixelSize()) + ImGui::GetStyle().FramePadding.x * 2;
+      const float buttonWidth = static_cast<float>(look_.iconPixels()) + ImGui::GetStyle().FramePadding.x * 2;
       ImGui::SetCursorPosX(ImGui::GetCursorPosX() + gui_session::centredOffset(width, buttonWidth));
       constexpr bool mirrored = false;
-      if (iconButton(id, icon, label, mirrored, selected)) {
+      if (look_.iconButton(id, icon, label, mirrored, selected)) {
         ui.propertiesPanel.click(view);
       }
     };
@@ -1178,7 +919,7 @@ void GuiApp::drawPropertiesActivityBar(SessionUi& ui, float width) {
 }
 
 void GuiApp::drawRepeatSettings(SessionUi& ui, gui_format::PropertyTreeColumns columns) {
-  const ImVec4 refusedColor = errorTextColor(darkInUse());
+  const ImVec4 refusedColor = errorTextColor(look_.dark());
   const auto number = [&](const char* label, const char* tip, std::string_view name, gui_text_field::CheckedField& field,
                           std::uint64_t& value, std::uint64_t minimum, std::uint64_t maximum) {
     propertyRowLabel(label, columns, tip);
@@ -1196,10 +937,10 @@ void GuiApp::drawRepeatSettings(SessionUi& ui, gui_format::PropertyTreeColumns c
   ImGui::SameLine();
   ImGui::Checkbox(tr("Save each"), &ui.saveEach);
   tooltip(tr("Repeat saves every capture to numbered files in new folder; name is asked when Repeat starts"));
-  fieldRefusal(ui.waitField.refusal(), darkInUse());
+  fieldRefusal(ui.waitField.refusal(), look_.dark());
   number(tr("Keep last"), tr("Number of last captures kept in memory, 1 to 1'000"), "keep last", ui.keepField, ui.keepLast,
          1, 1'000);
-  fieldRefusal(ui.keepField.refusal(), darkInUse());
+  fieldRefusal(ui.keepField.refusal(), look_.dark());
 }
 
 void GuiApp::drawDeviceProperties(gui_session::SessionId id, SessionUi& ui) {
@@ -1210,11 +951,8 @@ void GuiApp::drawDeviceProperties(gui_session::SessionId id, SessionUi& ui) {
                      tr("Channels of file; lane is hidden while its channel is not selected"));
     drawChannelSelector(ui, ui.fileLanesShown, ui.keptDeviceChannels);
   } else if (!ui.settings || !ui.capabilities) {
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped("%s", ui.capabilitiesProblem.empty()
-                               ? tr("Capture settings of this device are not known yet.")
-                               : trf("This device cannot capture: {}", ui.capabilitiesProblem).c_str());
-    ImGui::PopStyleColor();
+    disabledText(ui.capabilitiesProblem.empty() ? tr("Capture settings of this device are not known yet.")
+                                                : trf("This device cannot capture: {}", ui.capabilitiesProblem));
   } else {
     ImGui::BeginDisabled(runsOrRepeats(ui));
     const gui_format::PropertyTreeColumns columns = propertyColumnsFor(
@@ -1223,7 +961,7 @@ void GuiApp::drawDeviceProperties(gui_session::SessionId id, SessionUi& ui) {
     rateCombo(ui, "##capture_rate");
     propertyRowLabel(tr("Length"), columns);
     lengthCombo(ui, "##capture_length");
-    fieldRefusal(ui.lengthField.refusal(), darkInUse());
+    fieldRefusal(ui.lengthField.refusal(), look_.dark());
     propertyRowLabel(tr("Channels"), columns,
                      tr("Channels next capture takes; lane of capture shown is hidden "
                         "while its channel is not selected"));
@@ -1235,305 +973,7 @@ void GuiApp::drawDeviceProperties(gui_session::SessionId id, SessionUi& ui) {
     ImGui::EndDisabled();
   }
 
-  if (!ui.deviceProperties) {
-    ImGui::SeparatorText(tr("Properties"));
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped("%s", tr("Properties of this device are not known yet"));
-    ImGui::PopStyleColor();
-    return;
-  }
-  const bool capturing = runsOrRepeats(ui);
-  std::vector<std::string> propertyFacets;
-  std::vector<std::string> generatorFacets;
-  for (const std::string& facetName : ui.deviceProperties->facetNamesWithProperties()) {
-    (gui_properties::isGeneratorFacet(facetName) ? generatorFacets : propertyFacets).push_back(facetName);
-  }
-  if (propertyFacets.empty()) {
-    ImGui::SeparatorText(tr("Properties"));
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextUnformatted(tr("(no properties)"));
-    ImGui::PopStyleColor();
-  } else {
-    drawPropertySection(ui, tr("Properties"), propertyFacets, capturing);
-  }
-
-  if (!generatorFacets.empty()) {
-    drawPropertySection(ui, tr("Generator"), generatorFacets, sessions_.deviceCaptures(id));
-    drawGeneratorSwitchOffProblems(ui);
-  }
-}
-
-void GuiApp::drawGeneratorSwitchOffProblems(SessionUi& ui) {
-  for (const gui_properties::GeneratorSwitchOff& generator : ui.generatorSwitchOff) {
-    const gui_properties::FacetPropertiesModel* model = ui.deviceProperties->facet(generator.facet);
-    if (model == nullptr || !model->anyStateUnknown()) {
-      continue;
-    }
-    ImGui::PushStyleColor(ImGuiCol_Text, errorTextColor(darkInUse()));
-    if (!generator.unreadable.empty()) {
-      ImGui::TextWrapped("%s", trf("Outputs could not be switched off, so their state is unknown: {}",
-                                   generator.unreadable).c_str());
-    }
-    for (const gui_properties::OutputLeftUnknown& output : generator.leftUnknown) {
-      ImGui::TextWrapped("%s", trf("Output {} could not be switched off, so its state is unknown: {}", output.output,
-                                   output.reason).c_str());
-    }
-    ImGui::PopStyleColor();
-  }
-}
-
-void GuiApp::drawPropertySection(SessionUi& ui, const char* title, const std::vector<std::string>& facets,
-                                 bool capturing) {
-  const bool withNodes = gui_properties::facetNodesShown(facets.size());
-  gui_properties::FacetPropertiesModel* lone =
-    !withNodes && !facets.empty() ? ui.deviceProperties->facet(facets.front()) : nullptr;
-  const float headingRight = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
-  ImGui::SeparatorText(title);
-  if (lone != nullptr && lone->anyChangedFromDefault()) {
-    const char* label = tr("Reset all");
-    ImGui::SameLine(headingRight - ImGui::CalcTextSize(label).x - ImGui::GetStyle().FramePadding.x * 2.0f);
-    ImGui::PushID(facets.front().c_str());
-    ImGui::BeginDisabled(capturing && gui_properties::isGeneratorFacet(facets.front()));
-    if (ImGui::SmallButton(label)) {
-      resetFacetToDefault(ui, facets.front(), *lone, capturing);
-    }
-    ImGui::EndDisabled();
-    ImGui::PopID();
-  }
-  for (const std::string& facetName : facets) {
-    gui_properties::FacetPropertiesModel* model = ui.deviceProperties->facet(facetName);
-    if (model == nullptr) {
-      continue;
-    }
-    drawPropertyFacetSection(ui, facetName, *model, capturing, withNodes);
-  }
-}
-
-void GuiApp::resetFacetToDefault(SessionUi& ui, const std::string& facetName,
-                                 gui_properties::FacetPropertiesModel& model, bool capturing) {
-  const auto generator =
-    std::find_if(ui.generatorSwitchOff.begin(), ui.generatorSwitchOff.end(),
-                 [&](const gui_properties::GeneratorSwitchOff& g) { return g.facet == facetName; });
-  gui_properties::StopOutputs stops;
-  if (generator != ui.generatorSwitchOff.end()) {
-    auto reset = gui_properties::resetGenerator(*generator, model, capturing);
-    if (!reset) {
-      propertyRefused(ui, facetName, facetName, reset.error());
-      return;
-    }
-    stops = std::move(*reset);
-  } else {
-    model.resetAllToDefault();
-  }
-  ui.propertyNumbers.clear();
-  if (gui_properties::isGeneratorFacet(facetName)) {
-    changeGenerator(ui, facetName, facetName, std::move(stops), model.valuesToSend());
-  }
-}
-
-void GuiApp::drawPropertyFacetSection(SessionUi& ui, const std::string& facetName,
-                                      gui_properties::FacetPropertiesModel& model, bool capturing, bool withNode) {
-  ImGui::PushID(facetName.c_str());
-  if (model.displayTree().empty()) {
-    if (withNode) {
-      ImGui::AlignTextToFramePadding();
-      ImGui::TextUnformatted(facetName.c_str());
-      ImGui::SameLine();
-    }
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextUnformatted(tr("(no properties)"));
-    ImGui::PopStyleColor();
-  } else if (!withNode) {
-    drawPropertyFacet(ui, facetName, model, capturing);
-  } else {
-    ImGui::SetNextItemOpen(true, ImGuiCond_FirstUseEver);
-    if (ImGui::TreeNodeEx(facetName.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth)) {
-      if (model.anyChangedFromDefault()) {
-        ImGui::SameLine();
-        ImGui::BeginDisabled(capturing && gui_properties::isGeneratorFacet(facetName));
-        if (ImGui::SmallButton(tr("Reset all"))) {
-          resetFacetToDefault(ui, facetName, model, capturing);
-        }
-        ImGui::EndDisabled();
-      }
-      drawPropertyFacet(ui, facetName, model, capturing);
-      ImGui::TreePop();
-    }
-  }
-  ImGui::PopID();
-}
-
-void GuiApp::drawPropertyFacet(SessionUi& ui, const std::string& facetName, gui_properties::FacetPropertiesModel& model,
-                               bool capturing) {
-  drawPropertyChildren(ui, facetName, model, model.displayTree(), capturing);
-  if (const auto refused = ui.propertyRefusals.find(facetName); refused != ui.propertyRefusals.end()) {
-    fieldRefusal(refused->second, darkInUse());
-  }
-}
-
-void GuiApp::propertyRefused(SessionUi& ui, const std::string& facetName, std::string_view what,
-                             const std::string& reason) {
-  const std::string text = trf("Could not change '{}': {}", what, reason);
-  ui.propertyRefusals[facetName] = text;
-  status(text);
-}
-
-void GuiApp::drawPropertyChildren(SessionUi& ui, const std::string& facetName, gui_properties::FacetPropertiesModel& model,
-                                  const std::vector<gui_properties::PropertyTreeNode>& children, bool capturing) {
-  std::vector<std::string> labels;
-  for (const gui_properties::PropertyTreeNode& child : children) {
-    if (const auto* property = std::get_if<gui_properties::PropertyDisplay>(&child.node)) {
-      labels.push_back(property->label);
-    }
-  }
-  const gui_format::PropertyTreeColumns columns = propertyColumnsFor(labels);
-  for (const gui_properties::PropertyTreeNode& child : children) {
-    if (const auto* group = std::get_if<gui_properties::PropertyGroupDisplay>(&child.node)) {
-      ImGui::PushID(group->name.c_str());
-      ImGui::SetNextItemOpen(true, ImGuiCond_FirstUseEver);
-      if (ImGui::TreeNodeEx(group->name.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth)) {
-        drawPropertyChildren(ui, facetName, model, group->children, capturing);
-        ImGui::TreePop();
-      }
-      ImGui::PopID();
-      continue;
-    }
-    const auto& property = std::get<gui_properties::PropertyDisplay>(child.node);
-    ImGui::PushID(property.id.empty() ? "(unknown)" : property.id.c_str());
-    drawPropertyRow(ui, facetName, model, property, capturing, columns);
-    ImGui::PopID();
-  }
-}
-
-void GuiApp::drawPropertyRow(SessionUi& ui, const std::string& facetName, gui_properties::FacetPropertiesModel& model,
-                             const gui_properties::PropertyDisplay& property, bool capturing,
-                             gui_format::PropertyTreeColumns columns) {
-  using gui_properties::PropertyKind;
-  const bool lockedByCapture = capturing && !property.changeableDuringCapture && !property.id.empty();
-  const bool sendAtOnce = gui_properties::isGeneratorFacet(facetName) || (capturing && property.changeableDuringCapture);
-  std::string help = property.help;
-  if (lockedByCapture) {
-    if (!help.empty()) {
-      help += "\n";
-    }
-    help += tr("Fixed while device captures");
-  }
-  const bool stateUnknown = model.isStateUnknown(property.id);
-  if (stateUnknown) {
-    if (!help.empty()) {
-      help += "\n";
-    }
-    help += tr("State unknown: switching off failed when device was opened. Click switches it off.");
-  }
-  propertyRowLabel(property.label.c_str(), columns, help.empty() ? nullptr : help.c_str());
-
-  if (property.id.empty()) {
-    ImGui::BeginDisabled();
-    ImGui::TextUnformatted("-");
-    ImGui::EndDisabled();
-    return;
-  }
-
-  const std::string numberKey = std::format("{}/{}", facetName, property.id);
-  const bool isNumber = property.kind == PropertyKind::Integer || property.kind == PropertyKind::Decimal;
-  ImGui::BeginDisabled(lockedByCapture);
-  switch (property.kind) {
-  case PropertyKind::Integer:
-  case PropertyKind::Decimal: {
-    const auto take = [&](std::string_view typed) {
-      return model.setText(property.id, typed, capturing).transform([&] {
-        const gui_properties::PropertyValue* value = model.valueOf(property.id);
-        if (sendAtOnce && value != nullptr) sendProperty(ui, facetName, *value);
-      });
-    };
-    ui.propertyNumbers[numberKey].draw("##val", model.textOf(property.id), errorTextColor(darkInUse()), take,
-                                       ImGuiInputTextFlags_None);
-    break;
-  }
-  case PropertyKind::Boolean: {
-    const gui_properties::PropertyValue* value = model.valueOf(property.id);
-    const bool clickSwitchesOff =
-      stateUnknown ||
-      ((value != nullptr) && std::holds_alternative<bool>(value->value) && std::get<bool>(value->value));
-    bool checked = clickSwitchesOff;
-    ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, stateUnknown);
-    const bool clicked = ImGui::Checkbox("##val", &checked);
-    ImGui::PopItemFlag();
-    if (clicked) {
-      const auto generator =
-        std::find_if(ui.generatorSwitchOff.begin(), ui.generatorSwitchOff.end(),
-                     [&](const gui_properties::GeneratorSwitchOff& g) { return g.facet == facetName; });
-      if (!checked && generator != ui.generatorSwitchOff.end()) {
-        auto stops = gui_properties::switchOutputOff(*generator, model, property.id, capturing);
-        if (!stops) {
-          propertyRefused(ui, facetName, property.label, stops.error());
-        } else if (const gui_properties::PropertyValue* sent = model.valueOf(property.id)) {
-          changeGenerator(ui, facetName, property.label, std::move(*stops), std::vector{*sent});
-        }
-      } else if (model.setBoolean(property.id, checked, capturing).has_value() && sendAtOnce) {
-        if (const gui_properties::PropertyValue* sent = model.valueOf(property.id)) {
-          sendProperty(ui, facetName, *sent);
-        }
-      }
-    }
-    break;
-  }
-  case PropertyKind::Enumeration: {
-    std::vector<std::string> choiceTexts;
-    choiceTexts.reserve(property.choices.size());
-    for (const gui_properties::EnumerationChoice& choice : property.choices) {
-      choiceTexts.push_back(choice.text);
-    }
-    int index = 0;
-    if (const gui_properties::PropertyValue* value = model.valueOf(property.id)) {
-      if (const auto* enumIndex = std::get_if<bitoscope::ipc::props::EnumIndex>(&value->value)) {
-        index = static_cast<int>(enumIndex->index);
-      }
-    }
-    if (comboOf("##val", index, choiceTexts)) {
-      auto set = model.setChoice(property.id, static_cast<std::uint32_t>(index), capturing);
-      if (set.has_value() && sendAtOnce) {
-        if (const gui_properties::PropertyValue* sent = model.valueOf(property.id)) {
-          sendProperty(ui, facetName, *sent);
-        }
-      }
-    }
-    break;
-  }
-  case PropertyKind::Unknown:
-    ImGui::TextUnformatted(tr("(unsupported type)"));
-    break;
-  }
-  ImGui::EndDisabled();
-
-  fieldRefusal(isNumber ? ui.propertyNumbers[numberKey].refusal() : model.errorFor(property.id).value_or(std::string()),
-               darkInUse());
-  if (property.kind != PropertyKind::Unknown && model.isChangedFromDefault(property.id)) {
-    ImGui::SameLine();
-    ImGui::BeginDisabled(lockedByCapture);
-    const bool resetClicked = ImGui::SmallButton(tr("Reset"));
-    ImGui::EndDisabled();
-    if (resetClicked) {
-      const auto generator =
-        std::find_if(ui.generatorSwitchOff.begin(), ui.generatorSwitchOff.end(),
-                     [&](const gui_properties::GeneratorSwitchOff& g) { return g.facet == facetName; });
-      gui_properties::StopOutputs stops;
-      if (generator != ui.generatorSwitchOff.end()) {
-        auto reset = gui_properties::resetOutput(*generator, model, property.id, capturing);
-        if (!reset) {
-          propertyRefused(ui, facetName, property.label, reset.error());
-          return;
-        }
-        stops = std::move(*reset);
-      } else {
-        model.resetToDefault(property.id);
-      }
-      ui.propertyNumbers.erase(numberKey);
-      if (const gui_properties::PropertyValue* value = model.valueOf(property.id); value != nullptr && sendAtOnce) {
-        changeGenerator(ui, facetName, property.label, std::move(stops), std::vector{*value});
-      }
-    }
-  }
+  ui.deviceProperties.draw({runsOrRepeats(ui), sessions_.deviceCaptures(id)});
 }
 
 void GuiApp::drawChannelSelector(SessionUi& ui, std::vector<bool>& selected,
@@ -1559,9 +999,9 @@ void GuiApp::drawChannelGrid(const char* id, const SessionUi& ui, std::vector<bo
                              float numberSize) {
   namespace wv = waveform_view;
   namespace gc = gui_capture;
-  const bool dark = darkInUse();
+  const bool dark = look_.dark();
   const float rounding = std::round((std::min)(grid.tileWidth, grid.tileHeight) * 0.3f);
-  const float outline = (std::max)(1.0f, std::round(uiScale()));
+  const float outline = (std::max)(1.0f, std::round(look_.scale()));
   ImDrawList* draw = ImGui::GetWindowDrawList();
   const ImVec2 origin = ImGui::GetCursorScreenPos();
   ImGui::InvisibleButton(id, ImVec2((std::max)(1.0f, grid.width), (std::max)(1.0f, grid.height)));
@@ -1672,7 +1112,7 @@ void GuiApp::drawChannelPresets(const SessionUi& ui, std::vector<bool>& selected
         ImGui::SameLine();
       }
       ImGui::BeginDisabled(!enabled[i]);
-      pressed[i] = iconButton(ids[i], icons[i], std::format("{}\n{}", names[i], details[i]).c_str());
+      pressed[i] = look_.iconButton(ids[i], icons[i], std::format("{}\n{}", names[i], details[i]).c_str());
       ImGui::EndDisabled();
     }
   } else {
@@ -1721,18 +1161,14 @@ void GuiApp::nextToolbarGroup(float width) {
   }
 }
 
-float GuiApp::iconButtonWidth() const {
-  return static_cast<float>(iconPixelSize()) + ImGui::GetStyle().FramePadding.x * 2.0f;
-}
-
 gui_format::ChannelGridSpec GuiApp::toolbarChannelSpec(std::size_t channels, std::size_t perRow) const {
   const float em = ImGui::GetFontSize();
-  const float height = static_cast<float>(iconPixelSize()) + ImGui::GetStyle().FramePadding.y * 2.0f;
+  const float height = static_cast<float>(look_.iconPixels()) + ImGui::GetStyle().FramePadding.y * 2.0f;
   const std::size_t rows = (channels + perRow - 1) / perRow;
   gui_format::ChannelGridSpec spec;
   spec.perRow = perRow;
   spec.groupLength = kToolbarChannelGroup;
-  spec.gapX = (std::max)(1.0f, std::round(uiScale() * 2.0f));
+  spec.gapX = (std::max)(1.0f, std::round(look_.scale() * 2.0f));
   spec.gapY = spec.gapX;
   spec.groupGap = (std::max)(spec.gapX + 1.0f, std::round(em * 0.25f));
   spec.tileWidth = std::round(em * 1.1f);
@@ -1744,7 +1180,7 @@ gui_format::ChannelGridSpec GuiApp::toolbarChannelSpec(std::size_t channels, std
 
 float GuiApp::toolbarChannelGroupWidth(std::size_t channels, std::size_t perRow) const {
   const ImGuiStyle& style = ImGui::GetStyle();
-  const float presetsWidth = style.ItemSpacing.x + iconButtonWidth() * 4.0f + style.ItemSpacing.x * 3.0f;
+  const float presetsWidth = style.ItemSpacing.x + look_.iconButtonWidth() * 4.0f + style.ItemSpacing.x * 3.0f;
   return gui_format::channelGrid(channels, toolbarChannelSpec(channels, perRow)).width + presetsWidth;
 }
 
@@ -1760,567 +1196,16 @@ void GuiApp::drawToolbarChannels(SessionUi& ui, std::vector<bool>& selected,
   drawChannelPresets(ui, selected, entryChannel, ChannelPresetLook::Icons);
 }
 
-void GuiApp::openNewSessionWizard() {
-  for (const std::string& driver : router_.catalog().driversToRelist()) {
-    router_.relisting(driver);
-    if (deviceWorker_) {
-      deviceWorker_->relist(driver);
-    }
-  }
-  std::vector<std::string> ports = platform_.serialPorts();
-  logger_.logf(log::LogLevel::info, "gui", "New-session wizard opened; {} driver(s) found",
-               router_.catalog().drivers().size());
-  wizard_.emplace(Wizard{
-    gui_wizard::NewSessionWizard(router_.wizardDrivers(), std::move(ports)),
-    {},
-    {},
-    false,
-    router_.catalog().driversKnown()});
-}
-
-void GuiApp::createSession(const gui_wizard::NewDevice& device) {
-  const auto& drivers = router_.catalog().drivers();
-  if (device.search != gui_wizard::DeviceSearch::DeviceList || device.driver >= drivers.size()) {
-    return;
-  }
-  const std::string driver = drivers[device.driver].name;
-  const ipc::DeviceInfo* info = router_.catalog().find(driver, device.deviceId);
-  if (info == nullptr) {
-    tell(tr("New session"), trf("Device {} is gone: it was unplugged", device.deviceId));
-    return;
-  }
-  createSessionFor(driver, *info);
-}
-
 void GuiApp::createSessionFor(const std::string& driver, const ipc::DeviceInfo& device) {
   const gui_session::SessionId id =
     sessions_.add([](std::uint64_t n) { return trf("Session {}", n); });
   const std::string label =
-    gui_devices::deviceLabel(gui_devices::shownDriverName(router_.catalog(), driver), device);
-  sessionUi_[id].device = label;
+    gui_devices::deviceLabel(gui_devices::shownDriverName(devices_.catalog(), driver), device);
+  uiOf(id).device = label;
   logger_.logf(log::LogLevel::info, "gui", "New session: {}, device {}", sessions_.find(id)->name,
                label);
-  applyRouterOutput(router_.bindSession(id, driver, device));
-}
-
-bool GuiApp::drawNewSessionWizard() {
-  if (!wizard_) {
-    return false;
-  }
-  const std::string title = withId(tr("New session"), kWizardId);
-  if (!ImGui::IsPopupOpen(title.c_str())) {
-    ImGui::OpenPopup(title.c_str());
-  }
-  const float em = ImGui::GetFontSize();
-  ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing,
-                          ImVec2(0.5f, 0.5f));
-  ImGui::SetNextWindowSize(ImVec2(em * 36.0f, em * 24.0f), ImGuiCond_Appearing);
-  const ImGuiWindowFlags flags =
-    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-  if (!ImGui::BeginPopupModal(title.c_str(), nullptr, flags)) {
-    return true;
-  }
-  Wizard& wizard = *wizard_;
-  const gui_devices::DeviceCatalog& catalog = router_.catalog();
-  if (!wizard.driversKnown && catalog.driversKnown()) {
-    wizard.state = gui_wizard::NewSessionWizard(router_.wizardDrivers(), platform_.serialPorts());
-    wizard.driversKnown = true;
-  }
-  gui_wizard::NewSessionWizard& state = wizard.state;
-  const std::vector<gui_wizard::WizardDriver> now = router_.wizardDrivers();
-  for (std::size_t i = 0; i < now.size(); ++i) {
-    if (state.devices(i) != now[i].devices || state.unavailable(i) != now[i].unavailable) {
-      state.setDevices(i, now[i].devices, now[i].unavailable);
-    }
-  }
-  const auto& drivers = catalog.drivers();
-  const bool onDriverPage = state.page() == gui_wizard::WizardPage::Driver;
-
-  if (onDriverPage) {
-    ImGui::TextUnformatted(tr("Step 1 of 2: Choose driver"));
-  } else {
-    const std::size_t driver = state.driver().value_or(0);
-    ImGui::TextUnformatted(
-      trf("Step 2 of 2: Choose device - {}", driver < drivers.size() ? drivers[driver].shownName() : "")
-        .c_str());
-  }
-  ImGui::Separator();
-
-  const float footer = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
-  bool advance = false;
-  bool close = false;
-  if (ImGui::BeginChild("page", ImVec2(0, -footer))) {
-    if (onDriverPage) {
-      if (!catalog.driversKnown()) {
-        ImGui::TextDisabled("%s", tr("Looking for drivers..."));
-      } else if (drivers.empty()) {
-        ImGui::TextWrapped("%s", trf("No driver found in {}. Drivers are plugins in "
-                                     "drivers folder beside bitoscope_gui.",
-                                     display_text::pathText(catalog.directory()))
-                                   .c_str());
-      }
-      for (std::size_t i = 0; i < drivers.size() && i < now.size(); ++i) {
-        ImGui::PushID(static_cast<int>(i));
-        if (ImGui::Selectable(drivers[i].shownName().c_str(), state.driver() == i,
-                              ImGuiSelectableFlags_AllowDoubleClick)) {
-          if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-            state.activateListItem(i);
-          } else {
-            state.selectDriver(i);
-          }
-        }
-        ImGui::Indent();
-        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-        ImGui::TextWrapped("%s", driverStatus(drivers[i]).c_str());
-        ImGui::PopStyleColor();
-        const gui_devices::DriverWatchMark watch = gui_devices::driverWatchMark(drivers[i]);
-        if (watch.mark == gui_devices::WatchMark::NotWatched) {
-          ImGui::PushStyleColor(ImGuiCol_Text, errorTextColor(darkInUse()));
-          ImGui::TextWrapped("%s", tr("Not watched: devices plugged in or out go unnoticed"));
-          ImGui::PopStyleColor();
-          if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
-            const std::string again = tr("Devices are looked for again each time this wizard opens");
-            ImGui::SetTooltip("%s", watch.reason.empty()
-                                      ? again.c_str()
-                                      : std::format("{}\n{}", trf("Device watch stopped: {}", watch.reason),
-                                                    again).c_str());
-          }
-        }
-        ImGui::Unindent();
-        ImGui::Spacing();
-        ImGui::PopID();
-      }
-    } else if (drawWizardDevicePage(wizard)) {
-      close = true;
-    }
-  }
-  ImGui::EndChild();
-  ImGui::Separator();
-
-  const ImGuiStyle& style = ImGui::GetStyle();
-  const char* back = tr("< Back");
-  const char* next = tr("Next >");
-  const char* create = tr("Create");
-  const char* cancel = tr("Cancel");
-  float width = style.ItemSpacing.x * 3;
-  for (const char* label : {back, next, create, cancel}) {
-    width += ImGui::CalcTextSize(label).x + style.FramePadding.x * 2;
-  }
-  const float room = ImGui::GetContentRegionAvail().x;
-  if (room > width) {
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + room - width);
-  }
-  ImGui::BeginDisabled(!state.canGoBack());
-  if (ImGui::Button(back)) {
-    state.back();
-  }
-  ImGui::EndDisabled();
-  ImGui::SameLine();
-  ImGui::BeginDisabled(!state.canGoNext());
-  if (ImGui::Button(next)) {
-    advance = true;
-  }
-  ImGui::EndDisabled();
-  ImGui::SameLine();
-  ImGui::BeginDisabled(!state.canCreate());
-  if (ImGui::Button(create)) {
-    if (const auto device = state.create()) {
-      createSession(*device);
-      close = true;
-    }
-  }
-  ImGui::EndDisabled();
-  ImGui::SameLine();
-  const bool escape =
-    ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !wizard.popupAbove &&
-    !ImGui::IsAnyItemActive() &&
-    ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows | ImGuiFocusedFlags_NoPopupHierarchy);
-  if (ImGui::Button(cancel) || escape) {
-    logger_.log(log::LogLevel::info, "gui", "New-session wizard cancelled");
-    close = true;
-  }
-  if (advance) {
-    state.next();
-  }
-  drawQuestions();
-  wizard.popupAbove = ImGui::GetCurrentContext()->OpenPopupStack.Size > 1;
-  if (close) {
-    ImGui::CloseCurrentPopup();
-    wizard_.reset();
-  }
-  ImGui::EndPopup();
-  return true;
-}
-
-bool GuiApp::drawWizardDevicePage(Wizard& wizard) {
-  gui_wizard::NewSessionWizard& state = wizard.state;
-  const float em = ImGui::GetFontSize();
-  const float labelColumn = em * 7.0f;
-  const float fieldWidth = em * 12.0f;
-  bool created = false;
-  switch (*state.search()) {
-  case gui_wizard::DeviceSearch::DeviceList: {
-    const auto& drivers = router_.catalog().drivers();
-    const std::size_t index = state.driver().value_or(0);
-    if (index >= drivers.size()) {
-      break;
-    }
-    const gui_devices::DriverEntry& entry = drivers[index];
-    for (std::size_t i = 0; i < entry.devices.size(); ++i) {
-      ImGui::PushID(static_cast<int>(i));
-      const gui_devices::PickerRow row = gui_devices::pickerRow(router_, entry.name, entry.devices[i]);
-      std::string rowText = row.genericName ? trf("{} (generic name)", row.label) : row.label;
-      if (!row.selectable) {
-        const std::string why = reasonWordsText(row.reason);
-        rowText = why.empty() ? rowText : trf("{} - {}", rowText, why);
-      }
-      const bool clicked = ImGui::Selectable(
-        rowText.c_str(), state.listedDevice() == i,
-        ImGuiSelectableFlags_AllowDoubleClick | (row.selectable ? 0 : ImGuiSelectableFlags_Disabled));
-      const std::string versionLine = driverVersionLine(
-        entry.shownName(), gui_devices::pickerDriverVersion(router_, entry.name, entry.devices[i]));
-      if (!row.selectable) {
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_ForTooltip)) {
-          const std::string why = reasonWithDetail(row.reason, row.detail);
-          ImGui::SetTooltip("%s", (why.empty() ? versionLine : std::format("{}\n{}", why, versionLine)).c_str());
-        }
-      } else {
-        tooltip(versionLine.c_str());
-      }
-      if (clicked) {
-        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-          if (const auto device = state.activateListItem(i)) {
-            createSession(*device);
-            created = true;
-          }
-        } else {
-          state.selectListedDevice(i);
-        }
-      }
-      ImGui::PopID();
-    }
-    ImGui::Spacing();
-    if (entry.devices.empty()) {
-      ImGui::TextDisabled("%s", driverStatus(entry).c_str());
-    }
-    break;
-  }
-  case gui_wizard::DeviceSearch::SerialPort: {
-    const std::vector<std::string>& ports = state.serialPorts();
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(tr("Serial port"));
-    ImGui::SameLine(labelColumn);
-    if (ports.empty()) {
-      ImGui::TextDisabled("%s", tr("No serial port was found on this computer."));
-    } else {
-      const char* preview =
-        state.serialPort() ? ports[*state.serialPort()].c_str() : tr("Choose port");
-      ImGui::SetNextItemWidth(fieldWidth);
-      if (ImGui::BeginCombo("##port", preview)) {
-        for (std::size_t i = 0; i < ports.size(); ++i) {
-          if (ImGui::Selectable(ports[i].c_str(), state.serialPort() == i)) {
-            state.selectSerialPort(i);
-          }
-        }
-        ImGui::EndCombo();
-      }
-    }
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(tr("Baud rate"));
-    ImGui::SameLine(labelColumn);
-    ImGui::SetNextItemWidth(fieldWidth);
-    if (ImGui::BeginCombo("##baud", baudRateText(state.baudRate()).c_str())) {
-      for (const std::uint32_t rate : gui_wizard::kBaudRates) {
-        if (ImGui::Selectable(baudRateText(rate).c_str(), state.baudRate() == rate)) {
-          state.selectBaudRate(rate);
-        }
-      }
-      ImGui::EndCombo();
-    }
-    break;
-  }
-  case gui_wizard::DeviceSearch::Network: {
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(tr("IP address"));
-    ImGui::SameLine(labelColumn);
-    ImGui::SetNextItemWidth(fieldWidth);
-    if (ImGui::InputTextWithHint("##address", "192.168.1.20", wizard.address.data(),
-                                 wizard.address.size())) {
-      state.setAddressText(wizard.address.data());
-    }
-    if (state.addressProblem() == gui_wizard::AddressProblem::Invalid) {
-      ImGui::SameLine();
-      ImGui::PushStyleColor(ImGuiCol_Text, errorTextColor(darkInUse()));
-      ImGui::TextUnformatted(tr("Not IPv4 address"));
-      ImGui::PopStyleColor();
-    }
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(tr("Port"));
-    ImGui::SameLine(labelColumn);
-    ImGui::SetNextItemWidth(fieldWidth);
-    if (ImGui::InputTextWithHint("##port", "5555", wizard.port.data(), wizard.port.size())) {
-      state.setPortText(wizard.port.data());
-    }
-    if (const auto problem = state.portProblem();
-        problem && *problem != gui_wizard::PortProblem::Empty) {
-      ImGui::SameLine();
-      ImGui::PushStyleColor(ImGuiCol_Text, errorTextColor(darkInUse()));
-      ImGui::TextUnformatted(*problem == gui_wizard::PortProblem::OutOfRange
-                               ? tr("Port is 1 to 65535")
-                               : tr("Digits only, without leading zero"));
-      ImGui::PopStyleColor();
-    }
-    break;
-  }
-  case gui_wizard::DeviceSearch::SingleDevice:
-    ImGui::TextWrapped("%s", tr("This driver has one virtual device. Nothing to set up: "
-                                "Create makes session."));
-    ImGui::BulletText("%s", tr("Demo device"));
-    break;
-  }
-  return created;
-}
-
-void GuiApp::drawLog() {
-  if (!ImGui::Begin(withId(tr("Log"), kLogId).c_str(), &prefs_.toolPanels.logOpen)) {
-    logJustShown_ = true;
-    ImGui::End();
-    return;
-  }
-  const bool justShown = logJustShown_ || ImGui::IsWindowAppearing();
-  logJustShown_ = false;
-  static constexpr std::array<log::LogLevel, 4> kLevels{
-    log::LogLevel::debug, log::LogLevel::info, log::LogLevel::warning, log::LogLevel::error};
-  std::vector<std::string> levels;
-  for (log::LogLevel level : kLevels) {
-    levels.emplace_back(levelLabel(level));
-  }
-  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.0f);
-  comboOf(withId(tr("Level"), "level").c_str(), logMinimumLevel_, levels);
-  ImGui::SameLine();
-  ImGui::Checkbox(tr("Auto-scroll"), &logAutoScroll_);
-  const log::LogLevel minimum = kLevels[static_cast<std::size_t>(logMinimumLevel_)];
-  ImGui::SameLine();
-  ImGui::TextDisabled("%s", trfn("{} line shown", "{} lines shown",
-                                 logView_.shownCount(minimum),
-                                 logView_.shownCount(minimum))
-                              .c_str());
-  if (logView_.missed() != 0) {
-    ImGui::SameLine();
-    ImGui::PushStyleColor(ImGuiCol_Text, errorTextColor(darkInUse()));
-    ImGui::TextUnformatted(trfn("missed {} line", "missed {} lines",
-                                logView_.missed(), logView_.missed())
-                             .c_str());
-    ImGui::PopStyleColor();
-  }
-
-  const ImGuiTableFlags flags = ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX |
-                                ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersOuter |
-                                ImGuiTableFlags_SizingFixedFit;
-  const ImGuiID menuThatTableDoesNotClose = ImGui::GetID("log menu");
-  bool copy = false;
-  std::vector<const log::LogRecord*> shown;
-  std::vector<ImGuiID> shownIds;
-  if (ImGui::BeginTable("lines", 4, flags)) {
-    ImGui::TableSetupScrollFreeze(0, 0);
-    ImGui::TableSetupColumn("time");
-    ImGui::TableSetupColumn("level");
-    ImGui::TableSetupColumn("source");
-    ImGui::TableSetupColumn("message");
-    std::uint64_t number = logView_.firstNumber();
-    for (const log::LogRecord& record : logView_.records()) {
-      if (log::LogView::shown(record, minimum)) {
-        shown.push_back(&record);
-        shownIds.push_back(static_cast<ImGuiID>(number));
-      }
-      ++number;
-    }
-    logSelection_.UserData = &shownIds;
-    logSelection_.AdapterIndexToStorageId = [](ImGuiSelectionBasicStorage* self, int index) {
-      return (*static_cast<const std::vector<ImGuiID>*>(self->UserData))[static_cast<std::size_t>(index)];
-    };
-    const ImGuiMultiSelectFlags selectFlags = ImGuiMultiSelectFlags_ClearOnEscape |
-                                              ImGuiMultiSelectFlags_ClearOnClickVoid |
-                                              ImGuiMultiSelectFlags_BoxSelect1d;
-    ImGuiMultiSelectIO* selectIo =
-      ImGui::BeginMultiSelect(selectFlags, logSelection_.Size, static_cast<int>(shown.size()));
-    logSelection_.ApplyRequests(selectIo);
-    ImGuiListClipper clipper;
-    clipper.Begin(static_cast<int>(shown.size()));
-    if (selectIo->RangeSrcItem != -1) {
-      clipper.IncludeItemByIndex(static_cast<int>(selectIo->RangeSrcItem));
-    }
-    while (clipper.Step()) {
-      for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
-        const log::LogRecord& record = *shown[static_cast<std::size_t>(i)];
-        const bool problem =
-          record.level == log::LogLevel::error || record.level == log::LogLevel::warning;
-        if (problem) {
-          ImGui::PushStyleColor(ImGuiCol_Text, errorTextColor(darkInUse()));
-        }
-        ImGui::TableNextRow();
-        ImGui::TableNextColumn();
-        const ImGuiID id = shownIds[static_cast<std::size_t>(i)];
-        ImGui::PushID(static_cast<int>(id));
-        ImGui::SetNextItemSelectionUserData(i);
-        ImGui::Selectable(timeOfDay(record.timestamp).c_str(), logSelection_.Contains(id),
-                          ImGuiSelectableFlags_SpanAllColumns);
-        ImGui::PopID();
-        ImGui::TableNextColumn();
-        ImGui::TextUnformatted(levelLabel(record.level));
-        ImGui::TableNextColumn();
-        ImGui::TextUnformatted(record.source.c_str());
-        ImGui::TableNextColumn();
-        ImGui::TextUnformatted(record.message.c_str());
-        if (problem) {
-          ImGui::PopStyleColor();
-        }
-      }
-    }
-    if (gui_format::logShouldScrollToNewest(logAutoScroll_, logGrew_, justShown)) {
-      ImGui::SetScrollHereY(1.0f);
-    }
-    selectIo = ImGui::EndMultiSelect();
-    logSelection_.ApplyRequests(selectIo);
-    copy = ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_C);
-    if (ImGui::IsWindowHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
-      ImGui::OpenPopup(menuThatTableDoesNotClose);
-    }
-    ImGui::EndTable();
-  }
-  if (ImGui::BeginPopup("log menu")) {
-    copy |= ImGui::MenuItem(tr("Copy"), ImGui::GetKeyChordName(ImGuiMod_Ctrl | ImGuiKey_C), false,
-                            logSelection_.Size > 0);
-    if (ImGui::MenuItem(tr("Select all"), ImGui::GetKeyChordName(ImGuiMod_Ctrl | ImGuiKey_A), false,
-                        !shownIds.empty())) {
-      for (ImGuiID id : shownIds) {
-        logSelection_.SetItemSelected(id, true);
-      }
-    }
-    ImGui::EndPopup();
-  }
-  if (copy && logSelection_.Size > 0) {
-    ImGui::SetClipboardText(selectedLogText(shown, shownIds, logSelection_).c_str());
-  }
-  ImGui::End();
-}
-
-bool GuiApp::drawAbout() {
-  const ImVec2 centre = ImGui::GetMainViewport()->GetCenter();
-  ImGui::SetNextWindowPos(centre, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-  const ImGuiWindowFlags flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings;
-  const std::string title = withId(tr("About bitoscope"), "about");
-  const bool open = gui_popup::beginModal("about", title.c_str(), &showAbout_, flags);
-  if (open) {
-    ImGui::PushFont(nullptr, kFontSizeBase * 1.6f);
-    ImGui::TextUnformatted("bitoscope");
-    ImGui::PopFont();
-    ImGui::TextUnformatted(trf("Version {}", gui_format::currentVersionString()).c_str());
-    ImGui::TextUnformatted(tr("Logic analyzer software: capture, view and save logic signals."));
-    ImGui::Spacing();
-    ImGui::SeparatorText(tr("Drivers"));
-    if (!router_.catalog().driversKnown()) {
-      ImGui::TextDisabled("%s", tr("Looking for drivers..."));
-    } else if (router_.catalog().drivers().empty()) {
-      ImGui::TextDisabled("%s", tr("No driver found"));
-    }
-    for (const gui_devices::DriverVersionRow& row : gui_devices::driverVersionRows(router_.catalog())) {
-      versionRow(row.name, row.version);
-    }
-    ImGui::SeparatorText(tr("Decoder plugins"));
-    if (!decoders_->complete) {
-      ImGui::TextDisabled("%s", tr("Decoders are starting"));
-    } else if (decoders_->plugins.empty()) {
-      ImGui::TextDisabled("%s", tr("No decoder plugin found"));
-    }
-    for (const gui_decode::DecoderPluginVersionRow& plugin : decoders_->plugins) {
-      versionRow(plugin.plugin, plugin.version);
-      ImGui::Indent();
-      for (const gui_decode::DecoderVersionRow& decoder : plugin.decoders) {
-        versionRow(decoder.decoder, decoder.version);
-      }
-      ImGui::Unindent();
-    }
-    ImGui::Spacing();
-    ImGui::SeparatorText(tr("Third-party software"));
-    const auto entry = [](const char* name, const char* license, const char* notice) {
-      ImGui::BulletText("%s", name);
-      ImGui::Indent();
-      ImGui::TextDisabled("%s", license);
-      ImGui::TextUnformatted(notice);
-      ImGui::Unindent();
-    };
-    entry("Dear ImGui", "MIT License", "Copyright (c) 2014-2026 Omar Cornut");
-    entry("plutovg", "MIT License", "Copyright (c) 2020-2026 Samuel Ugochukwu");
-    entry("plutosvg", "MIT License", "Copyright (c) 2020-2026 Samuel Ugochukwu");
-    entry("nlohmann/json", "MIT License", "Copyright (c) 2013-2025 Niels Lohmann");
-    entry("Cap'n Proto", "MIT License",
-          "Copyright (c) 2013-2017 Sandstorm Development Group, Inc.; Cloudflare, Inc.; "
-          "and other contributors");
-    entry("HDF5", "BSD 3-Clause License",
-          "Copyright 2006 by The HDF Group. "
-          "Copyright 1998-2006 by The Board of Trustees of the University of Illinois.");
-    entry("zlib", "zlib License", "Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler");
-    entry("LZ4", "BSD 2-Clause License", "Copyright (c) 2011-2020, Yann Collet");
-    entry("Zstandard", "BSD 3-Clause License", "Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.");
-    entry("LuaJIT", "MIT License",
-          "Copyright (C) 2005-2026 Mike Pall. "
-          "Includes code from Lua 5.1/5.2, Copyright (C) 1994-2012 Lua.org, PUC-Rio.");
-    entry("GLFW (Linux)", "zlib License",
-          "Copyright (c) 2002-2006 Marcus Geelnard, Copyright (c) 2006-2019 Camilla L\xC3\xB6" "wy");
-    entry("Google Sans Flex", "SIL Open Font License 1.1",
-          "Copyright 2022 The Google Sans Flex Project Authors "
-          "(github.com/googlefonts/googlesans-flex)");
-    entry("FreeType (in plutovg)", "FreeType License",
-          "Portions of this software are copyright (c) 1996-2020 The FreeType Project "
-          "(www.freetype.org). All rights reserved.");
-    ImGui::Spacing();
-    ImGui::TextDisabled("%s", trf("Dear ImGui {}", ImGui::GetVersion()).c_str());
-    drawQuestions();
-    ImGui::EndPopup();
-  }
-  return open;
-}
-
-bool GuiApp::drawKeyboardShortcuts() {
-  const ImVec2 centre = ImGui::GetMainViewport()->GetCenter();
-  ImGui::SetNextWindowPos(centre, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-  const ImGuiWindowFlags flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings;
-  const std::string title = withId(tr("Keyboard shortcuts"), "keyboard_shortcuts");
-  const bool open = gui_popup::beginModal("keyboard_shortcuts", title.c_str(), &showKeyboardShortcuts_, flags);
-  if (open) {
-    if (ImGui::BeginTable("shortcuts", 2, ImGuiTableFlags_SizingFixedFit)) {
-      ImGui::TableSetupColumn(tr("Shortcut"));
-      ImGui::TableSetupColumn(tr("Action"));
-      ImGui::TableHeadersRow();
-      const std::array<ShortcutRow, 13> rows{{
-        {"F11", tr("Full screen")},
-        {"Ctrl+F", tr("Find bytes")},
-        {"F3", tr("Next match")},
-        {"Shift+F3", tr("Previous match")},
-        {"F4", tr("Next trigger match")},
-        {"Shift+F4", tr("Previous trigger match")},
-        {"Ctrl+=", tr("Zoom in")},
-        {"Ctrl+-", tr("Zoom out")},
-        {"Ctrl+NumPad0", tr("Reset zoom")},
-        {"Delete", tr("Delete selected marker or trigger step")},
-        {"Ctrl+Up, Ctrl+Down", tr("Move selected trigger step")},
-        {"Ctrl+Left, Ctrl+Right", tr("Move trigger step in its timing diagram")},
-        {"Escape", tr("Clear selected marker")},
-      }};
-      for (const ShortcutRow& row : rows) {
-        ImGui::TableNextRow();
-        ImGui::TableNextColumn();
-        ImGui::TextUnformatted(row.shortcut);
-        ImGui::TableNextColumn();
-        ImGui::TextUnformatted(row.action);
-      }
-      ImGui::EndTable();
-    }
-    drawQuestions();
-    ImGui::EndPopup();
-  }
-  return open;
+  devices_.bind(id, driver, device);
+  followNamesOfDevices();
 }
 
 }

@@ -10,6 +10,7 @@
 #include "device_properties.h"
 #include "ipc_la_acquisition.h"
 #include "numbers_as_text.h"
+#include "property_text.h"
 #include "rate_ceiling.h"
 
 namespace bitoscope::cli {
@@ -28,7 +29,7 @@ const std::vector<ipc::props::PropertyNode>& analyzerTree(const host::pipe::Driv
 
 std::expected<std::vector<ipc::props::PropertyValue>, std::string> readAnalyzerSettings(
     const std::map<std::string, std::string>& settings, const host::pipe::DriverDevice& session) {
-  auto values = device_properties::readSettings(analyzerTree(session), settings);
+  auto values = property_text::readSettings(analyzerTree(session), settings);
   if (!values) {
     return std::unexpected(std::format("settings for '{}' were refused - nothing was started: {}",
                                        session.driver_device_id, values.error()));
@@ -43,7 +44,7 @@ std::string describeAnalyzerSettings(const std::vector<ipc::props::PropertyValue
   for (const ipc::props::PropertyValue& value : values) {
     std::string text = "?";
     if (const auto* property = device_properties::findProperty(tree, value.id)) {
-      if (auto formatted = device_properties::formatValue(*property, value)) text = std::move(*formatted);
+      if (auto formatted = property_text::formatValue(*property, value)) text = std::move(*formatted);
     }
     line += std::format("{}{}={}", line.empty() ? "" : " ", value.id, text);
   }

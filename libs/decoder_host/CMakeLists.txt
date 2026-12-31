@@ -28,8 +28,6 @@ add_library(bitoscope_decoder_host STATIC
 
 target_include_directories(bitoscope_decoder_host PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/libs/core
-    ${CMAKE_SOURCE_DIR}/libs/sample_chunks
 )
 
 find_package(Threads REQUIRED)
@@ -39,6 +37,7 @@ target_link_libraries(bitoscope_decoder_host
         bitoscope_decoder_ipc
         bitoscope_decode_ring_producer
         bitoscope_bulk_ring
+        bitoscope_ring_creation
         bitoscope_declared_decoder
         bitoscope_decode
         bitoscope_capture

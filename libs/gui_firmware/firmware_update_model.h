@@ -59,8 +59,6 @@ struct ModelView {
   bool inBootloader = false;
   std::string deviceModel;
   std::string chosenModel;
-  bool confirmUnknownFile = false;
-  bool confirmOtherModel = false;
   std::optional<ipc::firmware::Progress> progress;
   std::optional<ipc::firmware::Finished> finished;
   bool cancelNeedsConfirmation = false;
@@ -91,8 +89,6 @@ class FirmwareUpdateModel {
 
   void chooseFile(std::string path);
   void setChosenModel(std::string model);
-  void setConfirmUnknownFile(bool confirmed);
-  void setConfirmOtherModel(bool confirmed);
   void start();
   void cancel(bool confirm_cannot_capture);
   void startProgram();

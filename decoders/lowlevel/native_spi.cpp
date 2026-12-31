@@ -26,6 +26,7 @@ using plugin::ValueFormat;
 DecoderDeclaration NativeSpi::declaration() const {
   DecoderDeclaration d;
   d.name = "spi";
+  d.display = "SPI";
   d.version = "0.6.0";
   d.channels = {{.name = "clk", .description = "clock", .display = "CLK"},
                 {.name = "miso", .description = "master in, slave out", .optional = true, .display = "MISO"},
@@ -56,7 +57,7 @@ DecoderDeclaration NativeSpi::declaration() const {
       {.name = "bitorder",
        .description = "order of bits in word",
        .defaultValue = "msb-first",
-       .allowedValues = {"msb-first", "lsb-first"},
+       .allowedValues = {{"msb-first", "MSB first"}, {"lsb-first", "LSB first"}},
        .display = "Bit order"},
       {.name = "wordsize",
        .description = "bits per word",
@@ -127,11 +128,13 @@ DecoderDeclaration NativeSpi::declaration() const {
   d.outputs = {{.name = "mosi",
                 .description = "MOSI words, boundary at each CS release",
                 .widthOption = "wordsize",
-                .requiresChannel = "mosi"},
+                .requiresChannel = "mosi",
+                .display = "MOSI"},
                {.name = "miso",
                 .description = "MISO words, boundary at each CS release",
                 .widthOption = "wordsize",
-                .requiresChannel = "miso"},
+                .requiresChannel = "miso",
+                .display = "MISO"},
                {.name = "transfers",
                 .description = "CS-framed MOSI/MISO word pairs",
                 .type = StreamType::spiTransfers,

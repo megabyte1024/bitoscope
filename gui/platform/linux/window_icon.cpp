@@ -7,29 +7,24 @@
 #include <GLFW/glfw3.h>
 
 #include <app_icon.h>
+#include <whole_file.h>
 
 #include <cstdint>
 #include <format>
-#include <fstream>
-#include <iterator>
 #include <optional>
+#include <utility>
 
 namespace bitoscope::gui::linux_platform {
 
 namespace {
 
-std::optional<std::string> readFile(const std::filesystem::path& path, std::vector<std::string>& problems) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) {
-    problems.push_back(std::format("Application icon not loaded: cannot open {}", path.string()));
-    return std::nullopt;
+std::optional<std::string> readSvg(const std::filesystem::path& path, std::vector<std::string>& problems) {
+  auto svg = whole_file::wholeTextOrReason(path);
+  if (svg) {
+    return std::move(*svg);
   }
-  std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  if (in.bad()) {
-    problems.push_back(std::format("Application icon not loaded: cannot read {}", path.string()));
-    return std::nullopt;
-  }
-  return text;
+  problems.push_back(std::format("Application icon not loaded: {}", svg.error()));
+  return std::nullopt;
 }
 
 }
@@ -37,8 +32,8 @@ std::optional<std::string> readFile(const std::filesystem::path& path, std::vect
 std::vector<std::string> setX11WindowIcon(GLFWwindow* window, const std::filesystem::path& assetDir) {
   std::vector<std::string> problems;
   gui_icons::AppIconSvgs svgs;
-  svgs.full = readFile(assetDir / "app_icon.svg", problems);
-  svgs.small = readFile(assetDir / "app_icon_small.svg", problems);
+  svgs.full = readSvg(assetDir / "app_icon.svg", problems);
+  svgs.small = readSvg(assetDir / "app_icon_small.svg", problems);
   gui_icons::AppIconSet set = gui_icons::rasterizeAppIcons(svgs, gui_icons::kWindowIconSizes);
   problems.insert(problems.end(), set.problems.begin(), set.problems.end());
   if (set.images.empty()) {

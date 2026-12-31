@@ -14,6 +14,7 @@
 #include "cli_output_check.h"
 #include "cli_settings.h"
 #include "cli_units.h"
+#include "outcome_texts.h"
 #include "reached_text.h"
 #include "row_from_matches.h"
 
@@ -58,7 +59,7 @@ void report(std::ostream& out, const bitoscope::capture::CaptureSummary& summary
 void reportShort(std::ostream& out, const bitoscope::capture::CaptureSummary& summary,
                  const bitoscope::capture::CapturePlan& plan, const bitoscope::capture::CaptureSession& session) {
   namespace pd = bitoscope::capture::plan_detail;
-  out << acquisition::detail::describeEnd(bitoscope::capture::CaptureStatus::Full, 0, std::nullopt)
+  out << acquisition::describeEnd(bitoscope::capture::CaptureStatus::Full, 0, std::nullopt)
       << ": captured " << pd::withThousands(summary.stored_samples)
       << " of " << pd::withThousands(summary.requested_samples) << " samples ("
       << pd::formatDuration(summary.stored_samples, plan.sampleRateMilliHz()) << " of "

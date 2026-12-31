@@ -30,9 +30,9 @@
 #include <value_text.h>
 
 #include "drawn_parts.h"
-#include "theme.h"
 #include "tr.h"
 #include "trigger_drawing.h"
+#include "window_style.h"
 
 namespace bitoscope::gui {
 

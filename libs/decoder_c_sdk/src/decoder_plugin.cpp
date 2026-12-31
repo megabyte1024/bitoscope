@@ -21,7 +21,6 @@
 #include "declared_decoder.h"
 #include "decoder_model.h"
 #include "decoder_runtime.h"
-#include "display_text.h"
 #include "frame_output.h"
 #include "plugin_model.h"
 #include "plugin_version.h"
@@ -38,13 +37,6 @@ std::string text(const char* s) { return s != nullptr ? std::string(s) : std::st
 bool missing(const void* array, size_t count) { return count > 0 && array == nullptr; }
 
 std::string inQuotes(const std::string& s) { return std::format("\"{}\"", s); }
-
-std::string prose(const char* s) { return display_text::displayText(text(s)); }
-
-std::string displayOfItem(const char* given) {
-  const std::string text_ = text(given);
-  return text_.empty() ? text_ : display_text::displayName(text_);
-}
 
 std::optional<dec::StreamType> streamTypeOfC(int type) {
   switch (type) {
@@ -99,7 +91,7 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
   if (info.version.empty()) return refuse("no version: decoder declares it as X.Y.Z (\"1.0.0\")");
   if (auto parsed = ipc::parsePluginVersion(info.version); !parsed) return refuse(std::move(parsed.error()));
   info.allowsSharedChannels = d.allows_shared_channels != 0;
-  info.display = displayOfItem(d.display);
+  info.display = text(d.display);
 
   if (d.num_channels == 0 && d.num_inputs == 0) {
     return refuse("no channels or inputs: decoder reads at least one of them");
@@ -107,7 +99,7 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
   if (missing(d.channels, d.num_channels)) return refuse("channels missing");
   for (size_t i = 0; i < d.num_channels; ++i) {
     const bitoscope_decoder_channel& c = d.channels[i];
-    dec::ChannelSpec channel{text(c.name), prose(c.description), c.optional == 0, displayOfItem(c.display)};
+    dec::ChannelSpec channel{text(c.name), text(c.description), c.optional == 0, text(c.display)};
     if (channel.name.empty()) return refuse("channel needs name (user binds it by name)");
     for (const dec::ChannelSpec& other : info.channels) {
       if (other.name == channel.name) return refuse(std::format("channel {} is declared twice",
@@ -126,11 +118,11 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
     if (!type) {
       return refuse(std::format("input {} has stream type {}; it is {}", inQuotes(input.name), in.type, kStreamTypes));
     }
-    input.description = prose(in.description);
+    input.description = text(in.description);
     input.type = *type;
     input.width = in.width;
     input.required = in.optional == 0;
-    input.display = displayOfItem(in.display);
+    input.display = text(in.display);
     info.inputs.push_back(std::move(input));
   }
 
@@ -144,12 +136,12 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
     if (!type) {
       return refuse(std::format("output {} has stream type {}; it is {}", inQuotes(output.name), o.type, kStreamTypes));
     }
-    output.description = prose(o.description);
+    output.description = text(o.description);
     output.type = *type;
     output.width = o.width;
     output.widthOption = text(o.width_option);
     output.requiresChannel = text(o.requires_channel);
-    output.display = displayOfItem(o.display);
+    output.display = text(o.display);
     if (o.carries != nullptr) {
       if (*o.carries == '\0') return refuse(std::format("output {} carries protocol with no name",
                                                         inQuotes(output.name)));
@@ -179,8 +171,8 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
                                 name, o.type));
     }
     option.type = o.type == BITOSCOPE_OPTION_INTEGER ? dec::OptionType::integer : dec::OptionType::string;
-    option.description = prose(o.description);
-    option.display = displayOfItem(o.display);
+    option.description = text(o.description);
+    option.display = text(o.display);
     option.defaultValue = text(o.default_value);
     if (missing(o.allowed_values, o.num_allowed_values)) {
       return refuse(std::format("option {}'s allowed values missing", name));
@@ -188,7 +180,9 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
     if (missing(o.unsupported_values, o.num_unsupported_values)) {
       return refuse(std::format("option {}'s unsupported values missing", name));
     }
-    for (size_t k = 0; k < o.num_allowed_values; ++k) option.allowedValues.push_back(text(o.allowed_values[k]));
+    for (size_t k = 0; k < o.num_allowed_values; ++k) {
+      option.allowedValues.push_back({text(o.allowed_values[k].value), text(o.allowed_values[k].display)});
+    }
     for (size_t k = 0; k < o.num_unsupported_values; ++k) {
       option.unsupportedValues.push_back(text(o.unsupported_values[k]));
     }
@@ -198,17 +192,16 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
     if (o.has_min != 0 && o.has_max != 0 && o.min > o.max) {
       return refuse(std::format("option {}'s minimum {} is above its maximum {}", name, o.min, o.max));
     }
-    const auto listed = [&option](const std::vector<std::string>& values) {
-      return std::find(values.begin(), values.end(), option.defaultValue) != values.end();
-    };
-    if (!option.allowedValues.empty() && !listed(option.allowedValues)) {
+    if (!option.allowedValues.empty() &&
+        std::ranges::find(option.allowedValues, option.defaultValue, &dec::AllowedValue::value) ==
+            option.allowedValues.end()) {
       return refuse(std::format("option {}'s default {} is not one of its values", name,
                                 inQuotes(option.defaultValue)));
     }
     if (outsideLimits(o, option.defaultValue)) {
       return refuse(std::format("option {}'s default {} is outside its limits", name, option.defaultValue));
     }
-    if (listed(option.unsupportedValues)) {
+    if (std::ranges::find(option.unsupportedValues, option.defaultValue) != option.unsupportedValues.end()) {
       return refuse(std::format("option {}'s default {} is one of its unsupported values", name,
                                 inQuotes(option.defaultValue)));
     }
@@ -381,11 +374,13 @@ std::expected<dec::DecoderInfo, std::string> declarationOf(const bitoscope_decod
 
 namespace {
 
-int listAsDevice(bitoscope_list_decoders_fn list, void* user, bitoscope_devices& devices) {
-  if (list == nullptr) {
-    logLine(ipc::LogLevel::error, "bitoscope_run_decoder_plugin() was given no list function");
-    return BITOSCOPE_ERROR;
-  }
+struct ListedDecoders {
+  std::string pluginVersion;
+  bitoscope_devices devices;
+};
+
+std::expected<ListedDecoders, std::string> listAsDevice(bitoscope_list_decoders_fn list, void* user) {
+  if (list == nullptr) return std::unexpected(std::string("bitoscope_run_decoder_plugin() was given no list function"));
   bitoscope_decoders decoders;
   int result = BITOSCOPE_ERROR;
   try {
@@ -393,20 +388,17 @@ int listAsDevice(bitoscope_list_decoders_fn list, void* user, bitoscope_devices&
   } catch (...) {
     result = BITOSCOPE_ERROR;
   }
-  if (result != BITOSCOPE_OK) return result;
-  if (auto checked = checkPluginVersion(decoders.pluginVersion); !checked) {
-    devices.listProblem = std::move(checked.error());
-    return BITOSCOPE_ERROR;
+  if (result != BITOSCOPE_OK) {
+    return std::unexpected(std::format("plugin could not list its decoders (its list function returned {})", result));
   }
-  devices.pluginVersion = decoders.pluginVersion;
+  if (auto checked = checkPluginVersion(decoders.pluginVersion); !checked) return std::unexpected(checked.error());
   dec::DecoderFacetInfo info;
   for (const DecoderRegistration& d : decoders.decoders) info.decoders.push_back(d.info);
   info.pluginVersion = decoders.pluginVersion;
   info.runsScripts = decoders.runsScripts;
   auto encoded = dec::encodeInfo(info);
   if (!encoded) {
-    logLine(ipc::LogLevel::error, std::format("decoders' description could not be encoded: {}", encoded.error()));
-    return BITOSCOPE_ERROR;
+    return std::unexpected(std::format("decoders' description could not be encoded: {}", encoded.error()));
   }
   auto device = std::make_unique<bitoscope_device>();
   device->id = kDecoderDeviceId;
@@ -417,18 +409,65 @@ int listAsDevice(bitoscope_list_decoders_fn list, void* user, bitoscope_devices&
       [facet](const std::vector<ipc::props::PropertyValue>&) {
         return std::unique_ptr<FacetHandler>(std::make_unique<DecoderRuntime>(*facet));
       }});
-  devices.devices.push_back(std::move(device));
-  return BITOSCOPE_OK;
+  ListedDecoders listed{info.pluginVersion, {}};
+  listed.devices.devices.push_back(std::move(device));
+  return listed;
+}
+
+int sendList(FrameOutput& output, const std::expected<ListedDecoders, std::string>& listed) {
+  if (!listed) {
+    logLine(ipc::LogLevel::error, listed.error());
+    return kExitFailed;
+  }
+  ipc::DeviceList list;
+  list.devices = describeDevices(listed->devices);
+  list.pluginVersion = listed->pluginVersion;
+  if (auto sent = output.send(ipc::PluginMessage{0, std::move(list)}); !sent) {
+    logLine(ipc::LogLevel::error, std::format("list of decoders could not be written: {}", sent.error().message));
+    return kExitFailed;
+  }
+  return kExitOk;
+}
+
+int serve(ipc::ByteSource& in, FrameOutput& output, const std::expected<ListedDecoders, std::string>& listed,
+          const std::string& deviceId) {
+  ServedDevice served;
+  SessionOptions options;
+  if (!listed) {
+    served.refusal = listed.error();
+  } else if (deviceId != kDecoderDeviceId) {
+    served.refusal = std::format("no device with id \"{}\": decoder plugin serves \"{}\"", deviceId, kDecoderDeviceId);
+  } else {
+    served.device = listed->devices.devices.front().get();
+    options.pluginVersion = listed->pluginVersion;
+  }
+  if (!served.refusal.empty()) logLine(ipc::LogLevel::error, served.refusal);
+  return serveDevice(in, output, served, options);
 }
 
 }
 
 int runDecoderPlugin(std::span<const std::string> args, ipc::ByteSource& in, ipc::ByteSink& out,
-                     bitoscope_list_decoders_fn listDecoders, void* user, SessionOptions options) {
-  options.interfaceKind = InterfaceKind::none;
-  return runSession(
-      args, in, out, [listDecoders, user](bitoscope_devices& devices) { return listAsDevice(listDecoders, user, devices); },
-      options);
+                     bitoscope_list_decoders_fn listDecoders, void* user) {
+  const auto mode = parseRunMode(args);
+  if (!mode) {
+    printUsage();
+    return kExitUsage;
+  }
+  if (mode->kind == RunMode::Kind::interface) return answerInterface(out, InterfaceKind::none);
+  FrameOutput output(out);
+  const ActiveOutput active(output);
+  if (!active.held()) {
+    logLine(ipc::LogLevel::error,
+            "another plugin SDK session is already active in this process (one SDK loop per process)");
+    return kExitFailed;
+  }
+  if (mode->kind == RunMode::Kind::watch) {
+    logLine(ipc::LogLevel::error, "decoder plugin has no devices to watch");
+    return kExitFailed;
+  }
+  const auto listed = listAsDevice(listDecoders, user);
+  return mode->kind == RunMode::Kind::list ? sendList(output, listed) : serve(in, output, listed, mode->deviceId);
 }
 
 }

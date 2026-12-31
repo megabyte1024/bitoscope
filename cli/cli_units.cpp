@@ -18,8 +18,9 @@
 #include "capture_plan.h"
 #include "mul_div.h"
 #include "numbers_as_text.h"
-#include "triggered_window.h"
 #include "trigger_split.h"
+#include "triggered_window.h"
+#include "typed_numbers.h"
 
 namespace bitoscope::cli {
 
@@ -68,10 +69,10 @@ std::optional<uint64_t> mulChecked(uint64_t a, uint64_t b) {
   return a * b;
 }
 
-std::string withoutFraction(display_text::TypedNumber number, uint64_t factor, const Quantity& quantity) {
+std::string withoutFraction(typed_text::TypedNumber number, uint64_t factor, const Quantity& quantity) {
   size_t decimals = std::exchange(number.decimals, 0);
   constexpr int kDigitsAlone = 0;
-  const auto digits = display_text::timesPowerOfTen(number, kDigitsAlone);
+  const auto digits = typed_text::timesPowerOfTen(number, kDigitsAlone);
   std::optional<uint64_t> smallest = digits ? mulChecked(*digits, factor) : std::nullopt;
   for (; smallest && decimals != 0; --decimals) {
     if (*smallest % 10 != 0) smallest.reset();
@@ -88,7 +89,7 @@ std::expected<uint64_t, std::string> parseQuantity(const Quantity& quantity, std
     return std::unexpected(std::format("{}: '{}' is not valid value{}", quantity.name, text, why));
   };
   if (hasSpace(text)) return refused(" (no whitespace is allowed inside value)");
-  auto number = display_text::readNumber(text, quantity.name);
+  auto number = typed_text::readNumber(text, quantity.name);
   if (!number) return std::unexpected(number.error());
   std::string suffix = lower(number->unit);
   if (suffix.ends_with(quantity.optional_ending)) suffix.resize(suffix.size() - quantity.optional_ending.size());
@@ -98,7 +99,7 @@ std::expected<uint64_t, std::string> parseQuantity(const Quantity& quantity, std
     return refused(std::format(" (fractions are not supported; {})", withoutFraction(*number, unit->factor, quantity)));
   }
   constexpr int kAsTyped = 0;
-  const auto typed = display_text::timesPowerOfTen(*number, kAsTyped);
+  const auto typed = typed_text::timesPowerOfTen(*number, kAsTyped);
   const auto value = typed ? mulChecked(*typed, unit->factor) : std::nullopt;
   if (!value) {
     return std::unexpected(std::format("{}: {} is too large - at most {}", quantity.name, text, quantity.at_most));
@@ -131,7 +132,7 @@ constexpr uint64_t kMsPerSecondTimesMilli = 1'000'000;
 }
 
 std::expected<uint64_t, std::string> parseWholeNumber(std::string_view option, std::string_view text) {
-  const auto number = display_text::readWholeNumber(text, option);
+  const auto number = typed_text::readWholeNumber(text, option);
   if (!number && text.contains(',')) return std::unexpected(number.error());
   if (number && number->magnitude && !number->negative && !hasSpace(text)) return *number->magnitude;
   return std::unexpected(std::format("{}: '{}' is not non-negative whole number", option, text));
