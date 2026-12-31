@@ -74,18 +74,21 @@ class I2cJob {
   explicit I2cJob(plugin::Annotations& out) : out_(out) {}
 
   void change(uint64_t at, bool scl_was, bool sda_was, bool scl_now, bool sda_now) {
+    const bool bothFell = scl_was && sda_was && !scl_now && !sda_now;
     if (clocked_ && !scl_now) takeBit(at);
-    if (scl_was && scl_now) {
+    if ((scl_was && scl_now) || (bothFell && idleSinceStop_)) {
       condition(at, sda_was);
     } else if (scl_now && inTransfer_) {
       clocked_ = true;
       clockedAt_ = at;
       clockedLevel_ = sda_now;
     }
+    if (!scl_now || !sda_now) idleSinceStop_ = false;
   }
 
   void finish(uint64_t end) {
-    if (clocked_) takeBit(end);
+    const bool insideByteOrAck = bits_ > 0;
+    if (clocked_ && insideByteOrAck) takeBit(end);
     cutByte(end);
   }
 
@@ -103,6 +106,7 @@ class I2cJob {
     uint32_t cls = NativeI2c::kClassStop;
     if (start) cls = inTransfer_ ? NativeI2c::kClassStartRepeat : NativeI2c::kClassStart;
     inTransfer_ = start;
+    idleSinceStop_ = !start;
     addressNext_ = start;
     out_.emit(at, at + 1, NativeI2c::kRowMarkers, cls, 0);
   }
@@ -144,6 +148,7 @@ class I2cJob {
   plugin::Annotations& out_;
 
   bool inTransfer_ = false;
+  bool idleSinceStop_ = false;
   bool addressNext_ = false;
   bool reading_ = false;
   uint32_t bits_ = 0;

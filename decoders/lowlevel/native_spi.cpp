@@ -86,6 +86,10 @@ DecoderDeclaration NativeSpi::declaration() const {
        .format = ValueFormat::decimal,
        .role = AnnotationRole::control,
        .rows = {kRowMosiTransfer, kRowMisoTransfer}},
+      {.id = kClassBeganBeforeCapture,
+       .name = "Began before capture",
+       .role = AnnotationRole::info,
+       .rows = {kRowErrors}},
   };
   d.rows = {{kRowMosiBits, "MOSI bits", "mosi"}, {kRowMosi, "MOSI", "mosi"},
             {kRowMosiTransfer, "MOSI transfer", "mosi"}, {kRowMisoBits, "MISO bits", "miso"},
@@ -161,6 +165,7 @@ class SpiJob {
         noLine_((has_mosi ? 0u : plugin::kItemNoMosi) | (has_miso ? 0u : plugin::kItemNoMiso)) {}
 
   bool active() const { return active_; }
+  bool nextEdgeCompletesWord() const { return bits_ + 1 == wordSize_; }
 
   uint64_t oldestOpen() const {
     if (lineWords_ > 0) return lineFirst_;
@@ -170,14 +175,18 @@ class SpiJob {
 
   void start(bool active) {
     active_ = active;
-    if (active_ && hasCs_) outputs_.transfers.put(0, 1, plugin::kItemBegin, 0, plugin::kItemDamaged);
+    if (!active_ || !hasCs_) return;
+    out_.emit(0, 1, NativeSpi::kRowErrors, NativeSpi::kClassBeganBeforeCapture, 0);
+    outputs_.transfers.put(0, 1, plugin::kItemBegin, 0, plugin::kItemDamaged);
   }
 
   void clock(uint64_t at, uint64_t mosi, uint64_t miso) {
     if (!hasCs_) {
       if (hasLastEdge_) {
         const uint64_t gap = at - lastEdge_;
-        if (lastGap_ > 0 && gap > uint64_t{wordSize_} * lastGap_) endLine();
+        const uint64_t wordTime = uint64_t{wordSize_} * lastGap_;
+        if (lastGap_ > 0 && gap > wordTime) endLine();
+        if (lastGap_ > 0 && gap > NativeSpi::kPauseWordsThatEndCutWord * wordTime) endCutWord(at);
         lastGap_ = gap;
       }
       hasLastEdge_ = true;
@@ -218,13 +227,7 @@ class SpiJob {
 
   void endTransfer(uint64_t at, bool atEnd) {
     const bool partial = bits_ > 0;
-    if (partial) {
-      const uint64_t n_of_m = uint64_t{bits_} | (uint64_t{wordSize_} << 32);
-      out_.emit(first_, at, NativeSpi::kRowErrors, NativeSpi::kClassIncompleteWord, n_of_m);
-    }
-    bits_ = 0;
-    mosi_ = 0;
-    miso_ = 0;
+    if (partial) dropCutWord(at);
     endLine();
     active_ = false;
     if (!atEnd) {
@@ -235,6 +238,20 @@ class SpiJob {
   }
 
  private:
+  void dropCutWord(uint64_t end) {
+    const uint64_t n_of_m = uint64_t{bits_} | (uint64_t{wordSize_} << 32);
+    out_.emit(first_, end, NativeSpi::kRowErrors, NativeSpi::kClassIncompleteWord, n_of_m);
+    bits_ = 0;
+    mosi_ = 0;
+    miso_ = 0;
+  }
+
+  void endCutWord(uint64_t nextWord) {
+    if (bits_ == 0) return;
+    dropCutWord(nextWord);
+    boundary(nextWord - 1, nextWord, plugin::kItemDamaged);
+  }
+
   void endLine() {
     if (lineWords_ != 0) {
       if (hasMosi_) {
@@ -318,6 +335,8 @@ std::expected<void, std::string> NativeSpi::decode(const plugin::DecodeJob& job,
           return true;
         },
         [&](const auto& c) {
+          const bool releasedOnLastEdge = c.changed(0) && c.changed(1) && spi.active() && spi.nextEdgeCompletesWord();
+          if (releasedOnLastEdge) clocked(c);
           if (c.changed(1)) spi.chipSelect(c.at(), c.after(1));
           if (c.changed(0) && spi.active()) clocked(c);
           return true;
