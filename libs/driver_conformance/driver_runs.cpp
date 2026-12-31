@@ -247,11 +247,11 @@ DeviceRun runDevice(const ConformanceOptions& options, const std::string& device
   };
 
   const ipc::Handshake offer{ipc::kProtocolMajor, ipc::kProtocolMajor, ipc::kProtocolMinor, {}};
-  auto frame = ipc::encodeFrame(ipc::HostMessage{kHandshakeRequest, offer});
-  if (!frame) {
-    run.problems.push_back(std::format("{}: handshake could not be encoded: {}", who, frame.error()));
+  auto offerFrame = ipc::encodeFrame(ipc::HostMessage{kHandshakeRequest, offer});
+  if (!offerFrame) {
+    run.problems.push_back(std::format("{}: handshake could not be encoded: {}", who, offerFrame.error()));
     endHandshake();
-  } else if (auto wrote = host::writeFrame(process, *frame, Clock::now() + options.timeout); !wrote) {
+  } else if (auto wrote = host::writeFrame(process, *offerFrame, Clock::now() + options.timeout); !wrote) {
     run.problems.push_back(std::format("{}: handshake could not be sent: {}", who, wrote.error().message));
     endHandshake();
   }
