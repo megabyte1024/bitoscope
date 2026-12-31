@@ -12,6 +12,7 @@ local CLASS_MODE, CLASS_DUMMY_CLOCKS, CLASS_WRAP = 23, 24, 25
 local CLASS_FIRST_COMMAND = 32
 
 local U32 = 4294967296
+local SECONDS_OF_LONGEST_WORD = 0.02
 
 local A_NONE, A_MODE, A_THREE, A_FOUR = 0, 1, 2, 3
 
@@ -440,7 +441,7 @@ local function decode(sig, emit)
           opcode = 0, command = nil, addr_bytes = 0, dummy = 0, field_begin = 0, address = 0,
           unique = {}, no_io = false, no_io_begin = 0, no_io_end = 0, no_miso = false,
           no_miso_begin = 0, no_miso_end = 0, lines = 1, wide_from = U32, wide_bytes = 0, wide_data = 0,
-          places = {}, half = nil, half_begin = 0, cut = false, mode = nil, has_part = false }
+          places = {}, half = nil, half_begin = 0, cut = false, mode = nil, has_part = false, part = nil }
     if began_before then continued = nil end
     if continued ~= nil then
       s.command = continued
@@ -645,7 +646,8 @@ local function decode(sig, emit)
     data_byte(c, k - (1 + s.addr_bytes + s.dummy), b, e, mosi, miso, has_miso)
   end
 
-  local function part(b, e, value, flags)
+  local function last_part(since_last_clock)
+    local b, e, value, flags = s.part.b, s.part.e - since_last_clock, s.part.value, s.part.flags
     if s.began_before or s.no_mosi or s.count < s.wide_from then return end
     s.has_part = true
     s.last_end = e
@@ -707,7 +709,8 @@ local function decode(sig, emit)
     return not s.cut and s.half == nil and not inside_dummy
   end
 
-  local function end_transfer(b, e, flags)
+  local function end_transfer(b, e, flags, since_last_clock)
+    if s.part ~= nil then last_part(since_last_clock or 0) end
     local stop = b ~= nil and e or s.last_end
     if s.count > 0 or s.has_part or s.began_before then finish(stop) end
     if b ~= nil and has(flags, DAMAGED) and not ends_with_whole_byte(flags) then
@@ -727,9 +730,9 @@ local function decode(sig, emit)
     elseif kind == DATA then
       data(b, e, value, flags)
     elseif kind == PART then
-      if s.open then part(b, e, value, flags) end
+      if s.open then s.part = { b = b, e = e, value = value, flags = flags } end
     elseif kind == BOUNDARY then
-      if s.open then end_transfer(b, e, flags) end
+      if s.open then end_transfer(b, e, flags, value) end
     end
   end
   if s.open then end_transfer(nil) end
@@ -805,5 +808,6 @@ decoder {
     { id = ROW_STATUS, name = "Status bits" }, { id = ROW_SFDP, name = "SFDP" }, { id = ROW_ERRORS, name = "Errors" },
   },
   told_late_rows = { ROW_ERRORS },
+  late_samples = function(facts) return math.floor(facts.sample_rate_millihertz / 1000 * SECONDS_OF_LONGEST_WORD) end,
   decode = decode,
 }

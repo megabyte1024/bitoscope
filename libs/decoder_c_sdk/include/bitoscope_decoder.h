@@ -119,7 +119,9 @@ int bitoscope_settle(bitoscope_annotations* out, uint64_t sample);
  * spi-transfers output carries BEGIN (chip select went active), DATA (value = mosi | miso << 32), PART (the 1 to 7
  * clocks of a last word of 8 bits that is not whole) and BOUNDARY (chip select released). In words of 8 bits the value
  * also has the bits of IO2 (8 to 15) and IO3 (40 to 47), where the flags say so, and in a PART its number of clocks (16 to
- * 23); the first clock is the top bit of each line. A reader ignores kinds it does not know. */
+ * 23); the first clock is the top bit of each line. A PART ends when chip select is released, and the value of the
+ * BOUNDARY after it is the number of samples from the end of its last clock to its end. A reader ignores kinds it does
+ * not know. */
 #define BITOSCOPE_ITEM_DATA 0
 #define BITOSCOPE_ITEM_BOUNDARY 1
 #define BITOSCOPE_ITEM_BEGIN 2
@@ -132,7 +134,7 @@ int bitoscope_settle(bitoscope_annotations* out, uint64_t sample);
  * Bits 8 to 31 of spi-transfers data and parts: where clocks 3, 5 and 7 of the word begin, 8 bits each, counted from the
  * item's begin in units of the smallest power of two of samples that keeps the item's length below 256 units. 0: where
  * an even clock puts it, (length - 1) * clock / (clocks - 1) samples after the begin, rounded down, the first clock being
- * 0. A reader ignores bits it does not know. */
+ * 0. In a PART the length is that of its clocks alone. A reader ignores bits it does not know. */
 #define BITOSCOPE_ITEM_FLAG_DAMAGED 1u
 #define BITOSCOPE_ITEM_FLAG_NO_MOSI 2u
 #define BITOSCOPE_ITEM_FLAG_NO_MISO 4u

@@ -246,7 +246,7 @@ class SpiJob {
   void endTransfer(uint64_t at, bool atEnd) {
     const bool partial = bits_ > 0;
     const bool partPassedOn = partial && hasCs_ && wordSize_ == NativeSpi::kWordSizeWithIo2AndIo3;
-    if (partPassedOn && outputs_.transfers) passPartOn();
+    const uint64_t sinceLastClock = partPassedOn && outputs_.transfers ? passPartOn(at) : 0;
     if (partial) dropCutWord(at);
     endLine();
     active_ = false;
@@ -254,10 +254,10 @@ class SpiJob {
       const uint32_t damaged = partial ? plugin::kItemDamaged : 0u;
       endWords(at, at + 1, damaged);
       const uint32_t afterPart = partPassedOn ? plugin::kItemAfterPart : 0u;
-      outputs_.transfers.put(at, at + 1, plugin::kItemBoundary, 0, damaged | afterPart);
+      outputs_.transfers.put(at, at + 1, plugin::kItemBoundary, sinceLastClock, damaged | afterPart);
     } else if (hasCs_ || partial) {
       endWords(at - 1, at, plugin::kItemDamaged);
-      outputs_.transfers.put(at - 1, at, plugin::kItemBoundary, 0, plugin::kItemDamaged);
+      outputs_.transfers.put(at - 1, at, plugin::kItemBoundary, sinceLastClock, plugin::kItemDamaged);
     }
   }
 
@@ -270,11 +270,13 @@ class SpiJob {
     outputs_.transfers.put(first_, end, plugin::kItemData, value, lineFlags_ | (withClocks ? clockOffsets(end) : 0u));
   }
 
-  void passPartOn() {
-    const uint64_t end = clockAt_[bits_ - 1] + 1;
+  uint64_t passPartOn(uint64_t released) {
+    const uint64_t clocksEnd = clockAt_[bits_ - 1] + 1;
+    const uint64_t end = (std::max)(released, clocksEnd);
     const uint32_t missing = msbFirst_ ? wordSize_ - bits_ : 0;
     const uint64_t value = (bitsOfAllLines() << missing) | (uint64_t{bits_} << 16);
-    outputs_.transfers.put(first_, end, plugin::kItemPart, value, lineFlags_ | clockOffsets(end));
+    outputs_.transfers.put(first_, end, plugin::kItemPart, value, lineFlags_ | clockOffsets(clocksEnd));
+    return end - clocksEnd;
   }
 
   uint32_t clockOffsets(uint64_t end) const {
