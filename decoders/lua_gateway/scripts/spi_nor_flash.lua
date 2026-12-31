@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT
 
-local ROW_COMMANDS, ROW_FIELDS, ROW_STATUS, ROW_ERRORS = 0, 1, 2, 3
+local ROW_COMMANDS, ROW_FIELDS, ROW_STATUS, ROW_ERRORS, ROW_SFDP = 0, 1, 2, 3, 4
 
 local CLASS_OPCODE, CLASS_ADDRESS3, CLASS_ADDRESS4, CLASS_DUMMY, CLASS_DATA_BYTE = 0, 1, 2, 3, 4
 local CLASS_MANUFACTURER, CLASS_MEMORY_TYPE, CLASS_CAPACITY, CLASS_DEVICE_ID, CLASS_UNIQUE_ID = 5, 6, 7, 8, 9
@@ -25,6 +25,7 @@ local D_MFR_DEVICE = 6
 local D_DEVICE_ID = 7
 local D_UNIQUE_ID = 8
 local D_WRAP = 9
+local D_SFDP = 10
 
 local DUMMY_CLOCKS, ADDRESS, MODE, DATA_BYTES = 0, 1, 2, 3
 
@@ -77,7 +78,7 @@ local COMMANDS = {
   cmd(0x11, "Write status register 3", A_NONE, 0, D_WRITE_STATUS, 1, 3),
   cmd(0xC8, "Read extended address register", A_NONE, 0, D_MISO_BYTES, 1),
   cmd(0xC5, "Write extended address register", A_NONE, 0, D_MOSI_BYTES, 1),
-  cmd(0x5A, "Read SFDP register", A_THREE, 1, D_MISO_BYTES, 0),
+  cmd(0x5A, "Read SFDP register", A_THREE, 1, D_SFDP, 0),
   cmd(0x44, "Erase security register", A_MODE, 0, D_NONE, 0),
   cmd(0x42, "Program security register", A_MODE, 0, D_MOSI_BYTES, 1),
   cmd(0x48, "Read security register", A_MODE, 1, D_MISO_BYTES, 0),
@@ -115,11 +116,265 @@ for i, c in ipairs(COMMANDS) do
   if BY_OPCODE[c.opcode] == nil then BY_OPCODE[c.opcode] = i - 1 end
 end
 
-local READS = { [D_MISO_BYTES] = true, [D_READ_STATUS] = true, [D_JEDEC] = true, [D_MFR_DEVICE] = true,
+local READS = { [D_SFDP] = true, [D_MISO_BYTES] = true, [D_READ_STATUS] = true, [D_JEDEC] = true, [D_MFR_DEVICE] = true,
                 [D_DEVICE_ID] = true, [D_UNIQUE_ID] = true }
 
 local QUAD_BITS = { [0] = 0, 1, 16, 17 }
 local DUAL_BITS = { [0] = 0, 1, 4, 5 }
+
+local SFDP = { SIGNATURE = 160, REVISION = 161, TABLES = 162, TABLE = 163, ERASE_4KB = 164, ADDRESS_BYTES = 165,
+               SIZE = 166, FAST_READ = 167, ERASE = 168, ERASE_TIMES = 169, PAGE = 170, BYTE_PROGRAM = 171,
+               CHIP_ERASE = 172, SUSPEND = 173, POWER_DOWN = 174, QUAD_ENABLE = 175, RESET = 176,
+               ENTER_4_BYTE_MODE = 177, COMMANDS_4_BYTE = 178, ERASE_4_BYTE = 179 }
+
+local SFDP_ID = { BASIC = 0xFF00, FOUR_BYTE = 0xFF84 }
+
+local SFDP_TABLE_NAMES = {
+  [SFDP_ID.BASIC] = "basic flash parameters", [0xFF81] = "sector map", [SFDP_ID.FOUR_BYTE] = "4-byte address commands",
+  [0xFF05] = "xSPI profile 1.0", [0xFF06] = "xSPI profile 2.0", [0xFF87] = "status and configuration registers",
+  [0xFF88] = "status and configuration registers of several chips", [0xFF0A] = "octal DDR sequences",
+}
+
+local QUAD_ENABLE_TEXTS = {
+  [0] = "no bit needed",
+  "bit 1 of status register 2, written by 01h with 2 bytes (01h with 1 byte clears it)",
+  "bit 6 of status register 1",
+  "bit 7 of status register 2, read by 3Fh, written by 3Eh",
+  "bit 1 of status register 2, written by 01h with 2 bytes",
+  "bit 1 of status register 2, read by 35h, written by 01h with 2 bytes",
+  "bit 1 of status register 2, read by 35h, written by 31h",
+}
+
+local ENTER_4_BYTE_MODE_TEXTS = {
+  "B7h", "06h then B7h", "upper address bits in extended address register (C5h)", "bank register (17h)",
+  "nonvolatile configuration register (B1h)", "commands with 4-byte address", "always on",
+}
+
+local COMMANDS_WITH_4_BYTE_ADDRESS = {
+  [0] = 0x13, 0x0C, 0x3C, 0xBC, 0x6C, 0xEC, 0x12, 0x34, 0x3E, [13] = 0x0E, [14] = 0xBE, [15] = 0xEE, [20] = 0x7C,
+  [21] = 0xCC, [22] = 0xFD, [23] = 0x84, [24] = 0x8E,
+}
+
+local function bits(word, low, count) return math.floor(word / 2 ^ low) % 2 ^ count end
+
+local function hex_opcode(opcode) return string.format("%02Xh", opcode) end
+
+local function grouped(number)
+  local text = string.format("%d", number)
+  return (text:reverse():gsub("(%d%d%d)", "%1'"):reverse():gsub("^'", ""))
+end
+
+local function of_unit(value, units)
+  for _, unit in ipairs(units) do
+    if value >= unit[1] and value % unit[1] == 0 then return grouped(value / unit[1]) .. " " .. unit[2] end
+  end
+  return grouped(value) .. " " .. units[#units][2]
+end
+
+local BYTE_UNITS = { { 2 ^ 30, "GB" }, { 2 ^ 20, "MB" }, { 2 ^ 10, "KB" }, { 1, "bytes" } }
+local BIT_UNITS = { { 2 ^ 30, "Gbit" }, { 2 ^ 20, "Mbit" }, { 2 ^ 10, "Kbit" }, { 1, "bits" } }
+local TIME_UNITS = { { 1000000, "s" }, { 1000, "ms" }, { 1, "us" } }
+
+local function byte_size(bytes) return of_unit(bytes, BYTE_UNITS) end
+local function bit_size(count) return of_unit(count, BIT_UNITS) end
+local function duration(us) return of_unit(us, TIME_UNITS) end
+
+local function counted_time(word, low, count_bits, units)
+  return (bits(word, low, count_bits) + 1) * units[bits(word, low + count_bits, #units > 2 and 2 or 1) + 1]
+end
+
+local function sfdp_flash()
+  return { bytes = {}, tables = {}, reads = {}, erases = {}, words = {} }
+end
+
+local function sfdp_word(flash, address)
+  local bytes = flash.bytes
+  local b0, b1, b2, b3 = bytes[address], bytes[address + 1], bytes[address + 2], bytes[address + 3]
+  return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216, b0, b1, b2, b3
+end
+
+local function fast_read(flash, show, half, first_byte, lines, supported)
+  if not supported then return end
+  local opcode, mode, wait = bits(half, 8, 8), bits(half, 5, 3), bits(half, 0, 5)
+  if opcode == 0 or opcode == 0xFF then return end
+  show(SFDP.FAST_READ, first_byte, first_byte + 1,
+       string.format("%s with %s, %d mode and %d dummy clocks", lines, hex_opcode(opcode), mode, wait))
+  flash.reads[opcode] = { mode = mode, wait = wait }
+end
+
+local LARGEST_ERASE_POWER = 40
+
+local function erase_type(flash, show, half, first_byte, number)
+  local power, opcode = bits(half, 0, 8), bits(half, 8, 8)
+  if power == 0 or power > LARGEST_ERASE_POWER then return end
+  flash.erases[number] = 2 ^ power
+  show(SFDP.ERASE, first_byte, first_byte + 1, byte_size(2 ^ power) .. " with " .. hex_opcode(opcode))
+end
+
+local ADDRESS_BYTES_TEXTS = { [0] = "3", "3 or 4", "4", "unknown" }
+local BASIC_PARAMETERS = {
+  function(flash, show, word)
+    if bits(word, 0, 2) == 1 then show(SFDP.ERASE_4KB, 1, 1, hex_opcode(bits(word, 8, 8))) end
+    local address = bits(word, 17, 2)
+    flash.only_4_byte_addresses = address == 2
+    show(SFDP.ADDRESS_BYTES, 2, 2, ADDRESS_BYTES_TEXTS[address])
+  end,
+  function(_, show, word)
+    local count = word < 2 ^ 31 and word + 1 or 2 ^ (word - 2 ^ 31)
+    if count >= 8 and count < 2 ^ 53 then
+      show(SFDP.SIZE, 0, 3, string.format("%s (%s)", byte_size(count / 8), bit_size(count)))
+    end
+  end,
+  function(flash, show, word, words)
+    fast_read(flash, show, bits(word, 0, 16), 0, "1-4-4", words[1] and bits(words[1], 21, 1) == 1)
+    fast_read(flash, show, bits(word, 16, 16), 2, "1-1-4", words[1] and bits(words[1], 22, 1) == 1)
+  end,
+  function(flash, show, word, words)
+    fast_read(flash, show, bits(word, 0, 16), 0, "1-1-2", words[1] and bits(words[1], 16, 1) == 1)
+    fast_read(flash, show, bits(word, 16, 16), 2, "1-2-2", words[1] and bits(words[1], 20, 1) == 1)
+  end,
+  function() end,
+  function(flash, show, word, words)
+    fast_read(sfdp_flash(), show, bits(word, 16, 16), 2, "2-2-2", words[5] and bits(words[5], 0, 1) == 1)
+  end,
+  function(flash, show, word, words)
+    fast_read(sfdp_flash(), show, bits(word, 16, 16), 2, "4-4-4", words[5] and bits(words[5], 4, 1) == 1)
+  end,
+  function(flash, show, word)
+    erase_type(flash, show, bits(word, 0, 16), 0, 1)
+    erase_type(flash, show, bits(word, 16, 16), 2, 2)
+  end,
+  function(flash, show, word)
+    erase_type(flash, show, bits(word, 0, 16), 0, 3)
+    erase_type(flash, show, bits(word, 16, 16), 2, 4)
+  end,
+  function(flash, show, word)
+    local parts = {}
+    for number = 1, 4 do
+      if flash.erases[number] then
+        local typical = counted_time(word, 4 + 7 * (number - 1), 5, { 1000, 16000, 128000, 1000000 })
+        parts[#parts + 1] = byte_size(flash.erases[number]) .. " in " .. duration(typical)
+      end
+    end
+    if #parts == 0 then return end
+    show(SFDP.ERASE_TIMES, 0, 3, string.format("%s, at most %d times that", table.concat(parts, ", "),
+                                               2 * (bits(word, 0, 4) + 1)))
+  end,
+  function(_, show, word)
+    local longest = 2 * (bits(word, 0, 4) + 1)
+    local page = counted_time(word, 8, 5, { 8, 64 })
+    show(SFDP.PAGE, 0, 1, string.format("%s, programmed in %s, at most %s", byte_size(2 ^ bits(word, 4, 4)),
+                                        duration(page), duration(page * longest)))
+    show(SFDP.BYTE_PROGRAM, 1, 2, string.format("first in %s, each further in %s",
+                                                duration(counted_time(word, 14, 4, { 1, 8 })),
+                                                duration(counted_time(word, 19, 4, { 1, 8 }))))
+    show(SFDP.CHIP_ERASE, 3, 3, duration(counted_time(word, 24, 5, { 16000, 256000, 4000000, 64000000 })))
+  end,
+  function(flash, _, word) flash.can_suspend = bits(word, 31, 1) == 0 end,
+  function(flash, show, word)
+    if not flash.can_suspend then return end
+    local program = string.format("%s, resume %s", hex_opcode(bits(word, 8, 8)), hex_opcode(bits(word, 0, 8)))
+    local erase = string.format("%s, resume %s", hex_opcode(bits(word, 24, 8)), hex_opcode(bits(word, 16, 8)))
+    show(SFDP.SUSPEND, 0, 3, program == erase and erase or string.format("erase %s; program %s", erase, program))
+  end,
+  function(_, show, word)
+    if bits(word, 31, 1) == 1 then return end
+    local units = { 128, 1000, 8000, 64000 }
+    local ns = (bits(word, 8, 5) + 1) * units[bits(word, 13, 2) + 1]
+    local ready = ns % 1000 == 0 and duration(ns / 1000) or grouped(ns) .. " ns"
+    show(SFDP.POWER_DOWN, 0, 3, string.format("%s, release %s, ready after %s", hex_opcode(bits(word, 23, 8)),
+                                              hex_opcode(bits(word, 15, 8)), ready))
+  end,
+  function(_, show, word)
+    show(SFDP.QUAD_ENABLE, 2, 2, QUAD_ENABLE_TEXTS[bits(word, 20, 3)] or "unknown")
+  end,
+  function(_, show, word)
+    local resets = {}
+    if bits(word, 12, 1) == 1 then resets[#resets + 1] = "66h then 99h" end
+    if bits(word, 11, 1) == 1 then resets[#resets + 1] = "F0h" end
+    if #resets > 0 then show(SFDP.RESET, 1, 1, table.concat(resets, " or ")) end
+    local ways = {}
+    for bit = 0, 6 do
+      if bits(word, 24 + bit, 1) == 1 then ways[#ways + 1] = ENTER_4_BYTE_MODE_TEXTS[bit + 1] end
+    end
+    if #ways > 0 then show(SFDP.ENTER_4_BYTE_MODE, 3, 3, table.concat(ways, "; ")) end
+  end,
+  function(flash, show, word)
+    fast_read(sfdp_flash(), show, bits(word, 0, 16), 0, "1-8-8", true)
+    fast_read(sfdp_flash(), show, bits(word, 16, 16), 2, "1-1-8", true)
+  end,
+}
+
+local FOUR_BYTE_ADDRESS_COMMANDS = {
+  function(flash, show, word)
+    local commands = {}
+    for bit = 0, 24 do
+      local opcode = COMMANDS_WITH_4_BYTE_ADDRESS[bit]
+      if opcode and bits(word, bit, 1) == 1 then commands[#commands + 1] = hex_opcode(opcode) end
+    end
+    if #commands > 0 then show(SFDP.COMMANDS_4_BYTE, 0, 3, table.concat(commands, ", ")) end
+    flash.erases_with_4_byte_address = bits(word, 9, 4)
+  end,
+  function(flash, show, word)
+    local parts = {}
+    for number = 1, 4 do
+      local supported = flash.erases_with_4_byte_address and bits(flash.erases_with_4_byte_address, number - 1, 1) == 1
+      if supported and flash.erases[number] then
+        parts[#parts + 1] = byte_size(flash.erases[number]) .. " with " .. hex_opcode(bits(word, 8 * (number - 1), 8))
+      end
+    end
+    if #parts > 0 then show(SFDP.ERASE_4_BYTE, 0, 3, table.concat(parts, ", ")) end
+  end,
+}
+
+local function sfdp_header_word(flash, show, address)
+  local _, b0, b1, b2, b3 = sfdp_word(flash, address)
+  if address == 0 then
+    flash.known = b0 == 0x53 and b1 == 0x46 and b2 == 0x44 and b3 == 0x50
+    show(SFDP.SIGNATURE, 0, 3, flash.known and "SFDP" or "none")
+  elseif flash.known then
+    flash.headers_end = 16 + 8 * b2
+    show(SFDP.REVISION, 0, 1, string.format("%d.%d", b1, b0))
+    show(SFDP.TABLES, 2, 2, string.format("%d", b2 + 1))
+  end
+end
+
+local function sfdp_table_header(flash, show, address)
+  local _, id_low, minor, major, words = sfdp_word(flash, address - 4)
+  local second, p0, p1, p2, id_high = sfdp_word(flash, address)
+  if second == nil then return end
+  local id, start = id_high * 256 + id_low, p0 + 256 * p1 + 65536 * p2
+  local name = SFDP_TABLE_NAMES[id] or string.format("ID %04Xh", id)
+  flash.tables[address] = { id = id, start = start, words = words }
+  show(SFDP.TABLE, -4, 3, string.format("%s %d.%d, %d words at 0x%06X", name, major, minor, words, start))
+end
+
+local function sfdp_table_word(flash, show, address)
+  for _, parameters in pairs(flash.tables) do
+    local index = (address - parameters.start) / 4 + 1
+    if index >= 1 and index <= parameters.words and index % 1 == 0 then
+      local readers = parameters.id == SFDP_ID.BASIC and BASIC_PARAMETERS or
+                      parameters.id == SFDP_ID.FOUR_BYTE and FOUR_BYTE_ADDRESS_COMMANDS or {}
+      local word = sfdp_word(flash, address)
+      if parameters.id == SFDP_ID.BASIC then flash.words[index] = word end
+      if readers[index] then readers[index](flash, show, word, flash.words) end
+      return
+    end
+  end
+end
+
+local function sfdp_word_read(flash, show, address, in_one_read)
+  if address < 8 then
+    sfdp_header_word(flash, show, address)
+  elseif flash.headers_end and address < flash.headers_end then
+    if address % 8 == 4 and in_one_read >= 8 then sfdp_table_header(flash, show, address) end
+  else
+    sfdp_table_word(flash, show, address)
+  end
+end
+
+local SFDP_BYTES_KEPT = 65536
+local SAME_CLOCKS_AS = { [0x3C] = 0x3B, [0x6C] = 0x6B, [0xBC] = 0xBB, [0xEC] = 0xEB }
 
 local function decode(sig, emit)
   local input = sig.inputs["in"]
@@ -132,6 +387,7 @@ local function decode(sig, emit)
   local began_in_4_byte_mode = address_bytes == 4
   local reset_enabled = false
   local continued
+  local flash = sfdp_flash()
 
   local function has(flags, flag) return floor(flags / flag) % 2 == 1 end
 
@@ -143,12 +399,19 @@ local function decode(sig, emit)
       if units > 0 then phases[#phases + 1] = { kind = kind, units = units } end
     end
     if c.wide_address then
+      local mode, dummy_clocks = 1, c.dummy_clocks
+      local learned = flash.reads[SAME_CLOCKS_AS[c.opcode] or c.opcode]
+      if learned then
+        local mode_told = learned.mode > 0 and 1 or 0
+        local dummy_told = learned.mode + learned.wait - mode_told * 8 / c.lines
+        if dummy_told >= 0 and dummy_told % 2 == 0 then mode, dummy_clocks = mode_told, dummy_told end
+      end
       if c.data == D_WRAP then
         add(DUMMY_CLOCKS, 8 * s.addr_bytes / c.lines)
       else
         add(ADDRESS, s.addr_bytes)
-        add(MODE, 1)
-        add(DUMMY_CLOCKS, c.dummy_clocks)
+        add(MODE, mode)
+        add(DUMMY_CLOCKS, dummy_clocks)
       end
     end
     add(DATA_BYTES, U32)
@@ -163,6 +426,8 @@ local function decode(sig, emit)
     else s.addr_bytes = 4 end
     s.dummy = c.dummy + ((c.longer_unique_id and address_bytes == 4) and 1 or 0)
     if c.lines == nil then return end
+    local learned = not c.wide_address and flash.reads[SAME_CLOCKS_AS[c.opcode] or c.opcode]
+    if learned and (learned.mode + learned.wait) % 8 == 0 then s.dummy = (learned.mode + learned.wait) / 8 end
     s.lines = c.lines
     s.wide_from = (continued and 0 or 1) + (c.wide_address and 0 or s.addr_bytes + s.dummy)
     s.phases = phases_of(c)
@@ -175,7 +440,7 @@ local function decode(sig, emit)
           opcode = 0, command = nil, addr_bytes = 0, dummy = 0, field_begin = 0, address = 0,
           unique = {}, no_io = false, no_io_begin = 0, no_io_end = 0, no_miso = false,
           no_miso_begin = 0, no_miso_end = 0, lines = 1, wide_from = U32, wide_bytes = 0, wide_data = 0,
-          half = nil, half_begin = 0, cut = false, mode = nil, has_part = false }
+          places = {}, half = nil, half_begin = 0, cut = false, mode = nil, has_part = false }
     if began_before then continued = nil end
     if continued ~= nil then
       s.command = continued
@@ -207,6 +472,19 @@ local function decode(sig, emit)
     end
   end
 
+  local function sfdp_byte(d, b, e, byte)
+    local address = s.address + d
+    if address >= SFDP_BYTES_KEPT then return end
+    flash.bytes[address] = byte
+    s.places[address] = { b, e }
+    if address % 4 ~= 3 or d < 3 then return end
+    local word = address - 3
+    sfdp_word_read(flash, function(cls, first, last, text)
+      emit(s.places[word + first][1], s.places[word + last][2], ROW_SFDP, cls, { text:byte(1, -1) })
+    end, word, d + 1)
+    if flash.only_4_byte_addresses then address_bytes = 4 end
+  end
+
   local function data_byte(c, d, b, e, mosi, miso, has_miso)
     if READS[c.data] and not has_miso then
       not_captured(b, e)
@@ -218,6 +496,9 @@ local function decode(sig, emit)
       if d == 0 then emit(b, e, ROW_FIELDS, CLASS_WRAP, mosi) end
     elseif kind == D_MOSI_BYTES then emit(b, e, ROW_FIELDS, CLASS_DATA_BYTE, mosi)
     elseif kind == D_MISO_BYTES then emit(b, e, ROW_FIELDS, CLASS_DATA_BYTE, miso)
+    elseif kind == D_SFDP then
+      emit(b, e, ROW_FIELDS, CLASS_DATA_BYTE, miso)
+      sfdp_byte(d, b, e, miso)
     elseif kind == D_READ_STATUS then status_register(c.reg, miso, b, e)
     elseif kind == D_WRITE_STATUS then
       local last = c.reg == 1 and 2 or c.reg
@@ -489,6 +770,18 @@ local classes = {
   { id = CLASS_DUMMY_CLOCKS, name = "Dummy clocks", format = "decimal", role = "control", rows = IN_FIELDS },
   { id = CLASS_WRAP, name = "Wrap", format = "hex", hex_digits = 2, role = "control", rows = IN_FIELDS },
 }
+local SFDP_NAMES = {
+  [SFDP.SIGNATURE] = "Signature", [SFDP.REVISION] = "SFDP revision", [SFDP.TABLES] = "Parameter tables",
+  [SFDP.TABLE] = "Table", [SFDP.ERASE_4KB] = "4 KB erase", [SFDP.ADDRESS_BYTES] = "Address bytes",
+  [SFDP.SIZE] = "Size", [SFDP.FAST_READ] = "Fast read", [SFDP.ERASE] = "Erase", [SFDP.ERASE_TIMES] = "Erase times",
+  [SFDP.PAGE] = "Page", [SFDP.BYTE_PROGRAM] = "Byte program", [SFDP.CHIP_ERASE] = "Chip erase time",
+  [SFDP.SUSPEND] = "Suspend", [SFDP.POWER_DOWN] = "Deep power-down", [SFDP.QUAD_ENABLE] = "Quad enable",
+  [SFDP.RESET] = "Reset sequence", [SFDP.ENTER_4_BYTE_MODE] = "4-byte mode",
+  [SFDP.COMMANDS_4_BYTE] = "4-byte address commands", [SFDP.ERASE_4_BYTE] = "4-byte address erase",
+}
+for id = SFDP.SIGNATURE, SFDP.ERASE_4_BYTE do
+  classes[#classes + 1] = { id = id, name = SFDP_NAMES[id], format = "text", role = "info", rows = { ROW_SFDP } }
+end
 for i, c in ipairs(COMMANDS) do
   classes[#classes + 1] = { id = CLASS_FIRST_COMMAND + i - 1, name = c.name, role = "control", rows = IN_COMMANDS }
 end
@@ -509,7 +802,7 @@ decoder {
   classes = classes,
   rows = {
     { id = ROW_COMMANDS, name = "Commands" }, { id = ROW_FIELDS, name = "Fields" },
-    { id = ROW_STATUS, name = "Status bits" }, { id = ROW_ERRORS, name = "Errors" },
+    { id = ROW_STATUS, name = "Status bits" }, { id = ROW_SFDP, name = "SFDP" }, { id = ROW_ERRORS, name = "Errors" },
   },
   told_late_rows = { ROW_ERRORS },
   decode = decode,
