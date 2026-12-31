@@ -218,18 +218,24 @@ std::vector<ByteRow> byteRows(const ShownResult& shown) {
   const ag::AnnotationGroups& groups = shown.annotations->groups();
   for (const std::uint32_t row : groups.rowIds()) {
     ByteRow found{row, {}, {}};
+    std::vector<std::size_t> stops;
+    std::vector<std::size_t> otherBytes;
     bool framed = false;
     const auto [first, last] = groups.rowGroups(row);
     for (std::size_t g = first; g < last; ++g) {
       const auto cls = std::find_if(shown.format.classes.begin(), shown.format.classes.end(),
                                     [&](const decode::AnnotationClass& c) { return c.id == groups.groupClass(g); });
       if (cls == shown.format.classes.end()) continue;
-      if (holdsBytes(*cls, shown.format.options)) found.groups.push_back(g);
+      if (holdsBytes(*cls, shown.format.options)) {
+        (cls->role == decode::AnnotationRole::Data ? found.groups : otherBytes).push_back(g);
+      }
       if (cls->role == decode::AnnotationRole::Start) framed = true;
-      if (cls->role == decode::AnnotationRole::Stop) found.splits.push_back(g);
+      if (cls->role == decode::AnnotationRole::Stop) stops.push_back(g);
     }
-    if (found.groups.empty()) continue;
-    if (framed) found.splits.clear();
+    if (found.groups.empty() && otherBytes.empty()) continue;
+    if (!framed) found.splits = std::move(stops);
+    std::vector<std::size_t>& others = found.groups.empty() ? found.groups : found.splits;
+    others.insert(others.end(), otherBytes.begin(), otherBytes.end());
     rows.push_back(std::move(found));
   }
   return rows;
