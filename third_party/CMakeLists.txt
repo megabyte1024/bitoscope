@@ -82,6 +82,13 @@ function(bitoscope_add_dep name source_dir own_cache_text)
   )
 endfunction()
 
+set(_hdf5_size "${CMAKE_BINARY_DIR}/hdf5-size.cmake")
+file(WRITE "${_hdf5_size}" [=[
+if(PROJECT_IS_TOP_LEVEL AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
+  cmake_language(DEFER CALL target_compile_options hdf5-static PRIVATE
+      "$<$<CONFIG:Release>:-O2;-ffunction-sections;-fdata-sections>")
+endif()
+]=])
 bitoscope_add_dep(hdf5 "${CMAKE_CURRENT_SOURCE_DIR}/hdf5" "
 set(BUILD_STATIC_LIBS ON CACHE BOOL \"\")
 set(HDF5_BUILD_EXAMPLES OFF CACHE BOOL \"\")
@@ -99,6 +106,7 @@ set(HDF5_ALLOW_EXTERNAL_SUPPORT GIT CACHE STRING \"\")
 set(FETCHCONTENT_SOURCE_DIR_HDF5_ZLIB \"${CMAKE_CURRENT_SOURCE_DIR}/zlib\" CACHE PATH \"\")
 set(FETCHCONTENT_FULLY_DISCONNECTED ON CACHE BOOL \"\")
 set(HDF5_NO_PACKAGES ON CACHE BOOL \"\")
+set(CMAKE_PROJECT_INCLUDE \"${_hdf5_size}\" CACHE FILEPATH \"\")
 ")
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/../private/third_party/deps.cmake" OPTIONAL)
