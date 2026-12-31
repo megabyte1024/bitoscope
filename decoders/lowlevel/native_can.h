@@ -48,6 +48,13 @@ class NativeCan final : public plugin::ProtocolDecoder {
 
   static constexpr uint64_t kSamplesPerBit = 3;
 
+  static constexpr uint64_t kHeaderRemote = uint64_t{1} << 30;
+  static constexpr uint64_t kHeaderExtended = uint64_t{1} << 31;
+  static constexpr uint64_t kHeaderFd = uint64_t{1} << 32;
+  static constexpr uint64_t kHeaderRateSwitch = uint64_t{1} << 33;
+  static constexpr uint64_t kHeaderErrorPassive = uint64_t{1} << 34;
+  static constexpr uint32_t kHeaderLengthShift = 40;
+
   plugin::DecoderDeclaration declaration() const override;
   std::expected<void, std::string> check(const plugin::DecodeJob& job) const override;
   uint64_t lateSamples(const plugin::DecodeJob& job) const override;

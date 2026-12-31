@@ -58,14 +58,14 @@ class LineBits {
 
   std::optional<LineBit> read(uint32_t samplePointPercent) {
     LineBit bit{next_, next_ + length_, true};
-    const uint64_t sampled = bit.begin + length_ * samplePointPercent / 100;
-    const uint64_t sample = sampled >> CanTiming::kFractionBits;
+    const uint64_t intoBit = sampleOffset(samplePointPercent);
+    const uint64_t sample = (bit.begin + intoBit) >> CanTiming::kFractionBits;
     if (sample >= line_.samplesKnown) return std::nullopt;
     while (edge_ < line_.edges.size() && line_.edges[edge_] <= sample) ++edge_;
     bit.recessive = nextIsFall();
     if (bit.recessive && edge_ < line_.edges.size()) {
       const uint64_t fall = positionOfEdge(line_.edges[edge_]);
-      if (fall < bit.end + length_ * samplePointPercent / 100) {
+      if (line_.edges[edge_] <= (bit.end + intoBit) >> CanTiming::kFractionBits) {
         const uint64_t most = (std::max)(length_ * (100 - samplePointPercent) / 100, kOneSample);
         bit.end = std::clamp(fall, bit.end - most, bit.end + most);
       }
@@ -90,6 +90,11 @@ class LineBits {
 
  private:
   bool nextIsFall() const { return edge_ % 2 == 0; }
+
+  uint64_t sampleOffset(uint32_t samplePointPercent) const {
+    constexpr uint64_t kLeastRestOfBit = kOneSample * 3 / 5;
+    return (std::min)(length_ * samplePointPercent / 100, length_ - (std::min)(length_, kLeastRestOfBit));
+  }
 
   const CanSpan& line_;
   uint32_t samplePoint_;
@@ -165,10 +170,20 @@ class FrameReader {
     last_ = bit.recessive;
   }
 
+  void flagOfReceivers() {
+    const auto fall = bits_.nextFall();
+    if (!fall) return;
+    const auto after = std::ranges::upper_bound(line_.edges, *fall);
+    const uint64_t rise = after != line_.edges.end() ? *after : line_.samplesKnown;
+    constexpr uint64_t kHalfBitsOfFlag = 2 * kStuffRun + 1;
+    if (rise - *fall >= timing_.slowBitsInSamples(kHalfBitsOfFlag)) flag(NativeCan::kClassErrorFrame, *fall);
+  }
+
   bool violated(const LineBit& bit) {
     show(bit, NativeCan::kClassBit);
     if (bit.recessive) {
       error(NativeCan::kClassStuffError, firstSampleOf(runBegin_), firstSampleOf(bit.end));
+      flagOfReceivers();
       return false;
     }
     if (runBegin_ == positionOfEdge(line_.edges[0])) {
@@ -365,6 +380,7 @@ class FrameReader {
         } else {
           show(*stuff, NativeCan::kClassBit);
           error(NativeCan::kClassStuffError, firstSampleOf(stuff->begin), firstSampleOf(stuff->end));
+          flagOfReceivers();
         }
         return std::nullopt;
       }

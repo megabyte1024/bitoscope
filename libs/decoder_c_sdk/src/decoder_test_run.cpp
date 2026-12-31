@@ -78,6 +78,7 @@ std::string text(const char* s) { return s != nullptr ? std::string(s) : std::st
 dec::StreamType wireStreamType(int type) {
   if (type == BITOSCOPE_STREAM_WORDS) return dec::StreamType::words;
   if (type == BITOSCOPE_STREAM_SPI_TRANSFERS) return dec::StreamType::spiTransfers;
+  if (type == BITOSCOPE_STREAM_PACKETS) return dec::StreamType::packets;
   return dec::StreamType::unspecified;
 }
 

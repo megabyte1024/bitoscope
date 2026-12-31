@@ -52,6 +52,8 @@ std::optional<dec::StreamType> streamTypeOfC(int type) {
       return dec::StreamType::words;
     case BITOSCOPE_STREAM_SPI_TRANSFERS:
       return dec::StreamType::spiTransfers;
+    case BITOSCOPE_STREAM_PACKETS:
+      return dec::StreamType::packets;
     default:
       return std::nullopt;
   }
@@ -59,7 +61,7 @@ std::optional<dec::StreamType> streamTypeOfC(int type) {
 
 constexpr uint32_t kMostHexDigits = 16;
 
-constexpr const char* kStreamTypes = "BITOSCOPE_STREAM_WORDS or BITOSCOPE_STREAM_SPI_TRANSFERS";
+constexpr const char* kStreamTypes = "BITOSCOPE_STREAM_WORDS, BITOSCOPE_STREAM_SPI_TRANSFERS or BITOSCOPE_STREAM_PACKETS";
 
 bool outsideLimits(const bitoscope_decoder_option& o, const std::string& value) {
   int64_t number = 0;

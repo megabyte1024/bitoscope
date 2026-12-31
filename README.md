@@ -37,7 +37,7 @@ Bitoscope is an open-source logic analyzer application.
 ### Protocol decoders
 
 - Decoders are either native, with C ABI (built-in: I2C, SPI, UART, CAN and CAN FD, TPIU for Cortex-M trace), or Lua scripts run by
-  LuaJIT (built-in: COBS, SPI NOR flash).
+  LuaJIT (built-in: CANopen, ISO-TP, UDS with OBD, J1939, COBS, SPI NOR flash).
 - Decoder chains: a decoder can decode another decoder's output.
 
 ### Software triggers

@@ -63,6 +63,7 @@ enum StreamType {
   unspecified @0;
   words @1;
   spiTransfers @2;
+  packets @3;
 }
 
 struct OutputSpec {

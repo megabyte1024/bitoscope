@@ -76,7 +76,7 @@ struct BytesValue {
 using ValueFormat = std::variant<NoValue, HexValue, Address7Value, NOfMValue, DecimalValue, NOfMBytesValue, BytesValue,
                                  UnknownMember>;
 
-enum class StreamType : uint16_t { unspecified = 0, words = 1, spiTransfers = 2 };
+enum class StreamType : uint16_t { unspecified = 0, words = 1, spiTransfers = 2, packets = 3 };
 
 struct OutputSpec {
   std::string name;

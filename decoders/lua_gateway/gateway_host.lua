@@ -150,12 +150,12 @@ local FORMATS = { none = 0, hex = 1, address7 = 2, n_of_m = 3, decimal = 4, n_of
 local ROLES = { none = 0, data = 1, start = 2, stop = 3, ok = 4, error = 5, control = 6, address = 7, bit = 8,
                 info = 9 }
 
-local STREAM_TYPES = { words = 1, ["spi-transfers"] = 2 }
+local STREAM_TYPES = { words = 1, ["spi-transfers"] = 2, packets = 3 }
 
 local function stream_type(t, where)
   local name = text(t, "type", where, true)
   local v = STREAM_TYPES[name]
-  if v == nil then fail(where, "'type' must be \"words\" or \"spi-transfers\", not \"" .. name .. "\"") end
+  if v == nil then fail(where, "'type' must be \"words\", \"spi-transfers\" or \"packets\", not \"" .. name .. "\"") end
   return v
 end
 

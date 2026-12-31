@@ -27,7 +27,7 @@ struct StreamItem {
 };
 static_assert(sizeof(StreamItem) == 32, "a stream item is 32 bytes");
 
-enum class StreamType { Words, SpiTransfers };
+enum class StreamType { Words, SpiTransfers, Packets };
 
 inline constexpr uint32_t kKindData = 0;
 inline constexpr uint32_t kKindBoundary = 1;

@@ -24,7 +24,12 @@ namespace dec = ipc::decoder;
 namespace {
 
 dec::StreamType wireTypeOf(decode::StreamType type) {
-  return type == decode::StreamType::SpiTransfers ? dec::StreamType::spiTransfers : dec::StreamType::words;
+  switch (type) {
+    case decode::StreamType::Words: return dec::StreamType::words;
+    case decode::StreamType::SpiTransfers: return dec::StreamType::spiTransfers;
+    case decode::StreamType::Packets: return dec::StreamType::packets;
+  }
+  return dec::StreamType::unspecified;
 }
 
 const GrowingSamples* growingOf(const decode::CaptureSamples& samples) {

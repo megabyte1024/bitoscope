@@ -171,6 +171,8 @@ int bitoscope_run_decoder_plugin(int argc, char** argv, bitoscope_list_decoders_
 /* IMPLEMENT: What a decoder's stream carries. 0 is not a type: a declaration that leaves it is refused. */
 #define BITOSCOPE_STREAM_WORDS 1         /* IMPLEMENT: words of 1-32 bits, and the boundaries between frames */
 #define BITOSCOPE_STREAM_SPI_TRANSFERS 2 /* IMPLEMENT: SPI transfers: begin, words (mosi | miso << 32), boundary */
+#define BITOSCOPE_STREAM_PACKETS 3       /* IMPLEMENT: packets: begin (value: packet's address or ID, as the protocol the
+                                          * output carries defines it), words, boundary (DAMAGED: do not trust the packet) */
 
 /* IMPLEMENT: One channel a decoder reads ("rx", "clk"). You pass arrays of it, so its size is the stride a host
  * reads them by. */

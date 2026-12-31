@@ -703,7 +703,11 @@ enum class ValueFormat : int {
   bytes = BITOSCOPE_VALUE_BYTES,
   text = BITOSCOPE_VALUE_TEXT,
 };
-enum class StreamType : int { words = BITOSCOPE_STREAM_WORDS, spiTransfers = BITOSCOPE_STREAM_SPI_TRANSFERS };
+enum class StreamType : int {
+  words = BITOSCOPE_STREAM_WORDS,
+  spiTransfers = BITOSCOPE_STREAM_SPI_TRANSFERS,
+  packets = BITOSCOPE_STREAM_PACKETS
+};
 enum class AnnotationRole : int {
   none = BITOSCOPE_ROLE_NONE,
   data = BITOSCOPE_ROLE_DATA,

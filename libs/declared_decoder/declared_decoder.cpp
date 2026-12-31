@@ -47,6 +47,8 @@ std::optional<StreamType> streamTypeOf(dec::StreamType type) {
       return StreamType::Words;
     case dec::StreamType::spiTransfers:
       return StreamType::SpiTransfers;
+    case dec::StreamType::packets:
+      return StreamType::Packets;
     default:
       return std::nullopt;
   }

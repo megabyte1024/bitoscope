@@ -719,9 +719,11 @@ std::expected<void, std::string> bitoscope_annotations::openOutputs(std::span<co
       type = decode::StreamType::Words;
     } else if (o.type == BITOSCOPE_STREAM_SPI_TRANSFERS) {
       type = decode::StreamType::SpiTransfers;
+    } else if (o.type == BITOSCOPE_STREAM_PACKETS) {
+      type = decode::StreamType::Packets;
     } else {
-      return std::unexpected(std::format("output '{}' has stream type {}, not BITOSCOPE_STREAM_WORDS or "
-                                         "BITOSCOPE_STREAM_SPI_TRANSFERS", o.name != nullptr ? o.name : "", o.type));
+      return std::unexpected(std::format("output '{}' has stream type {}, not BITOSCOPE_STREAM_WORDS, "
+                                         "BITOSCOPE_STREAM_SPI_TRANSFERS or BITOSCOPE_STREAM_PACKETS", o.name != nullptr ? o.name : "", o.type));
     }
     guarded.push_back({o.name != nullptr ? o.name : "", type, o.width, o.wanted != 0});
   }

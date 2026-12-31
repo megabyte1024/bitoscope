@@ -32,7 +32,12 @@ std::string describe(const bitoscope_annotation& a) {
 }
 
 int cStreamType(decode::StreamType type) {
-  return type == decode::StreamType::SpiTransfers ? BITOSCOPE_STREAM_SPI_TRANSFERS : BITOSCOPE_STREAM_WORDS;
+  switch (type) {
+    case decode::StreamType::Words: return BITOSCOPE_STREAM_WORDS;
+    case decode::StreamType::SpiTransfers: return BITOSCOPE_STREAM_SPI_TRANSFERS;
+    case decode::StreamType::Packets: return BITOSCOPE_STREAM_PACKETS;
+  }
+  return 0;
 }
 
 struct SaidInCheck {

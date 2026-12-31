@@ -17,6 +17,7 @@ std::string_view streamTypeName(StreamType type) {
   switch (type) {
     case StreamType::Words: return "words";
     case StreamType::SpiTransfers: return "spi-transfers";
+    case StreamType::Packets: return "packets";
   }
   return "unknown";
 }
@@ -24,7 +25,8 @@ std::string_view streamTypeName(StreamType type) {
 bool kindBelongs(StreamType type, uint32_t kind) {
   switch (type) {
     case StreamType::Words: return kind == kKindData || kind == kKindBoundary;
-    case StreamType::SpiTransfers: return kind == kKindData || kind == kKindBoundary || kind == kKindBegin;
+    case StreamType::SpiTransfers:
+    case StreamType::Packets: return kind == kKindData || kind == kKindBoundary || kind == kKindBegin;
   }
   return false;
 }

@@ -100,6 +100,12 @@ DecoderDeclaration NativeCan::declaration() const {
        .role = AnnotationRole::control,
        .rows = {kRowBits}},
   };
+  d.outputs = {{.name = "frames",
+                .description = "ID, bytes and end of each frame",
+                .type = plugin::StreamType::packets,
+                .width = 8,
+                .display = "Frames",
+                .carries = "can"}};
   d.rows = {{kRowBits, "Bits"}, {kRowFields, "Fields"}, {kRowErrors, "Errors"}};
   return d;
 }
@@ -134,18 +140,67 @@ CanTiming timingOf(const plugin::DecodeJob& job) {
   return t;
 }
 
+class FrameOutput {
+ public:
+  explicit FrameOutput(plugin::StreamWriter writer) : writer_(writer) {}
+
+  void put(const CanReading& reading) const {
+    if (!writer_) return;
+    const auto shown = [&reading](uint32_t cls) -> const CanMark* {
+      const auto found = std::ranges::find_if(
+          reading.marks, [cls](const CanMark& m) { return m.row == NativeCan::kRowFields && m.cls == cls; });
+      return found != reading.marks.end() ? &*found : nullptr;
+    };
+    const CanMark* start = shown(NativeCan::kClassStart);
+    const CanMark* extended = shown(NativeCan::kClassExtendedId);
+    const CanMark* id = extended != nullptr ? extended : shown(NativeCan::kClassId);
+    const CanMark* length = shown(NativeCan::kClassLength);
+    if (start == nullptr || id == nullptr || length == nullptr) return;
+
+    uint64_t header = id->value | length->value << NativeCan::kHeaderLengthShift;
+    if (extended != nullptr) header |= NativeCan::kHeaderExtended;
+    if (shown(NativeCan::kClassRemote) != nullptr) header |= NativeCan::kHeaderRemote;
+    if (shown(NativeCan::kClassFd) != nullptr) header |= NativeCan::kHeaderFd;
+    if (shown(NativeCan::kClassRateSwitch) != nullptr) header |= NativeCan::kHeaderRateSwitch;
+    if (shown(NativeCan::kClassErrorPassive) != nullptr) header |= NativeCan::kHeaderErrorPassive;
+    writer_.put(start->begin, id->end, plugin::kItemBegin, header);
+
+    uint64_t last = length->end;
+    for (const CanMark& m : reading.marks) {
+      if (m.row != NativeCan::kRowFields || m.cls != NativeCan::kClassData) continue;
+      writer_.put(m.begin, m.end, plugin::kItemData, m.value);
+      last = m.end;
+    }
+    const bool miscounted = std::ranges::any_of(reading.marks, [](const CanMark& m) {
+      return m.row == NativeCan::kRowErrors && m.cls == NativeCan::kClassStuffCountError;
+    });
+    const uint64_t acknowledged = shown(NativeCan::kClassAck) != nullptr ? 1 : 0;
+    const CanMark* end = shown(NativeCan::kClassEnd);
+    const uint32_t flags = end != nullptr && reading.checksumGood && !miscounted ? 0 : plugin::kItemDamaged;
+    if (end != nullptr) {
+      writer_.put(end->begin, end->end, plugin::kItemBoundary, acknowledged, flags);
+    } else {
+      writer_.put(last - 1, last, plugin::kItemBoundary, acknowledged, flags);
+    }
+  }
+
+ private:
+  plugin::StreamWriter writer_;
+};
+
 enum class Phase : uint8_t { awaitPause, idle, frame, heldLow };
 
 class CanWalk {
  public:
-  CanWalk(const CanTiming& timing, bool bits, bool invert, plugin::Annotations& out)
+  CanWalk(const CanTiming& timing, bool bits, bool invert, plugin::Annotations& out, const FrameOutput& frames)
       : timing_(timing),
         bits_(bits),
         invert_(invert),
         pause_(timing.slowBitsInSamples(kHalfBitsOfPause)),
         heldLow_(timing.slowBitsInSamples(kHalfBitsOfHeldLow)),
         longest_(timing.slowBitsInSamples(kMostHalfBitsOfFrame)),
-        out_(out) {
+        out_(out),
+        frames_(frames) {
     edges_.reserve(kMostEdgesOfFrame + 1);
   }
 
@@ -220,9 +275,9 @@ class CanWalk {
       phase_ = Phase::idle;
     } else if (phase_ == Phase::frame && recessive_) {
       while (phase_ == Phase::frame && position >= closeAt_) {
-        const CanReading reading = readFrom(edges_, closeAt_);
-        if (reading.needsSamplesUpTo > closeAt_) {
-          closeAt_ = reading.needsSamplesUpTo;
+        const uint64_t needed = neededBehindFalseStarts(closeAt_);
+        if (needed > closeAt_) {
+          closeAt_ = needed;
           continue;
         }
         close(closeAt_);
@@ -240,12 +295,23 @@ class CanWalk {
     return readCanFrame(timing_, {.edges = edges, .samplesKnown = until, .previousFrameEnd = previousFrameEnd_, .bits = bits_});
   }
 
+  uint64_t neededBehindFalseStarts(uint64_t until) const {
+    std::span<const uint64_t> rest = edges_;
+    CanReading reading = readFrom(rest, until);
+    while (reading.edgesOfFalseStart != 0 && reading.edgesOfFalseStart < rest.size()) {
+      rest = rest.subspan(reading.edgesOfFalseStart);
+      reading = readFrom(rest, until);
+    }
+    return reading.needsSamplesUpTo;
+  }
+
   CanReading close(uint64_t until) {
     std::span<const uint64_t> rest = edges_;
     CanReading reading;
     while (!rest.empty()) {
       reading = readFrom(rest, until);
       for (const CanMark& m : reading.marks) out_.emit(m.begin, m.end, m.row, m.cls, m.value);
+      frames_.put(reading);
       if (reading.frameEnd != 0) previousFrameEnd_ = reading.frameEnd;
       if (reading.edgesOfFalseStart == 0) break;
       rest = rest.subspan(reading.edgesOfFalseStart);
@@ -260,6 +326,7 @@ class CanWalk {
   uint64_t heldLow_;
   uint64_t longest_;
   plugin::Annotations& out_;
+  const FrameOutput& frames_;
 
   Phase phase_ = Phase::awaitPause;
   bool recessive_ = true;
@@ -282,8 +349,11 @@ std::expected<void, std::string> NativeCan::decode(const plugin::DecodeJob& job,
                                                    plugin::Annotations& out) {
   const auto line = job.channel("can_rx");
   if (!line) return std::unexpected("CAN needs CAN RX");
+  const auto writer = out.output(job, "frames");
+  if (!writer) return std::unexpected(writer.error());
+  const FrameOutput frames(*writer);
   const CanTiming timing = timingOf(job);
-  CanWalk can(timing, job.option("show_bits") == "yes", job.option("invert") == "yes", out);
+  CanWalk can(timing, job.option("show_bits") == "yes", job.option("invert") == "yes", out, frames);
   auto progress = [&can](uint64_t position) { return can.progressAt(position); };
   input.onProgress(progress);
   const auto end = plugin::forEachChange(
