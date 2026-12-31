@@ -266,7 +266,9 @@ class FrameReader {
     const auto reserved = field(1);
     if (!reserved) return false;
     if (reserved->value != 0) {
-      error(NativeCan::kClassXl, fd.begin, lastRise());
+      auto next = field(1);
+      while (next && next->value != 0) next = field(1);
+      if (next) error(NativeCan::kClassXl, fd.begin, lastRise());
       return false;
     }
     mark(NativeCan::kClassFd, fd.begin, fd.end);
