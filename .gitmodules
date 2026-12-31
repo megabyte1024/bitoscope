@@ -27,7 +27,7 @@
 	url = https://github.com/glfw/glfw.git
 [submodule "third_party/luajit"]
 	path = third_party/luajit
-	url = https://github.com/LuaJIT/LuaJIT.git
+	url = https://github.com/megabyte1024/LuaJIT.git
 	branch = v2.1
 [submodule "third_party/zstd"]
 	path = third_party/zstd
