@@ -165,7 +165,7 @@ class SpiJob {
         noLine_((has_mosi ? 0u : plugin::kItemNoMosi) | (has_miso ? 0u : plugin::kItemNoMiso)) {}
 
   bool active() const { return active_; }
-  bool nextEdgeCompletesWord() const { return bits_ + 1 == wordSize_; }
+  bool nextEdgeIsInsideWord() const { return bits_ > 0 || wordSize_ == 1; }
 
   uint64_t oldestOpen() const {
     if (lineWords_ > 0) return lineFirst_;
@@ -335,7 +335,7 @@ std::expected<void, std::string> NativeSpi::decode(const plugin::DecodeJob& job,
           return true;
         },
         [&](const auto& c) {
-          const bool releasedOnLastEdge = c.changed(0) && c.changed(1) && spi.active() && spi.nextEdgeCompletesWord();
+          const bool releasedOnLastEdge = c.changed(0) && c.changed(1) && spi.active() && spi.nextEdgeIsInsideWord();
           if (releasedOnLastEdge) clocked(c);
           if (c.changed(1)) spi.chipSelect(c.at(), c.after(1));
           if (c.changed(0) && spi.active()) clocked(c);
