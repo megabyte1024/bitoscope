@@ -29,6 +29,7 @@ class NativeSpi final : public plugin::ProtocolDecoder {
   static constexpr uint32_t kClassBeganBeforeCapture = 5;
   static constexpr uint64_t kMaxPieceWords = 1000;
   static constexpr uint64_t kPauseWordsThatEndCutWord = 10;
+  static constexpr uint32_t kWordSizeWithIo2AndIo3 = 8;
 
   plugin::DecoderDeclaration declaration() const override;
   std::expected<void, std::string> check(const plugin::DecodeJob& job) const override;

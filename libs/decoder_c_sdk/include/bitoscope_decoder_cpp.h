@@ -614,9 +614,13 @@ using StreamItem = bitoscope_stream_item;
 inline constexpr uint32_t kItemData = BITOSCOPE_ITEM_DATA;
 inline constexpr uint32_t kItemBoundary = BITOSCOPE_ITEM_BOUNDARY;
 inline constexpr uint32_t kItemBegin = BITOSCOPE_ITEM_BEGIN;
+inline constexpr uint32_t kItemPart = BITOSCOPE_ITEM_PART;
 inline constexpr uint32_t kItemDamaged = BITOSCOPE_ITEM_FLAG_DAMAGED;
 inline constexpr uint32_t kItemNoMosi = BITOSCOPE_ITEM_FLAG_NO_MOSI;
 inline constexpr uint32_t kItemNoMiso = BITOSCOPE_ITEM_FLAG_NO_MISO;
+inline constexpr uint32_t kItemIo2 = BITOSCOPE_ITEM_FLAG_IO2;
+inline constexpr uint32_t kItemIo3 = BITOSCOPE_ITEM_FLAG_IO3;
+inline constexpr uint32_t kItemAfterPart = BITOSCOPE_ITEM_FLAG_AFTER_PART;
 
 class StreamWriter {
  public:

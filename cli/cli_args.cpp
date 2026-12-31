@@ -110,7 +110,7 @@ constexpr std::string_view kUsageText =
     "                        input of upper decoder to its output, e.g. -P uart:id=link:rx=D1\n"
     "                        -P cobs:in=link.rx (each -P's lines start with its id). Decoder may\n"
     "                        be designed for certain lower decoders only; listing names them\n"
-    "                        (\"designed for SPI, QSPI\") and binding to any other output is\n"
+    "                        (\"designed for SPI\") and binding to any other output is\n"
     "                        refused before device is touched\n"
     "      -A, --annotation-classes ID:CLASS[,CLASS...]   Print only these annotation classes of\n"
     "                        decoder with this id (-P's id=, else its name); repeatable, e.g.\n"

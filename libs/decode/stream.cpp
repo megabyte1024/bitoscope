@@ -26,6 +26,7 @@ bool kindBelongs(StreamType type, uint32_t kind) {
   switch (type) {
     case StreamType::Words: return kind == kKindData || kind == kKindBoundary;
     case StreamType::SpiTransfers:
+      return kind == kKindData || kind == kKindBoundary || kind == kKindBegin || kind == kKindPart;
     case StreamType::Packets: return kind == kKindData || kind == kKindBoundary || kind == kKindBegin;
   }
   return false;
@@ -43,11 +44,20 @@ std::string notInside(std::string_view output, const StreamItem& item, uint64_t 
 
 bool fits(uint64_t value, uint32_t width) { return width >= 64 || (value >> width) == 0; }
 
-bool valueFits(StreamType type, uint32_t width, uint64_t value) {
-  if (type == StreamType::SpiTransfers) {
-    return fits(value & 0xFFFF'FFFFu, width) && fits(value >> 32, width);
+constexpr uint32_t kWidthWithIo2AndIo3 = 8;
+constexpr uint64_t kIo2Bits = 0xFFull << 8;
+constexpr uint64_t kIo3Bits = 0xFFull << 40;
+constexpr uint64_t kPartClocks = 0xFFull << 16;
+
+bool valueFits(StreamType type, uint32_t width, const StreamItem& item) {
+  if (type != StreamType::SpiTransfers) return fits(item.value, width);
+  uint64_t ofMosiAndMiso = item.value;
+  if (width == kWidthWithIo2AndIo3) {
+    if ((item.flags & kFlagIo2) != 0) ofMosiAndMiso &= ~kIo2Bits;
+    if ((item.flags & kFlagIo3) != 0) ofMosiAndMiso &= ~kIo3Bits;
+    if (item.kind == kKindPart) ofMosiAndMiso &= ~kPartClocks;
   }
-  return fits(value, width);
+  return fits(ofMosiAndMiso & 0xFFFF'FFFFu, width) && fits(ofMosiAndMiso >> 32, width);
 }
 
 }
@@ -119,7 +129,7 @@ std::string StreamGuard::check(uint32_t output, const StreamItem& item) const {
     return std::format("{} begins before previous item's begin {}", itemOf(o.name, item),
                        withThousands(last_begin_[output]));
   }
-  if (item.kind == kKindData && !valueFits(o.type, o.width, item.value)) {
+  if ((item.kind == kKindData || item.kind == kKindPart) && !valueFits(o.type, o.width, item)) {
     return std::format("{} has value 0x{:X}, wider than {} bits", itemOf(o.name, item), item.value, o.width);
   }
   return {};

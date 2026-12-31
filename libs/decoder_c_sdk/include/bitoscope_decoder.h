@@ -116,19 +116,29 @@ int bitoscope_emit_bytes(bitoscope_annotations* out, uint64_t begin, uint64_t en
 int bitoscope_settle(bitoscope_annotations* out, uint64_t sample);
 
 /* IMPLEMENT: An item's kind. A words output carries DATA (value = the word) and BOUNDARY (the end of a frame); an
- * spi-transfers output carries BEGIN (chip select went active), DATA (value = mosi | miso << 32) and
- * BOUNDARY (chip select released). */
+ * spi-transfers output carries BEGIN (chip select went active), DATA (value = mosi | miso << 32), PART (the 1 to 7
+ * clocks of a last word of 8 bits that is not whole) and BOUNDARY (chip select released). In words of 8 bits the value
+ * also has the bits of IO2 (8 to 15) and IO3 (40 to 47), where the flags say so, and in a PART its number of clocks (16 to
+ * 23); the first clock is the top bit of each line. A reader ignores kinds it does not know. */
 #define BITOSCOPE_ITEM_DATA 0
 #define BITOSCOPE_ITEM_BOUNDARY 1
 #define BITOSCOPE_ITEM_BEGIN 2
+#define BITOSCOPE_ITEM_PART 3
 
 /* IMPLEMENT: An item's flags. DAMAGED: on data, the word had an error (a framing or parity error); on a boundary, the
  * stream was cut there; on begin, chip select was already active at sample 0. NO_MOSI / NO_MISO: on
- * spi-transfers data, that line is not bound and its half of the value is 0. A reader ignores bits it does
- * not know. */
+ * spi-transfers data, that line is not bound and its half of the value is 0. IO2 / IO3: the value has the bits of that
+ * line. AFTER_PART, beside DAMAGED on a boundary: nothing was lost, the last word is only not whole and came as a PART.
+ * Bits 8 to 31 of spi-transfers data and parts: where clocks 3, 5 and 7 of the word begin, 8 bits each, counted from the
+ * item's begin in units of the smallest power of two of samples that keeps the item's length below 256 units. 0: where
+ * an even clock puts it, (length - 1) * clock / (clocks - 1) samples after the begin, rounded down, the first clock being
+ * 0. A reader ignores bits it does not know. */
 #define BITOSCOPE_ITEM_FLAG_DAMAGED 1u
 #define BITOSCOPE_ITEM_FLAG_NO_MOSI 2u
 #define BITOSCOPE_ITEM_FLAG_NO_MISO 4u
+#define BITOSCOPE_ITEM_FLAG_IO2 8u
+#define BITOSCOPE_ITEM_FLAG_IO3 16u
+#define BITOSCOPE_ITEM_FLAG_AFTER_PART 32u
 
 /* IMPLEMENT: One stream item: the samples [begin, end) it covers, its kind, value and flags. This struct never grows. */
 typedef struct bitoscope_stream_item {

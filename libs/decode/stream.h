@@ -32,6 +32,7 @@ enum class StreamType { Words, SpiTransfers, Packets };
 inline constexpr uint32_t kKindData = 0;
 inline constexpr uint32_t kKindBoundary = 1;
 inline constexpr uint32_t kKindBegin = 2;
+inline constexpr uint32_t kKindPart = 3;
 
 inline constexpr std::string_view kStreamsNeedFinalLength =
     "reads streams, which end only when capture has ended: it needs capture's final length, not bound";
@@ -39,6 +40,9 @@ inline constexpr std::string_view kStreamsNeedFinalLength =
 inline constexpr uint32_t kFlagDamaged = 1u << 0;
 inline constexpr uint32_t kFlagNoMosi = 1u << 1;
 inline constexpr uint32_t kFlagNoMiso = 1u << 2;
+inline constexpr uint32_t kFlagIo2 = 1u << 3;
+inline constexpr uint32_t kFlagIo3 = 1u << 4;
+inline constexpr uint32_t kFlagAfterPart = 1u << 5;
 
 std::string_view streamTypeName(StreamType type);
 
