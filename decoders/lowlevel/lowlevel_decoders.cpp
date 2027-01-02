@@ -38,6 +38,7 @@
 #include "native_uart.h"
 #include "native_usb.h"
 #include "native_wiegand.h"
+#include "native_ws2812.h"
 
 namespace bitoscope::decoders_lowlevel {
 
@@ -86,6 +87,7 @@ constexpr auto kOffered = std::to_array<Offered>({
     {"dali", make<NativeDali>},
     {"cec", make<NativeCec>},
     {"wiegand", make<NativeWiegand>},
+    {"ws2812", make<NativeWs2812>},
 });
 
 }

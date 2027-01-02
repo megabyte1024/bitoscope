@@ -69,6 +69,7 @@ add_library(bitoscope_decoders_lowlevel STATIC
     native_uart.cpp
     native_usb.cpp
     native_wiegand.cpp
+    native_ws2812.cpp
     onewire_bus.cpp
     psi5_frame.cpp
     psi5_line.cpp
@@ -109,6 +110,9 @@ add_library(bitoscope_decoders_lowlevel STATIC
     usb_transactions.cpp
     wiegand_formats.cpp
     wiegand_lines.cpp
+    ws2812_classes.cpp
+    ws2812_frame.cpp
+    ws2812_line.cpp
 )
 target_include_directories(bitoscope_decoders_lowlevel PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(bitoscope_decoders_lowlevel
