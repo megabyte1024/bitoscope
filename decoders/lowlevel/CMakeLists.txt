@@ -32,6 +32,7 @@ add_library(bitoscope_decoders_lowlevel STATIC
     native_sent.cpp
     native_spi.cpp
     native_swd.cpp
+    native_swim.cpp
     native_swo.cpp
     native_tpiu.cpp
     native_uart.cpp
@@ -49,6 +50,8 @@ add_library(bitoscope_decoders_lowlevel STATIC
     source_watch.cpp
     swd_ports.cpp
     swd_search.cpp
+    swim_frames.cpp
+    swim_line.cpp
     swo_line.cpp
     swo_manchester.cpp
     swo_rate.cpp
