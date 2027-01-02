@@ -118,11 +118,16 @@ add_library(bitoscope_decoders_lowlevel STATIC
     dshot_classes.cpp
     dshot_frame.cpp
     dshot_line.cpp
+    native_pwm.cpp
+    pwm_classes.cpp
+    pwm_line.cpp
+    pwm_run.cpp
+    pwm_text.cpp
 )
 target_include_directories(bitoscope_decoders_lowlevel PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(bitoscope_decoders_lowlevel
     PUBLIC bitoscope_decoder_c_sdk
-    PRIVATE bitoscope_display_text
+    PRIVATE bitoscope_display_text bitoscope_fixed_math
 )
 target_compile_features(bitoscope_decoders_lowlevel PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_decoders_lowlevel)
