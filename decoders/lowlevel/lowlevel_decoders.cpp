@@ -22,6 +22,7 @@
 #include "native_parallel.h"
 #include "native_ps2.h"
 #include "native_psi5.h"
+#include "native_rffe.h"
 #include "native_sd_bus.h"
 #include "native_sent.h"
 #include "native_spi.h"
@@ -53,6 +54,7 @@ constexpr auto kOffered = std::to_array<Offered>({
     {"spi", make<NativeSpi>},
     {"i2c", make<NativeI2c>},
     {"i3c", make<NativeI3c>},
+    {"rffe", make<NativeRffe>},
     {"can", make<NativeCan>},
     {"tpiu", make<NativeTpiu>},
     {"i2s", make<NativeI2s>},

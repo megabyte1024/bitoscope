@@ -21,6 +21,8 @@ add_library(bitoscope_decoders_lowlevel STATIC
     jtag_tap.cpp
     lowlevel_decoders.cpp
     manchester_line.cpp
+    mipi_lines.cpp
+    mipi_sequence.cpp
     native_can.cpp
     native_cjtag.cpp
     native_flexray.cpp
@@ -35,6 +37,7 @@ add_library(bitoscope_decoders_lowlevel STATIC
     native_parallel.cpp
     native_ps2.cpp
     native_psi5.cpp
+    native_rffe.cpp
     native_sd_bus.cpp
     native_sent.cpp
     native_spi.cpp
@@ -47,6 +50,9 @@ add_library(bitoscope_decoders_lowlevel STATIC
     onewire_bus.cpp
     psi5_frame.cpp
     psi5_line.cpp
+    rffe_bus.cpp
+    rffe_declaration.cpp
+    rffe_registers.cpp
     sd_bus_data.cpp
     sd_bus_declaration.cpp
     sd_bus_tokens.cpp
