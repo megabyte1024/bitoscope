@@ -12,6 +12,8 @@ add_library(bitoscope_decoders_lowlevel STATIC
     native_jtag.cpp
     native_mdio.cpp
     native_onewire.cpp
+    native_parallel.cpp
+    native_ps2.cpp
     native_spi.cpp
     native_swd.cpp
     native_tpiu.cpp
