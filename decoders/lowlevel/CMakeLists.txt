@@ -4,10 +4,12 @@ add_library(bitoscope_decoders_lowlevel STATIC
     can_frame.cpp
     frame_search.cpp
     itm_packets.cpp
+    jtag_tap.cpp
     lowlevel_decoders.cpp
     native_can.cpp
     native_i2c.cpp
     native_i2s.cpp
+    native_jtag.cpp
     native_onewire.cpp
     native_spi.cpp
     native_tpiu.cpp
