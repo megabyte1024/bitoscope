@@ -11,6 +11,7 @@
 #include "native_can.h"
 #include "native_i2c.h"
 #include "native_i2s.h"
+#include "native_onewire.h"
 #include "native_spi.h"
 #include "native_tpiu.h"
 #include "native_uart.h"
@@ -38,6 +39,7 @@ constexpr auto kOffered = std::to_array<Offered>({
     {"can", make<NativeCan>},
     {"tpiu", make<NativeTpiu>},
     {"i2s", make<NativeI2s>},
+    {"onewire", make<NativeOneWire>},
 });
 
 }
