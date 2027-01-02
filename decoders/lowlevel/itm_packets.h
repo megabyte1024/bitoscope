@@ -87,6 +87,7 @@ class ItmPackets {
   void restart();
   void finish();
 
+  bool isSearching() const { return state_ == State::searching; }
   uint64_t oldestOpen() const { return open_.empty() ? UINT64_MAX : open_.all().front().begin; }
 
  private:

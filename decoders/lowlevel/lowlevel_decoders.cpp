@@ -24,6 +24,7 @@
 #include "native_sent.h"
 #include "native_spi.h"
 #include "native_swd.h"
+#include "native_swo.h"
 #include "native_tpiu.h"
 #include "native_uart.h"
 #include "native_usb.h"
@@ -54,6 +55,7 @@ constexpr auto kOffered = std::to_array<Offered>({
     {"onewire", make<NativeOneWire>},
     {"jtag", make<NativeJtag>},
     {"swd", make<NativeSwd>},
+    {"swo", make<NativeSwo>},
     {"mdio", make<NativeMdio>},
     {"ps2", make<NativePs2>},
     {"parallel", make<NativeParallel>},

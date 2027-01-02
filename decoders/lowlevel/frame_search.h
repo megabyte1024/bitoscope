@@ -29,6 +29,7 @@ class FrameSearch {
   std::optional<Found> search();
 
   void frameSeemedFound();
+  void forgetEdges() { edges_.clear(); }
   void frameProvenGood();
 
  private:

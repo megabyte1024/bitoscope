@@ -154,6 +154,12 @@ void TpiuStream::lose(uint64_t now) {
   sink_.syncLost(firstUnread);
 }
 
+void TpiuStream::breakOff(uint64_t now) {
+  lose(now);
+  search_.forgetEdges();
+  history_ = 0;
+}
+
 uint64_t TpiuStream::oldestOpen() const {
   if (!synced_) return UINT64_MAX;
   if (frameBytes_ > 0) return frame_[0].begin;

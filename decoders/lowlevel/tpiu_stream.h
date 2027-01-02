@@ -36,6 +36,7 @@ class TpiuStream {
       : dataLines_(dataLines), sink_(sink), search_(dataLines, itmSource) {}
 
   void clockEdges(std::span<const ClockedLevels> edges);
+  void breakOff(uint64_t now);
 
   uint64_t oldestOpen() const;
 

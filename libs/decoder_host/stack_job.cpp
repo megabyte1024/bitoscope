@@ -242,6 +242,11 @@ std::optional<StackProblem> StackJob::addUpLateness() {
     for (const StackLink& link : stage.asked.reads) below = (std::max)(below, stageAt(link.from).late_through);
     stage.late_through = lateThrough(below, stage.late);
     if (stage.late_through <= most_late) continue;
+    if (stage.late == UINT64_MAX) {
+      return StackProblem{at, std::format("decoder '{}' tells its results any time after they have ended with these settings: "
+                                          "no trigger can wait for that",
+                                          stage.info.name)};
+    }
     return StackProblem{
         at, std::format("decoder '{}' says its results come up to {} samples late: no trigger can wait for that",
                         stage.info.name, withThousands(stage.late_through))};
