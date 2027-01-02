@@ -10,6 +10,7 @@
 
 #include "native_can.h"
 #include "native_cjtag.h"
+#include "native_dali.h"
 #include "native_espi.h"
 #include "native_flexray.h"
 #include "native_i2c.h"
@@ -80,6 +81,7 @@ constexpr auto kOffered = std::to_array<Offered>({
     {"flexray", make<NativeFlexray>},
     {"cjtag", make<NativeCjtag>},
     {"swim", make<NativeSwim>},
+    {"dali", make<NativeDali>},
 });
 
 }
