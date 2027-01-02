@@ -16,6 +16,7 @@
 #include "native_onewire.h"
 #include "native_parallel.h"
 #include "native_ps2.h"
+#include "native_sent.h"
 #include "native_spi.h"
 #include "native_swd.h"
 #include "native_tpiu.h"
@@ -50,6 +51,7 @@ constexpr auto kOffered = std::to_array<Offered>({
     {"mdio", make<NativeMdio>},
     {"ps2", make<NativePs2>},
     {"parallel", make<NativeParallel>},
+    {"sent", make<NativeSent>},
 });
 
 }

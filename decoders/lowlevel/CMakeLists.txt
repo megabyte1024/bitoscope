@@ -14,11 +14,16 @@ add_library(bitoscope_decoders_lowlevel STATIC
     native_onewire.cpp
     native_parallel.cpp
     native_ps2.cpp
+    native_sent.cpp
     native_spi.cpp
     native_swd.cpp
     native_tpiu.cpp
     native_uart.cpp
     onewire_bus.cpp
+    sent_line.cpp
+    sent_pulse.cpp
+    sent_search.cpp
+    sent_serial.cpp
     source_watch.cpp
     swd_ports.cpp
     swd_search.cpp
