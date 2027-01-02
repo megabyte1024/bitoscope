@@ -68,6 +68,7 @@ add_library(bitoscope_decoders_lowlevel STATIC
     native_tpiu.cpp
     native_uart.cpp
     native_usb.cpp
+    native_wiegand.cpp
     onewire_bus.cpp
     psi5_frame.cpp
     psi5_line.cpp
@@ -106,6 +107,8 @@ add_library(bitoscope_decoders_lowlevel STATIC
     usb_requests.cpp
     usb_speed.cpp
     usb_transactions.cpp
+    wiegand_formats.cpp
+    wiegand_lines.cpp
 )
 target_include_directories(bitoscope_decoders_lowlevel PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(bitoscope_decoders_lowlevel
