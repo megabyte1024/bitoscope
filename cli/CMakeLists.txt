@@ -215,7 +215,7 @@ add_library(bitoscope_cli_annotation_filter STATIC
 )
 
 target_include_directories(bitoscope_cli_annotation_filter PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(bitoscope_cli_annotation_filter PUBLIC bitoscope_decode)
+target_link_libraries(bitoscope_cli_annotation_filter PUBLIC bitoscope_decode PRIVATE bitoscope_joined_text)
 target_compile_features(bitoscope_cli_annotation_filter PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_cli_annotation_filter)
 

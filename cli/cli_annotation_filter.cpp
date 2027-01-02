@@ -9,6 +9,7 @@
 #include <format>
 
 #include "annotation_role.h"
+#include "joined_text.h"
 
 namespace bitoscope::cli {
 
@@ -61,11 +62,11 @@ std::expected<AnnotationClassRequest, std::string> parseAnnotationClassRequest(s
 namespace {
 
 std::string declaredList(const std::vector<decode::AnnotationClass>& classes) {
-  std::string list;
+  std::vector<std::string> names;
   for (const decode::AnnotationClass& cls : classes) {
-    list += std::format("{}{} ({})", list.empty() ? "" : ", ", annotationClassWord(cls), cls.id);
+    names.push_back(std::format("{} ({})", annotationClassWord(cls), cls.id));
   }
-  return list;
+  return joined_text::joinedInRanges(names);
 }
 
 }
