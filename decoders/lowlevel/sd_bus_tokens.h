@@ -15,7 +15,7 @@ namespace bitoscope::decoders_lowlevel {
 
 enum class SdResponse { none, r1, r1b, r2, r3, r4, r5, r6, r7 };
 
-inline constexpr std::array<const char*, 9> kSdResponseNames{"", "R1", "R1b", "R2", "R3", "R4", "R5", "R6", "R7"};
+inline constexpr std::array<std::string_view, 9> kSdResponseNames{"", "R1", "R1b", "R2", "R3", "R4", "R5", "R6", "R7"};
 
 enum class SdData { none, read, write };
 

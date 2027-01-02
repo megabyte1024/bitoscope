@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <format>
 #include <string>
+#include <string_view>
 
 #include "native_usb.h"
 
@@ -20,7 +21,7 @@ bool asks(UsbPid pid) { return usbIsToken(pid) && pid != UsbPid::sof; }
 
 std::string textOf(const UsbTransaction& t, bool damaged) {
   std::string text = std::format("{} {}.{}", usbPidName(t.token), t.address, t.endpoint);
-  const char* separator = ": ";
+  std::string_view separator = ": ";
   const auto add = [&](std::string_view part) {
     text += std::format("{}{}", separator, part);
     separator = ", ";

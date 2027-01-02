@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <format>
+#include <string_view>
 
 #include "numbers_as_text.h"
 #include "onewire_bus.h"
@@ -23,10 +24,10 @@ DecoderDeclaration NativeOneWire::declaration() const {
   d.display = "1-Wire";
   d.version = "0.6.0";
   d.channels = {{.name = "line", .description = "data line, high when idle", .display = "1-Wire"}};
-  const auto on = [](uint32_t row, uint32_t id, const char* name, AnnotationRole role,
+  const auto on = [](uint32_t row, uint32_t id, std::string_view name, AnnotationRole role,
                      ValueFormat format = ValueFormat::none, uint32_t digits = 0) {
     return plugin::AnnotationClass{
-        .id = id, .name = name, .format = format, .hexDigits = digits, .role = role, .rows = {row}};
+        .id = id, .name = std::string(name), .format = format, .hexDigits = digits, .role = role, .rows = {row}};
   };
   d.classes = {
       on(kRowBytes, kClassByte, "Byte", AnnotationRole::data, ValueFormat::hex, 2),

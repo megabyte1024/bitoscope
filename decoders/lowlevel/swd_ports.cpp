@@ -6,13 +6,14 @@
 
 #include <array>
 #include <format>
+#include <string_view>
 #include <utility>
 
 namespace bitoscope::decoders_lowlevel {
 
 namespace {
 
-const char* memoryPortRegister(uint32_t offset) {
+std::string_view memoryPortRegister(uint32_t offset) {
   switch (offset) {
     case 0x00: return "CSW";
     case 0x04: return "TAR";
@@ -29,7 +30,7 @@ const char* memoryPortRegister(uint32_t offset) {
     case 0xF4: return "CFG";
     case 0xF8: return "BASE";
     case 0xFC: return "IDR";
-    default: return nullptr;
+    default: return {};
   }
 }
 
@@ -62,7 +63,7 @@ void SwdPorts::targetSelected(uint32_t target) {
   target_ = target;
 }
 
-const char* SwdPorts::nameOf(DpRegister dpRegister) {
+std::string_view SwdPorts::nameOf(DpRegister dpRegister) {
   switch (dpRegister) {
     case DpRegister::unknown: break;
     case DpRegister::dpidr: return "DPIDR";
@@ -80,7 +81,7 @@ const char* SwdPorts::nameOf(DpRegister dpRegister) {
     case DpRegister::select: return "SELECT";
     case DpRegister::rdbuff: return "RDBUFF";
   }
-  return nullptr;
+  return {};
 }
 
 SwdPorts::DpRegister SwdPorts::dpRegister(const SwdRequest& request, bool inResetState) const {
@@ -118,13 +119,13 @@ std::optional<SwdPorts::ApRegister> SwdPorts::apRegister(uint32_t address) const
 std::string SwdPorts::nameOf(const ApRegister& ap) const {
   constexpr uint32_t kFirstRegisterInAdiv6 = 0xD00;
   const bool inMemoryPort = ap.isIdr() || !selected_.otherThanMemoryPorts.contains(ap.port);
-  const char* name = nullptr;
+  std::string_view name;
   if (inMemoryPort) {
     if (!ap.adiv6) name = memoryPortRegister(ap.offset);
     if (ap.adiv6 && ap.offset >= kFirstRegisterInAdiv6) name = memoryPortRegister(ap.offset - kFirstRegisterInAdiv6);
   }
   const std::string port = ap.adiv6 ? std::format("AP 0x{:04X}", ap.port) : std::format("AP {}", ap.port);
-  if (name != nullptr) return std::format("{} {}", port, name);
+  if (!name.empty()) return std::format("{} {}", port, name);
   return std::format("{} register 0x{:0{}X}", port, ap.offset, ap.adiv6 ? 3 : 2);
 }
 
@@ -133,8 +134,8 @@ std::string SwdPorts::registerName(const SwdRequest& request, bool inResetState)
     const auto ap = apRegister(request.address);
     return ap ? nameOf(*ap) : std::format("AP register 0x{:02X}", request.address);
   }
-  const char* name = nameOf(dpRegister(request, inResetState));
-  return name != nullptr ? std::format("DP {}", name) : std::format("DP register 0x{:02X}", request.address);
+  const std::string_view name = nameOf(dpRegister(request, inResetState));
+  return !name.empty() ? std::format("DP {}", name) : std::format("DP register 0x{:02X}", request.address);
 }
 
 std::string SwdPorts::originOfReadValue(const SwdRequest& request) const {

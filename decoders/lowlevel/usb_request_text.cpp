@@ -193,7 +193,7 @@ void addInterface(Fields& f) {
 }
 
 void addEndpoint(Fields& f) {
-  static constexpr std::array<const char*, 4> kTransfers{"control", "isochronous", "bulk", "interrupt"};
+  static constexpr std::array<std::string_view, 4> kTransfers{"control", "isochronous", "bulk", "interrupt"};
   if (f.has(3)) f.add(kTransfers[f.byte(3) & 3]);
   if (f.has(4, 2)) f.add(std::format("max packet {}", f.word(4) & 0x7FF));
   if (f.has(6)) f.add(std::format("interval {}", f.byte(6)));
@@ -205,7 +205,7 @@ std::string headingOf(const Fields& f, uint8_t index) {
     case kDeviceQualifier: return "Device qualifier descriptor";
     case kConfiguration:
     case kOtherSpeed: {
-      const char* name = f.byte(1) == kConfiguration ? "Configuration" : "Other speed configuration";
+      std::string_view name = f.byte(1) == kConfiguration ? "Configuration" : "Other speed configuration";
       return f.has(5) ? std::format("{} descriptor {}", name, f.byte(5)) : std::format("{} descriptor", name);
     }
     case kString: return std::format("String descriptor {}", index);
@@ -233,7 +233,7 @@ bool usbHasDescriptors(const UsbSetup& setup) {
 }
 
 std::string usbRequestText(const UsbSetup& setup) {
-  static constexpr std::array<const char*, 4> kTypes{"standard", "class", "vendor", "reserved"};
+  static constexpr std::array<std::string_view, 4> kTypes{"standard", "class", "vendor", "reserved"};
   const uint8_t type = (setup[0] >> 5) & 3;
   if (type == 0) return standardText(setup);
   return std::format("{} request 0x{:02X} to {}: value 0x{:04X}, index 0x{:04X}, {}", kTypes[type], setup[1],

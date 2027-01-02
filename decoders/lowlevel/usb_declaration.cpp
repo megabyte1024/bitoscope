@@ -3,6 +3,7 @@
  */
 
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "native_usb.h"
@@ -34,9 +35,9 @@ DecoderDeclaration NativeUsb::declaration() const {
        .allowedValues = {"yes", "no"},
        .display = "Show bits"},
   };
-  const auto add = [&d](uint32_t id, std::string name, AnnotationRole role, uint32_t row,
+  const auto add = [&d](uint32_t id, std::string_view name, AnnotationRole role, uint32_t row,
                         ValueFormat format = ValueFormat::none, uint32_t digits = 0) {
-    d.classes.push_back({.id = id, .name = std::move(name), .format = format, .hexDigits = digits, .role = role, .rows = {row}});
+    d.classes.push_back({.id = id, .name = std::string(name), .format = format, .hexDigits = digits, .role = role, .rows = {row}});
   };
   add(kClassBit, "", AnnotationRole::bit, kRowBits, ValueFormat::decimal);
   add(kClassSync, "Sync", AnnotationRole::start, kRowFields);
@@ -68,7 +69,7 @@ DecoderDeclaration NativeUsb::declaration() const {
   add(kClassPacketCut, "Packet cut", AnnotationRole::error, kRowErrors);
   add(kClassSe1, "SE1", AnnotationRole::error, kRowErrors);
   for (uint32_t pid = 1; pid < kPids; ++pid) {
-    add(kClassPid + pid, std::string(usbPidName(static_cast<UsbPid>(pid))), AnnotationRole::control, kRowFields);
+    add(kClassPid + pid, usbPidName(static_cast<UsbPid>(pid)), AnnotationRole::control, kRowFields);
   }
   d.rows = {{kRowBits, "Bits"},         {kRowFields, "Fields"},     {kRowPackets, "Packets"},
             {kRowTransactions, "Transactions"}, {kRowRequests, "Requests"}, {kRowBus, "Bus"},

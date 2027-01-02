@@ -38,12 +38,12 @@ DecoderDeclaration NativeMdio::declaration() const {
        .allowedValues = {"yes", "no"},
        .display = "Show bits"},
   };
-  const auto add = [&d](uint32_t id, const char* name, AnnotationRole role, std::vector<uint32_t> rows,
+  const auto add = [&d](uint32_t id, std::string_view name, AnnotationRole role, std::vector<uint32_t> rows,
                         ValueFormat format = ValueFormat::none, uint32_t digits = 0) {
     d.classes.push_back(
-        {.id = id, .name = name, .format = format, .hexDigits = digits, .role = role, .rows = std::move(rows)});
+        {.id = id, .name = std::string(name), .format = format, .hexDigits = digits, .role = role, .rows = std::move(rows)});
   };
-  const auto field = [&add](uint32_t id, const char* name, AnnotationRole role, uint32_t digits) {
+  const auto field = [&add](uint32_t id, std::string_view name, AnnotationRole role, uint32_t digits) {
     add(id, name, role, {kRowFields}, ValueFormat::hex, digits);
   };
   add(kClassFrame, "", AnnotationRole::data, {kRowFrames}, ValueFormat::text);

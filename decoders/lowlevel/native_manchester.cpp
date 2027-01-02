@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <format>
+#include <string_view>
 
 #include "manchester_line.h"
 #include "numbers_as_text.h"
@@ -62,9 +63,9 @@ DecoderDeclaration NativeManchester::declaration() const {
        .allowedValues = {"yes", "no"},
        .display = "Show bits"},
   };
-  const auto on = [](uint32_t row, uint32_t id, const char* name, AnnotationRole role,
+  const auto on = [](uint32_t row, uint32_t id, std::string_view name, AnnotationRole role,
                      ValueFormat format = ValueFormat::none) {
-    return plugin::AnnotationClass{.id = id, .name = name, .format = format, .role = role, .rows = {row}};
+    return plugin::AnnotationClass{.id = id, .name = std::string(name), .format = format, .role = role, .rows = {row}};
   };
   d.classes = {
       on(kRowBits, kClassBit, "", AnnotationRole::bit, ValueFormat::decimal),

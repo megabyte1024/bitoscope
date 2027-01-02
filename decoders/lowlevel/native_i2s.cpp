@@ -88,14 +88,14 @@ DecoderDeclaration NativeI2s::declaration() const {
        .display = "Show bits"},
   };
   std::vector<uint32_t> hexClasses;
-  const auto addWord = [&](uint32_t place, const std::string& name) {
+  const auto addWord = [&](uint32_t place, std::string_view name) {
     d.classes.push_back({.id = kClassLeft + place,
-                         .name = name,
+                         .name = std::string(name),
                          .format = ValueFormat::text,
                          .role = AnnotationRole::data,
                          .rows = {kRowValues, kRowValues2}});
     d.classes.push_back({.id = kClassLeftHex + place,
-                         .name = name,
+                         .name = std::string(name),
                          .format = ValueFormat::hex,
                          .hexDigitsOption = "word_bits",
                          .role = AnnotationRole::data,
@@ -122,24 +122,24 @@ DecoderDeclaration NativeI2s::declaration() const {
   d.rows = {{kRowBits, "SD bits"},           {kRowHex, "SD hex"},           {kRowValues, "SD"},
             {kRowBits2, "SD2 bits", "sd2"}, {kRowHex2, "SD2 hex", "sd2"}, {kRowValues2, "SD2", "sd2"},
             {kRowErrors, "Errors"}};
-  const auto addBits = [&](uint32_t row, uint32_t sourceRow, const char* line) {
+  const auto addBits = [&](uint32_t row, uint32_t sourceRow, std::string_view line) {
     d.rowSources.push_back({.row = row,
                             .cls = kClassBit,
                             .sourceRow = sourceRow,
                             .sourceClasses = hexClasses,
                             .enableOption = "show_bits",
                             .rule = RowRule::clockEdges,
-                            .edges = {.clockChannel = "sck", .dataChannel = line, .countOption = "word_bits"}});
+                            .edges = {.clockChannel = "sck", .dataChannel = std::string(line), .countOption = "word_bits"}});
   };
   addBits(kRowBits, kRowHex, "sd");
   addBits(kRowBits2, kRowHex2, "sd2");
-  const auto addOutput = [&](const char* line, const char* display) {
-    d.outputs.push_back({.name = line,
+  const auto addOutput = [&](std::string_view line, std::string_view display) {
+    d.outputs.push_back({.name = std::string(line),
                          .description = std::format("words of each frame on {}", display),
                          .type = plugin::StreamType::packets,
                          .widthOption = "word_bits",
-                         .requiresChannel = line,
-                         .display = display,
+                         .requiresChannel = std::string(line),
+                         .display = std::string(display),
                          .carries = "i2s"});
   };
   addOutput("sd", "SD");

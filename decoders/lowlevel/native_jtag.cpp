@@ -60,9 +60,9 @@ DecoderDeclaration NativeJtag::declaration() const {
                          .role = roleOf(state),
                          .rows = {kRowState}});
   }
-  const auto addShift = [&d](uint32_t id, const char* name, AnnotationRole role, ValueFormat format, uint32_t rowTdi,
+  const auto addShift = [&d](uint32_t id, std::string_view name, AnnotationRole role, ValueFormat format, uint32_t rowTdi,
                              uint32_t rowTdo) {
-    d.classes.push_back({.id = id, .name = name, .format = format, .role = role, .rows = {rowTdi, rowTdo}});
+    d.classes.push_back({.id = id, .name = std::string(name), .format = format, .role = role, .rows = {rowTdi, rowTdo}});
   };
   addShift(kClassInstruction, "Instruction", AnnotationRole::control, ValueFormat::text, kRowTdi, kRowTdo);
   addShift(kClassData, "Data", AnnotationRole::data, ValueFormat::text, kRowTdi, kRowTdo);

@@ -10,6 +10,7 @@
 #include <format>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include "can_frame.h"
@@ -60,13 +61,13 @@ DecoderDeclaration NativeCan::declaration() const {
        .allowedValues = {"yes", "no"},
        .display = "Show bits"},
   };
-  const auto field = [](uint32_t id, const char* name, AnnotationRole role, ValueFormat format = ValueFormat::none,
+  const auto field = [](uint32_t id, std::string_view name, AnnotationRole role, ValueFormat format = ValueFormat::none,
                         uint32_t digits = 0) {
     return plugin::AnnotationClass{
-        .id = id, .name = name, .format = format, .hexDigits = digits, .role = role, .rows = {kRowFields}};
+        .id = id, .name = std::string(name), .format = format, .hexDigits = digits, .role = role, .rows = {kRowFields}};
   };
-  const auto fault = [](uint32_t id, const char* name, AnnotationRole role = AnnotationRole::error) {
-    return plugin::AnnotationClass{.id = id, .name = name, .role = role, .rows = {kRowErrors}};
+  const auto fault = [](uint32_t id, std::string_view name, AnnotationRole role = AnnotationRole::error) {
+    return plugin::AnnotationClass{.id = id, .name = std::string(name), .role = role, .rows = {kRowErrors}};
   };
   d.classes = {
       field(kClassStart, "Start", AnnotationRole::start),
@@ -130,7 +131,7 @@ constexpr uint64_t kHalfBitsOfHeldLow = 32;
 constexpr uint64_t kMostHalfBitsOfTail = 30;
 
 CanTiming timingOf(const plugin::DecodeJob& job) {
-  const auto bitLength = [&job](const char* option) {
+  const auto bitLength = [&job](std::string_view option) {
     const uint64_t perSecond = static_cast<uint64_t>(job.optionInt(option).value_or(1));
     return (job.sampleRateMilliHz << CanTiming::kFractionBits) / (perSecond * 1000);
   };

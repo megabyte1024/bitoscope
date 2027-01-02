@@ -9,6 +9,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 
 #include "swd_request.h"
 
@@ -66,7 +67,7 @@ class SwdPorts {
 
   static constexpr uint32_t kVersionOfAdiv6 = 3;
 
-  static const char* nameOf(DpRegister dpRegister);
+  static std::string_view nameOf(DpRegister dpRegister);
   DpRegister dpRegister(const SwdRequest& request, bool inResetState) const;
   std::optional<ApRegister> apRegister(uint32_t address) const;
   std::string nameOf(const ApRegister& apRegister) const;

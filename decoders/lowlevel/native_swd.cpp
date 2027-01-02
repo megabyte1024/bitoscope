@@ -41,12 +41,12 @@ DecoderDeclaration NativeSwd::declaration() const {
        .allowedValues = {"yes", "no"},
        .display = "Show bits"},
   };
-  const auto plain = [&d](uint32_t id, const char* name, AnnotationRole role, std::vector<uint32_t> rows) {
-    d.classes.push_back({.id = id, .name = name, .role = role, .rows = std::move(rows)});
+  const auto plain = [&d](uint32_t id, std::string_view name, AnnotationRole role, std::vector<uint32_t> rows) {
+    d.classes.push_back({.id = id, .name = std::string(name), .role = role, .rows = std::move(rows)});
   };
-  const auto request = [&d](uint32_t id, const char* name) {
+  const auto request = [&d](uint32_t id, std::string_view name) {
     d.classes.push_back({.id = id,
-                         .name = name,
+                         .name = std::string(name),
                          .format = ValueFormat::hex,
                          .hexDigits = 2,
                          .role = AnnotationRole::address,

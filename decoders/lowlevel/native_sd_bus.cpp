@@ -192,10 +192,10 @@ class SdBusJob {
     if (known->data != SdData::none) startTransfer(*known, argument, count, now);
   }
 
-  void await(const SdCommand& command, uint32_t argument, const std::string& name) {
+  void await(const SdCommand& command, uint32_t argument, std::string_view name) {
     const bool deselectsAll = command.index == 7 && (argument >> 16) == 0;
     if (command.response == SdResponse::none || deselectsAll) return;
-    awaited_ = Awaited{command.response, name, std::nullopt};
+    awaited_ = Awaited{command.response, std::string(name), std::nullopt};
     silence_ = 0;
   }
 

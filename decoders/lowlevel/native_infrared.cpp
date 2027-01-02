@@ -66,7 +66,7 @@ class InfraredLine {
   std::string lengthText(uint64_t samples) const {
     return std::format("{} us", withThousands((samples * 1'000'000 + timing_.rateHz / 2) / timing_.rateHz));
   }
-  void showPulse(uint64_t begin, uint64_t end, uint32_t cls, const std::string& text) {
+  void showPulse(uint64_t begin, uint64_t end, uint32_t cls, std::string_view text) {
     out_.emitBytes(begin, end, NativeInfrared::kRowPulses, cls, std::vector<uint8_t>(text.begin(), text.end()));
   }
 
@@ -204,10 +204,10 @@ DecoderDeclaration NativeInfrared::declaration() const {
                 .defaultValue = "yes",
                 .allowedValues = {"yes", "no"},
                 .display = "Show bits"}};
-  const auto on = [](uint32_t row, uint32_t id, const char* name, AnnotationRole role,
+  const auto on = [](uint32_t row, uint32_t id, std::string_view name, AnnotationRole role,
                      ValueFormat format = ValueFormat::none, uint32_t digits = 0) {
     return plugin::AnnotationClass{
-        .id = id, .name = name, .format = format, .hexDigits = digits, .role = role, .rows = {row}};
+        .id = id, .name = std::string(name), .format = format, .hexDigits = digits, .role = role, .rows = {row}};
   };
   d.classes = {
       on(kRowKeys, kClassKey, "", AnnotationRole::data, ValueFormat::text),

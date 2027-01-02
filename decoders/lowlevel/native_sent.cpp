@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <format>
 #include <limits>
+#include <string_view>
 
 #include "numbers_as_text.h"
 #include "sent_line.h"
@@ -60,10 +61,10 @@ DecoderDeclaration NativeSent::declaration() const {
        .defaultValue = "auto",
        .allowedValues = {{"auto", "Short and enhanced messages"}, {"none", "None"}},
        .display = "Serial messages"}};
-  const auto on = [](uint32_t row, uint32_t id, const char* name, AnnotationRole role,
+  const auto on = [](uint32_t row, uint32_t id, std::string_view name, AnnotationRole role,
                      ValueFormat format = ValueFormat::none, uint32_t digits = 0) {
     return plugin::AnnotationClass{
-        .id = id, .name = name, .format = format, .hexDigits = digits, .role = role, .rows = {row}};
+        .id = id, .name = std::string(name), .format = format, .hexDigits = digits, .role = role, .rows = {row}};
   };
   d.classes = {
       on(kRowPulses, kClassCalibration, "Calibration", AnnotationRole::start),

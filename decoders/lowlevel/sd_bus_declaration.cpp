@@ -45,9 +45,9 @@ DecoderDeclaration NativeSdBus::declaration() const {
        .max = 2048,
        .display = "Block bytes"},
   };
-  const auto add = [&d](uint32_t id, const char* name, AnnotationRole role, uint32_t row,
+  const auto add = [&d](uint32_t id, std::string_view name, AnnotationRole role, uint32_t row,
                         ValueFormat format = ValueFormat::none, uint32_t digits = 0) {
-    d.classes.push_back({.id = id, .name = name, .format = format, .hexDigits = digits, .role = role, .rows = {row}});
+    d.classes.push_back({.id = id, .name = std::string(name), .format = format, .hexDigits = digits, .role = role, .rows = {row}});
   };
   add(kClassCommand, "", AnnotationRole::control, kRowCommands, ValueFormat::text);
   add(kClassIndex, "Index", AnnotationRole::address, kRowFields, ValueFormat::decimal);
@@ -64,7 +64,7 @@ DecoderDeclaration NativeSdBus::declaration() const {
   add(kClassNegativeCrcStatus, "Negative CRC status", AnnotationRole::error, kRowErrors);
   add(kClassWrongCrcStatus, "Wrong CRC status", AnnotationRole::error, kRowErrors, ValueFormat::hex, 1);
   add(kClassNoCrcStatus, "No CRC status", AnnotationRole::error, kRowErrors);
-  constexpr const char* kWrongCrc16[kDataLines] = {"Wrong CRC16 on DAT0", "Wrong CRC16 on DAT1", "Wrong CRC16 on DAT2",
+  constexpr std::array<std::string_view, kDataLines> kWrongCrc16{"Wrong CRC16 on DAT0", "Wrong CRC16 on DAT1", "Wrong CRC16 on DAT2",
                                                    "Wrong CRC16 on DAT3"};
   for (uint32_t i = 0; i < kDataLines; ++i) {
     add(kClassWrongCrc16 + i, kWrongCrc16[i], AnnotationRole::error, kRowErrors);

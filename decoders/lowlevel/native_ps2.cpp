@@ -9,6 +9,7 @@
 #include <bit>
 #include <cstdint>
 #include <format>
+#include <string_view>
 
 #include "numbers_as_text.h"
 
@@ -30,10 +31,10 @@ DecoderDeclaration NativePs2::declaration() const {
                 .defaultValue = "yes",
                 .allowedValues = {"yes", "no"},
                 .display = "Show bits"}};
-  const auto add = [&d](uint32_t id, const char* name, AnnotationRole role, uint32_t row,
+  const auto add = [&d](uint32_t id, std::string_view name, AnnotationRole role, uint32_t row,
                         ValueFormat format = ValueFormat::none, uint32_t digits = 0) {
     d.classes.push_back(
-        {.id = id, .name = name, .format = format, .hexDigits = digits, .role = role, .rows = {row}});
+        {.id = id, .name = std::string(name), .format = format, .hexDigits = digits, .role = role, .rows = {row}});
   };
   add(kClassFromDevice, "From device", AnnotationRole::data, kRowBytes, ValueFormat::hex, 2);
   add(kClassToDevice, "To device", AnnotationRole::data, kRowBytes, ValueFormat::hex, 2);
@@ -45,12 +46,12 @@ DecoderDeclaration NativePs2::declaration() const {
   add(kClassHeld, "Clock held by host", AnnotationRole::info, kRowBus);
   add(kClassBit, "", AnnotationRole::bit, kRowBits, ValueFormat::decimal);
   d.rows = {{kRowBits, "Bits"}, {kRowBytes, "Bytes"}, {kRowBus, "Bus"}, {kRowErrors, "Errors"}};
-  const auto output = [&d](const char* name, const char* description, const char* display) {
-    d.outputs.push_back({.name = name,
-                         .description = description,
+  const auto output = [&d](std::string_view name, std::string_view description, std::string_view display) {
+    d.outputs.push_back({.name = std::string(name),
+                         .description = std::string(description),
                          .type = plugin::StreamType::words,
                          .width = 8,
-                         .display = display,
+                         .display = std::string(display),
                          .carries = "ps2"});
   };
   output("from_device", "bytes sent by device", "From device");
