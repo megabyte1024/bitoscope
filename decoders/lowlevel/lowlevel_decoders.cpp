@@ -9,6 +9,7 @@
 #include <format>
 
 #include "native_can.h"
+#include "native_flexray.h"
 #include "native_i2c.h"
 #include "native_i2s.h"
 #include "native_infrared.h"
@@ -62,6 +63,7 @@ constexpr auto kOffered = std::to_array<Offered>({
     {"sd_bus", make<NativeSdBus>},
     {"usb", make<NativeUsb>},
     {"psi5", make<NativePsi5>},
+    {"flexray", make<NativeFlexray>},
 });
 
 }
