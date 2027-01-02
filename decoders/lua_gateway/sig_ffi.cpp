@@ -154,7 +154,8 @@ int pushDecodeArguments(lua_State* L) {
   lua_pushvalue(L, 3);
   lua_pushvalue(L, 4);
   lua_pushvalue(L, 5);
-  lua_call(L, 6, 3);
+  lua_pushvalue(L, 6);
+  lua_call(L, 7, 3);
   return 3;
 }
 

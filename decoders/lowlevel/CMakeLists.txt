@@ -12,10 +12,13 @@ add_library(bitoscope_decoders_lowlevel STATIC
     native_jtag.cpp
     native_onewire.cpp
     native_spi.cpp
+    native_swd.cpp
     native_tpiu.cpp
     native_uart.cpp
     onewire_bus.cpp
     source_watch.cpp
+    swd_ports.cpp
+    swd_search.cpp
     tpiu_frame.cpp
     tpiu_stream.cpp
 )

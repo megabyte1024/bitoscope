@@ -360,6 +360,15 @@ void pushStreams(lua_State* L, const bitoscope_decode_job* job, bool outputs) {
   }
 }
 
+void pushInputWidths(lua_State* L, const bitoscope_decode_job* job) {
+  lua_newtable(L);
+  for (size_t i = 0; i < job->num_inputs; ++i) {
+    if (job->inputs[i].bound == 0) continue;
+    pushWhole(L, job->inputs[i].width);
+    lua_setfield(L, -2, job->inputs[i].name);
+  }
+}
+
 int callDecode(lua_State* L) {
   const auto* job = static_cast<const bitoscope_decode_job*>(lua_touserdata(L, 1));
   void* in = lua_touserdata(L, 2);
@@ -378,7 +387,8 @@ int callDecode(lua_State* L) {
   pushFacts(L, job, script->decl);
   pushStreams(L, job, true);
   pushStreams(L, job, false);
-  lua_call(L, 5, 3);
+  pushInputWidths(L, job);
+  lua_call(L, 6, 3);
   lua_pushvalue(L, 3);
   lua_insert(L, 4);
   lua_call(L, 3, 1);

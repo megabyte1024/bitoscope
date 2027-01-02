@@ -132,7 +132,7 @@ local function bytes_of_u64(v)
   return t
 end
 
-return function(api, input, annotations, facts, outputs, inputs)
+return function(api, input, annotations, facts, outputs, inputs, input_widths)
   local C = ffi.cast("const bitoscope_lua_api*", api)
   local inp = ffi.cast("bitoscope_decode_input*", input)
   local out = ffi.cast("bitoscope_annotations*", annotations)
@@ -301,6 +301,7 @@ return function(api, input, annotations, facts, outputs, inputs)
   sig.inputs = {}
   for name, index in pairs(inputs) do
     sig.inputs[name] = {
+      width = input_widths[name],
       next = function()
         local r = C.next_item(inp, index, item)
         if r == OK then
