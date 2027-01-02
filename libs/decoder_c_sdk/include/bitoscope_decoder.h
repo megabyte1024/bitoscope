@@ -123,8 +123,9 @@ int bitoscope_settle(bitoscope_annotations* out, uint64_t sample);
  * BOUNDARY after it is the number of samples from the end of its last clock to its end. A packets output carries BEGIN
  * (value: what the protocol says of the whole packet), DATA (one word) and BOUNDARY (the end of the packet). For I2C a
  * packet is a transfer from START to STOP or to the next START: BEGIN from START to the answer to the address, value:
- * address (0 to 6), 1 in bit 7 for a read; DATA from a byte's first clock to the end of its answer; BOUNDARY with value 1
- * when another START follows without STOP, else 0. A reader ignores kinds it does not know. */
+ * address (0 to 6), 1 in bit 7 for a read, DAMAGED and without a value when the address was cut; DATA from a byte's first
+ * clock to the end of its answer; BOUNDARY with value 1 when another START follows without STOP, else 0. A reader ignores
+ * kinds it does not know. */
 #define BITOSCOPE_ITEM_DATA 0
 #define BITOSCOPE_ITEM_BOUNDARY 1
 #define BITOSCOPE_ITEM_BEGIN 2

@@ -83,7 +83,8 @@ local function decode(sig, emit)
 
   local function begin_transfer(b, e, value, flags)
     local device, reading = value % READ_BIT, value >= READ_BIT
-    if device < FIRST_DEVICE or device > LAST_DEVICE then
+    local address_was_cut = has(flags, DAMAGED)
+    if address_was_cut or device < FIRST_DEVICE or device > LAST_DEVICE then
       show_address_set()
       transfer = nil
       return

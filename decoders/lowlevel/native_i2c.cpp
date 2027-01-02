@@ -116,6 +116,9 @@ class I2cJob {
     if (std::exchange(addressPassedOn_, false)) {
       const bool cutOrWithoutAnswer = bits_ > 0;
       transfers_.put(at, at + 1, plugin::kItemBoundary, start ? 1 : 0, cutOrWithoutAnswer ? plugin::kItemDamaged : 0u);
+    } else if (transfers_ && inTransfer_) {
+      transfers_.put(startedAt_, at, plugin::kItemBegin, 0, plugin::kItemDamaged);
+      transfers_.put(at, at + 1, plugin::kItemBoundary, start ? 1 : 0, plugin::kItemDamaged);
     }
     startedAt_ = at;
     cutByte(at);
