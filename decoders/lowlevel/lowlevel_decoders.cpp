@@ -24,6 +24,7 @@
 #include "native_swd.h"
 #include "native_tpiu.h"
 #include "native_uart.h"
+#include "native_usb.h"
 
 namespace bitoscope::decoders_lowlevel {
 
@@ -58,6 +59,7 @@ constexpr auto kOffered = std::to_array<Offered>({
     {"infrared", make<NativeInfrared>},
     {"manchester", make<NativeManchester>},
     {"sd_bus", make<NativeSdBus>},
+    {"usb", make<NativeUsb>},
 });
 
 }

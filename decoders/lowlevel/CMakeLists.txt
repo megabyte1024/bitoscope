@@ -25,6 +25,7 @@ add_library(bitoscope_decoders_lowlevel STATIC
     native_swd.cpp
     native_tpiu.cpp
     native_uart.cpp
+    native_usb.cpp
     onewire_bus.cpp
     sd_bus_data.cpp
     sd_bus_declaration.cpp
@@ -38,6 +39,14 @@ add_library(bitoscope_decoders_lowlevel STATIC
     swd_search.cpp
     tpiu_frame.cpp
     tpiu_stream.cpp
+    usb_bus.cpp
+    usb_declaration.cpp
+    usb_lines.cpp
+    usb_packet.cpp
+    usb_request_text.cpp
+    usb_requests.cpp
+    usb_speed.cpp
+    usb_transactions.cpp
 )
 target_include_directories(bitoscope_decoders_lowlevel PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(bitoscope_decoders_lowlevel
