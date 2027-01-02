@@ -137,7 +137,8 @@ class Parser {
       bool all = true;
       for (size_t i = 0; i < words.size(); ++i) {
         const Token& token = tokens_[next_ + i];
-        all = all && !token.quoted && sameName(token.text, words[i].text) && (i == 0 || !token.commaBefore);
+        all = all && !token.quoted && sameName(token.text, words[i].text) &&
+              (i == 0 || token.commaBefore == words[i].commaBefore);
       }
       if (!all) continue;
       longest = words.size();

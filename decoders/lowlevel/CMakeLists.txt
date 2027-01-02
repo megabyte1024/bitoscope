@@ -70,6 +70,7 @@ add_library(bitoscope_decoders_lowlevel STATIC
     native_usb.cpp
     native_wiegand.cpp
     native_ws2812.cpp
+    native_dshot.cpp
     onewire_bus.cpp
     psi5_frame.cpp
     psi5_line.cpp
@@ -113,6 +114,10 @@ add_library(bitoscope_decoders_lowlevel STATIC
     ws2812_classes.cpp
     ws2812_frame.cpp
     ws2812_line.cpp
+    dshot_answer.cpp
+    dshot_classes.cpp
+    dshot_frame.cpp
+    dshot_line.cpp
 )
 target_include_directories(bitoscope_decoders_lowlevel PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(bitoscope_decoders_lowlevel

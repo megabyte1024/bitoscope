@@ -12,6 +12,7 @@
 #include "native_cec.h"
 #include "native_cjtag.h"
 #include "native_dali.h"
+#include "native_dshot.h"
 #include "native_espi.h"
 #include "native_flexray.h"
 #include "native_i2c.h"
@@ -88,6 +89,7 @@ constexpr auto kOffered = std::to_array<Offered>({
     {"cec", make<NativeCec>},
     {"wiegand", make<NativeWiegand>},
     {"ws2812", make<NativeWs2812>},
+    {"dshot", make<NativeDshot>},
 });
 
 }
