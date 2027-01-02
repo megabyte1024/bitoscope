@@ -4,10 +4,13 @@
 
 #include "lowlevel_decoders.h"
 
+#include <algorithm>
+#include <array>
 #include <format>
 
 #include "native_can.h"
 #include "native_i2c.h"
+#include "native_i2s.h"
 #include "native_spi.h"
 #include "native_tpiu.h"
 #include "native_uart.h"
@@ -18,23 +21,38 @@ namespace {
 
 constexpr std::string_view kPluginVersion = "0.6.0";
 
+template <typename Decoder>
+std::unique_ptr<plugin::ProtocolDecoder> make() {
+  return std::make_unique<Decoder>();
+}
+
+struct Offered {
+  std::string_view name;
+  std::unique_ptr<plugin::ProtocolDecoder> (*make)();
+};
+
+constexpr auto kOffered = std::to_array<Offered>({
+    {"uart", make<NativeUart>},
+    {"spi", make<NativeSpi>},
+    {"i2c", make<NativeI2c>},
+    {"can", make<NativeCan>},
+    {"tpiu", make<NativeTpiu>},
+    {"i2s", make<NativeI2s>},
+});
+
 }
 
 std::unique_ptr<plugin::ProtocolDecoder> makeLowLevelDecoder(std::string_view name) {
-  if (name == "uart") return std::make_unique<NativeUart>();
-  if (name == "spi") return std::make_unique<NativeSpi>();
-  if (name == "i2c") return std::make_unique<NativeI2c>();
-  if (name == "can") return std::make_unique<NativeCan>();
-  if (name == "tpiu") return std::make_unique<NativeTpiu>();
-  return nullptr;
+  const auto offered = std::ranges::find(kOffered, name, &Offered::name);
+  return offered == kOffered.end() ? nullptr : offered->make();
 }
 
 std::expected<void, std::string> addLowLevelDecoders(plugin::Decoders& decoders) {
   decoders.setPluginVersion(kPluginVersion);
   decoders.setRunsScripts(false);
-  for (const char* name : {"uart", "spi", "i2c", "can", "tpiu"}) {
-    if (!decoders.add(makeLowLevelDecoder(name))) {
-      return std::unexpected(std::format("SDK refused decoder '{}'", name));
+  for (const Offered& offered : kOffered) {
+    if (!decoders.add(offered.make())) {
+      return std::unexpected(std::format("SDK refused decoder '{}'", offered.name));
     }
   }
   return {};

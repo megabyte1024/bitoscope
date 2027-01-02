@@ -7,6 +7,7 @@ add_library(bitoscope_decoders_lowlevel STATIC
     lowlevel_decoders.cpp
     native_can.cpp
     native_i2c.cpp
+    native_i2s.cpp
     native_spi.cpp
     native_tpiu.cpp
     native_uart.cpp
@@ -15,7 +16,10 @@ add_library(bitoscope_decoders_lowlevel STATIC
     tpiu_stream.cpp
 )
 target_include_directories(bitoscope_decoders_lowlevel PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(bitoscope_decoders_lowlevel PUBLIC bitoscope_decoder_c_sdk)
+target_link_libraries(bitoscope_decoders_lowlevel
+    PUBLIC bitoscope_decoder_c_sdk
+    PRIVATE bitoscope_display_text
+)
 target_compile_features(bitoscope_decoders_lowlevel PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_decoders_lowlevel)
 
