@@ -13,6 +13,7 @@
 #include "native_flexray.h"
 #include "native_i2c.h"
 #include "native_i2s.h"
+#include "native_i3c.h"
 #include "native_infrared.h"
 #include "native_jtag.h"
 #include "native_manchester.h"
@@ -51,6 +52,7 @@ constexpr auto kOffered = std::to_array<Offered>({
     {"uart", make<NativeUart>},
     {"spi", make<NativeSpi>},
     {"i2c", make<NativeI2c>},
+    {"i3c", make<NativeI3c>},
     {"can", make<NativeCan>},
     {"tpiu", make<NativeTpiu>},
     {"i2s", make<NativeI2s>},

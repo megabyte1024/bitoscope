@@ -8,6 +8,12 @@ add_library(bitoscope_decoders_lowlevel STATIC
     flexray_header.cpp
     flexray_line.cpp
     frame_search.cpp
+    i3c_bus.cpp
+    i3c_commands.cpp
+    i3c_declaration.cpp
+    i3c_lines.cpp
+    i3c_operations.cpp
+    i3c_segments.cpp
     infrared_frames.cpp
     infrared_timing.cpp
     itm_packets.cpp
@@ -20,6 +26,7 @@ add_library(bitoscope_decoders_lowlevel STATIC
     native_flexray.cpp
     native_i2c.cpp
     native_i2s.cpp
+    native_i3c.cpp
     native_infrared.cpp
     native_jtag.cpp
     native_manchester.cpp
