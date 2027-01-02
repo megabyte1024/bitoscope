@@ -2,6 +2,9 @@
 
 add_library(bitoscope_decoders_lowlevel STATIC
     can_frame.cpp
+    cec_commands.cpp
+    cec_frames.cpp
+    cec_line.cpp
     cjtag_commands.cpp
     cjtag_link.cpp
     espi_commands.cpp
@@ -37,6 +40,7 @@ add_library(bitoscope_decoders_lowlevel STATIC
     mipi_lines.cpp
     mipi_sequence.cpp
     native_can.cpp
+    native_cec.cpp
     native_cjtag.cpp
     native_dali.cpp
     native_espi.cpp

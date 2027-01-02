@@ -9,6 +9,7 @@
 #include <format>
 
 #include "native_can.h"
+#include "native_cec.h"
 #include "native_cjtag.h"
 #include "native_dali.h"
 #include "native_espi.h"
@@ -82,6 +83,7 @@ constexpr auto kOffered = std::to_array<Offered>({
     {"cjtag", make<NativeCjtag>},
     {"swim", make<NativeSwim>},
     {"dali", make<NativeDali>},
+    {"cec", make<NativeCec>},
 });
 
 }
