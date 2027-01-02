@@ -237,8 +237,8 @@ class Ps2Job {
     out_.emit(frameFrom_, end, NativePs2::kRowBytes, host ? NativePs2::kClassToDevice : NativePs2::kClassFromDevice,
               byte_);
     if (parityWrong_) error(end, NativePs2::kClassParity);
-    if (stopWrong_) error(end, NativePs2::kClassStop);
     if (noAck) error(end, NativePs2::kClassNoAck);
+    if (stopWrong_) error(end, NativePs2::kClassStop);
     const bool damaged = parityWrong_ || stopWrong_ || noAck;
     (host ? toDevice_ : fromDevice_)
         .put(frameFrom_, end, plugin::kItemData, byte_, damaged ? plugin::kItemDamaged : 0);

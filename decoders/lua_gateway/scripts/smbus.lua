@@ -475,12 +475,34 @@ local function crc_over(rest, bytes, count)
   return rest
 end
 
+local function addresses_in(text)
+  local found = {}
+  for word in text:gmatch("[^%s,]+") do
+    local digits = word:match("^0[xX](%x%x?)$") or word:match("^(%x%x?)$")
+    local address = digits and tonumber(digits, 16)
+    if not address or address > 0x7F then
+      return nil, format("'%s' is no address: PMBus addresses are 00 to 7F in hexadecimal, or 'all'", word)
+    end
+    found[#found + 1] = address
+  end
+  if #found == 0 then return nil, "PMBus addresses are missing: give some, 00 to 7F in hexadecimal, or 'all'" end
+  return found
+end
+
 local function decode(sig, emit)
   local input = sig.inputs["in"]
   local options = sig.facts.options
   local pec_option = options.pec
-  local everybody = options.commands == "pmbus" and pmbus_commands() or nil
+  local everybody = nil
   local by_address = {}
+  if options.commands == "pmbus" then
+    local commands = pmbus_commands()
+    if options.pmbus_addresses == "all" then
+      everybody = commands
+    else
+      for _, address in ipairs(addresses_in(options.pmbus_addresses)) do by_address[address] = commands end
+    end
+  end
   if options.commands == "smart_battery" then
     by_address = { [BATTERY] = table_of_commands(SMART_BATTERY), [CHARGER] = table_of_commands(SMART_CHARGER),
                    [HOST] = table_of_commands(SMART_HOST) }
@@ -915,12 +937,19 @@ decoder {
     { name = "commands", description = "names and values of command codes", type = "string", default_value = "none",
       allowed_values = { "none", { value = "pmbus", display = "PMBus" }, { value = "smart_battery", display = "Smart battery" } },
       display = "Commands" },
+    { name = "pmbus_addresses", description = "devices with PMBus commands, in hexadecimal, such as 40 58, or all",
+      type = "string", default_value = "all", display = "PMBus addresses" },
   },
   classes = classes(),
   rows = {
     { id = ROW_OPERATIONS, name = "Operations" }, { id = ROW_FIELDS, name = "Fields" },
     { id = ROW_VALUES, name = "Values" }, { id = ROW_ERRORS, name = "Errors" },
   },
+  check = function(facts)
+    if facts.options.commands ~= "pmbus" or facts.options.pmbus_addresses == "all" then return end
+    local _, mistake = addresses_in(facts.options.pmbus_addresses)
+    return mistake
+  end,
   told_late_rows = { ROW_FIELDS },
   late_samples = function(facts) return floor(facts.sample_rate_millihertz / 1000 * SECONDS_OF_LONGEST_CLOCK_LOW) end,
   decode = decode,
