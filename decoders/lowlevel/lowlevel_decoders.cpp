@@ -10,6 +10,7 @@
 
 #include "native_can.h"
 #include "native_cjtag.h"
+#include "native_espi.h"
 #include "native_flexray.h"
 #include "native_i2c.h"
 #include "native_i2s.h"
@@ -59,6 +60,7 @@ constexpr auto kOffered = std::to_array<Offered>({
     {"rffe", make<NativeRffe>},
     {"spmi", make<NativeSpmi>},
     {"lpc", make<NativeLpc>},
+    {"espi", make<NativeEspi>},
     {"can", make<NativeCan>},
     {"tpiu", make<NativeTpiu>},
     {"i2s", make<NativeI2s>},
