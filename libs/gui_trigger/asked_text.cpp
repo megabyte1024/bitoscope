@@ -12,6 +12,7 @@
 
 #include "decoded_edit.h"
 #include "decoded_sentence.h"
+#include "joined_text.h"
 #include "message_text.h"
 
 namespace bitoscope::gui_trigger {
@@ -105,9 +106,7 @@ std::string itemsHelp(const Vocabulary& vocabulary, std::string_view row, const 
     if (!std::ranges::contains(names, kind.name)) names.push_back(kind.name);
   }
   if (names.empty()) return help;
-  std::string listed;
-  for (const std::string& name : names) listed += std::format("{}{}", listed.empty() ? "" : ", ", name);
-  return std::format("{}\n{}", help, trf("Names: {0}", listed));
+  return std::format("{}\n{}", help, trf("Names: {0}", joined_text::joinedInRanges(names)));
 }
 
 std::vector<ItemChip> foldedChips(std::vector<ItemChip> chips, float room,

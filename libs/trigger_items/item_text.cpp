@@ -10,6 +10,7 @@
 #include <format>
 #include <optional>
 
+#include "joined_text.h"
 #include "numbers_as_text.h"
 
 namespace bitoscope::trigger_items {
@@ -467,15 +468,12 @@ std::expected<void, std::string> valuesInRow(const Vocabulary& vocabulary, uint3
 }
 
 std::string noKindNamed(std::string_view name, const Vocabulary& vocabulary) {
-  std::string names;
-  std::vector<std::string_view> seen;
+  std::vector<std::string> names;
   for (const Kind& kind : vocabulary.kinds) {
-    if (kind.name.empty() || std::ranges::find(seen, std::string_view(kind.name)) != seen.end()) continue;
-    seen.push_back(kind.name);
-    names += std::format("{}{}", names.empty() ? "" : ", ", kind.name);
+    if (!kind.name.empty() && !std::ranges::contains(names, kind.name)) names.push_back(kind.name);
   }
   if (names.empty()) return std::format("no kind is named '{}'; decoder names no kinds", name);
-  return std::format("no kind is named '{}'; kinds: {}", name, names);
+  return std::format("no kind is named '{}'; kinds: {}", name, joined_text::joinedInRanges(names));
 }
 
 std::string numberText(int64_t number) {
