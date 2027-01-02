@@ -13,6 +13,7 @@
 #include "native_i2s.h"
 #include "native_infrared.h"
 #include "native_jtag.h"
+#include "native_manchester.h"
 #include "native_mdio.h"
 #include "native_onewire.h"
 #include "native_parallel.h"
@@ -54,6 +55,7 @@ constexpr auto kOffered = std::to_array<Offered>({
     {"parallel", make<NativeParallel>},
     {"sent", make<NativeSent>},
     {"infrared", make<NativeInfrared>},
+    {"manchester", make<NativeManchester>},
 });
 
 }

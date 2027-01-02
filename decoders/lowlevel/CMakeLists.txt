@@ -8,11 +8,13 @@ add_library(bitoscope_decoders_lowlevel STATIC
     itm_packets.cpp
     jtag_tap.cpp
     lowlevel_decoders.cpp
+    manchester_line.cpp
     native_can.cpp
     native_i2c.cpp
     native_i2s.cpp
     native_infrared.cpp
     native_jtag.cpp
+    native_manchester.cpp
     native_mdio.cpp
     native_onewire.cpp
     native_parallel.cpp
