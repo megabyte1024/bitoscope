@@ -152,7 +152,7 @@ return function(api, input, annotations, facts, outputs, inputs)
 
   local sig = { RISING = 0, FALLING = 1, ANY = 2, facts = facts,
                 DATA = 0, BOUNDARY = 1, BEGIN = 2, PART = 3, DAMAGED = 1, NO_MOSI = 2, NO_MISO = 4, IO2 = 8, IO3 = 16,
-                AFTER_PART = 32 }
+                AFTER_PART = 32, NOT_ACKNOWLEDGED = 64 }
 
   function sig.level(channel, sample)
     local r = C.level(inp, u32(channel, "channel", "sig.level"), position(sample, "sample", "sig.level"), level)

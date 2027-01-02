@@ -621,6 +621,7 @@ inline constexpr uint32_t kItemNoMiso = BITOSCOPE_ITEM_FLAG_NO_MISO;
 inline constexpr uint32_t kItemIo2 = BITOSCOPE_ITEM_FLAG_IO2;
 inline constexpr uint32_t kItemIo3 = BITOSCOPE_ITEM_FLAG_IO3;
 inline constexpr uint32_t kItemAfterPart = BITOSCOPE_ITEM_FLAG_AFTER_PART;
+inline constexpr uint32_t kItemNotAcknowledged = BITOSCOPE_ITEM_FLAG_NOT_ACKNOWLEDGED;
 
 class StreamWriter {
  public:

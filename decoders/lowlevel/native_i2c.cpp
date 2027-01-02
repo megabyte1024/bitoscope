@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstdint>
+#include <utility>
 
 namespace bitoscope::decoders_lowlevel {
 
@@ -65,6 +66,12 @@ DecoderDeclaration NativeI2c::declaration() const {
                    .enableOption = "show_bits",
                    .rule = RowRule::clockEdges,
                    .edges = {.clockChannel = "scl", .dataChannel = "sda", .count = 8}}};
+  d.outputs = {{.name = "transfers",
+                .description = "address, bytes and answers from START to STOP or next START",
+                .type = plugin::StreamType::packets,
+                .width = 8,
+                .display = "Transfers",
+                .carries = "i2c"}};
   return d;
 }
 
@@ -72,7 +79,7 @@ namespace {
 
 class I2cJob {
  public:
-  explicit I2cJob(plugin::Annotations& out) : out_(out) {}
+  I2cJob(plugin::Annotations& out, plugin::StreamWriter transfers) : out_(out), transfers_(transfers) {}
 
   void change(uint64_t at, bool scl_was, bool sda_was, bool scl_now, bool sda_now) {
     const bool bothFell = scl_was && sda_was && !scl_now && !sda_now;
@@ -90,6 +97,9 @@ class I2cJob {
   void finish(uint64_t end) {
     const bool insideByteOrAck = bits_ > 0;
     if (clocked_ && insideByteOrAck) takeBit(end);
+    if (std::exchange(addressPassedOn_, false)) {
+      transfers_.put(end - 1, end, plugin::kItemBoundary, 0, plugin::kItemDamaged);
+    }
     cutByte(end);
   }
 
@@ -103,6 +113,11 @@ class I2cJob {
 
   void condition(uint64_t at, bool start) {
     clocked_ = false;
+    if (std::exchange(addressPassedOn_, false)) {
+      const bool cutOrWithoutAnswer = bits_ > 0;
+      transfers_.put(at, at + 1, plugin::kItemBoundary, start ? 1 : 0, cutOrWithoutAnswer ? plugin::kItemDamaged : 0u);
+    }
+    startedAt_ = at;
     cutByte(at);
     uint32_t cls = NativeI2c::kClassStop;
     if (start) cls = inTransfer_ ? NativeI2c::kClassStartRepeat : NativeI2c::kClassStart;
@@ -116,6 +131,7 @@ class I2cJob {
     clocked_ = false;
     if (bits_ == 8) {
       out_.emit(clockedAt_, end, NativeI2c::kRowAck, clockedLevel_ ? NativeI2c::kClassNack : NativeI2c::kClassAck, 0);
+      if (transfers_) passByteOn(end);
       bits_ = 0;
       return;
     }
@@ -125,6 +141,17 @@ class I2cJob {
     }
     value_ = (value_ << 1) | (clockedLevel_ ? 1u : 0u);
     if (++bits_ == 8) emitByte(end);
+  }
+
+  void passByteOn(uint64_t end) {
+    const uint32_t flags = clockedLevel_ ? plugin::kItemNotAcknowledged : 0u;
+    if (addressPassedOn_) {
+      transfers_.put(byteBegin_, end, plugin::kItemData, value_, flags);
+      return;
+    }
+    const uint32_t readBit = (value_ & 1u) << 7;
+    transfers_.put(startedAt_, end, plugin::kItemBegin, (value_ >> 1) | readBit, flags);
+    addressPassedOn_ = true;
   }
 
   void emitByte(uint64_t end) {
@@ -147,7 +174,10 @@ class I2cJob {
   }
 
   plugin::Annotations& out_;
+  plugin::StreamWriter transfers_;
 
+  bool addressPassedOn_ = false;
+  uint64_t startedAt_ = 0;
   bool inTransfer_ = false;
   bool idleSinceStop_ = false;
   bool addressNext_ = false;
@@ -168,7 +198,9 @@ std::expected<void, std::string> NativeI2c::decode(const plugin::DecodeJob& job,
   const auto scl = job.channel("scl");
   const auto sda = job.channel("sda");
   if (!scl || !sda) return std::unexpected("I\xC2\xB2" "C needs both SCL and SDA");
-  I2cJob i2c(out);
+  const auto transfers = out.output(job, "transfers");
+  if (!transfers) return std::unexpected(transfers.error());
+  I2cJob i2c(out, *transfers);
   auto oldestOpen = [&i2c] { return i2c.oldestOpen(); };
   input.onProgress(oldestOpen);
 

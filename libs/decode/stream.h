@@ -43,6 +43,7 @@ inline constexpr uint32_t kFlagNoMiso = 1u << 2;
 inline constexpr uint32_t kFlagIo2 = 1u << 3;
 inline constexpr uint32_t kFlagIo3 = 1u << 4;
 inline constexpr uint32_t kFlagAfterPart = 1u << 5;
+inline constexpr uint32_t kFlagNotAcknowledged = 1u << 6;
 
 std::string_view streamTypeName(StreamType type);
 
