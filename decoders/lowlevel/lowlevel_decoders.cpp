@@ -12,6 +12,7 @@
 #include "native_i2c.h"
 #include "native_i2s.h"
 #include "native_jtag.h"
+#include "native_mdio.h"
 #include "native_onewire.h"
 #include "native_spi.h"
 #include "native_swd.h"
@@ -44,6 +45,7 @@ constexpr auto kOffered = std::to_array<Offered>({
     {"onewire", make<NativeOneWire>},
     {"jtag", make<NativeJtag>},
     {"swd", make<NativeSwd>},
+    {"mdio", make<NativeMdio>},
 });
 
 }
