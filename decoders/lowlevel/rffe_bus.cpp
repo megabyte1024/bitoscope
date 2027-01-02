@@ -18,8 +18,15 @@ namespace bitoscope::decoders_lowlevel {
 namespace {
 
 constexpr uint32_t kTargetBits = 4;
-constexpr uint32_t kByteBits = 8;
 constexpr uint32_t kMaskedWriteCode = 0x19;
+
+constexpr MipiFrameTags kTags{.address = NativeRffe::kClassRegister,
+                              .addressHigh = NativeRffe::kClassRegisterHigh,
+                              .addressLow = NativeRffe::kClassRegisterLow,
+                              .addressParity = NativeRffe::kClassWrongAddressParity,
+                              .data = NativeRffe::kClassData,
+                              .readData = NativeRffe::kClassReadData,
+                              .dataParity = NativeRffe::kClassWrongDataParity};
 
 struct Form {
   MipiCommand command;
@@ -84,7 +91,7 @@ void RffeBus::field(const MipiRead& read) {
       break;
     case NativeRffe::kClassRegister:
     case NativeRffe::kClassRegisterLow:
-      request_.address = request_.address << kByteBits | value;
+      request_.address = request_.address << kMipiByteBits | value;
       break;
     case NativeRffe::kClassRegisterHigh:
       request_.address = value;
@@ -96,16 +103,6 @@ void RffeBus::field(const MipiRead& read) {
       request_.data.emplace_back(static_cast<uint8_t>(value));
   }
   emit(read.begin, read.end, NativeRffe::kRowFrames, cls, value);
-}
-
-void RffeBus::expectAddressFrame(uint32_t tag) {
-  sequence_.expect({MipiPartKind::field, tag, kByteBits});
-  sequence_.expect({MipiPartKind::parity, NativeRffe::kClassWrongAddressParity});
-}
-
-void RffeBus::expectDataFrame(uint32_t tag, bool fromTarget) {
-  sequence_.expect({MipiPartKind::field, tag, kByteBits, fromTarget});
-  sequence_.expect({MipiPartKind::parity, NativeRffe::kClassWrongDataParity, 1, fromTarget});
 }
 
 void RffeBus::command(const MipiRead& read) {
@@ -122,47 +119,32 @@ void RffeBus::command(const MipiRead& read) {
   request_.commandClass = masked ? NativeRffe::kClassMaskedWrite : form->cls;
   emit(read.begin, read.end, NativeRffe::kRowFrames, request_.commandClass);
 
-  if (!masked) sequence_.expect({MipiPartKind::field, form->fieldTag, kByteBits - read.code.bits});
+  if (!masked) sequence_.expect({MipiPartKind::field, form->fieldTag, kMipiByteBits - read.code.bits});
   sequence_.expect(commandParity);
   switch (request_.commandClass) {
-    case NativeRffe::kClassRegisterWrite:
-      expectDataFrame(NativeRffe::kClassData);
-      break;
-    case NativeRffe::kClassRegisterRead:
-      sequence_.expect({MipiPartKind::busPark});
-      expectDataFrame(NativeRffe::kClassReadData, true);
-      break;
+    case NativeRffe::kClassRegisterWrite: return sequence_.expectTransfer(kTags, {.dataBytes = 1});
+    case NativeRffe::kClassRegisterRead: return sequence_.expectTransfer(kTags, {.dataBytes = 1, .reads = true});
+    case NativeRffe::kClassRegisterZeroWrite: return sequence_.expectTransfer(kTags, {});
     case NativeRffe::kClassMaskedWrite:
-      expectAddressFrame(NativeRffe::kClassRegister);
-      expectDataFrame(NativeRffe::kClassMask);
-      expectDataFrame(NativeRffe::kClassData);
-      break;
-    case NativeRffe::kClassRegisterZeroWrite: break;
+      sequence_.expectFrame(kTags.address, kTags.addressParity);
+      sequence_.expectFrame(NativeRffe::kClassMask, kTags.dataParity);
+      sequence_.expectFrame(kTags.data, kTags.dataParity);
+      return sequence_.expect({MipiPartKind::busPark});
     default: return;
   }
-  sequence_.expect({MipiPartKind::busPark});
 }
 
 void RffeBus::expectCountedFrames(uint32_t count) {
   const uint32_t cls = request_.commandClass;
   const bool reads = cls == NativeRffe::kClassExtendedRead || cls == NativeRffe::kClassLongRead;
   request_.longAddress = cls == NativeRffe::kClassLongWrite || cls == NativeRffe::kClassLongRead;
-  if (request_.longAddress) {
-    expectAddressFrame(NativeRffe::kClassRegisterHigh);
-    expectAddressFrame(NativeRffe::kClassRegisterLow);
-  } else {
-    expectAddressFrame(NativeRffe::kClassRegister);
-  }
-  if (reads) sequence_.expect({MipiPartKind::busPark});
-  for (uint32_t i = 0; i < count; ++i) {
-    expectDataFrame(reads ? NativeRffe::kClassReadData : NativeRffe::kClassData, reads);
-  }
-  sequence_.expect({MipiPartKind::busPark});
+  sequence_.expectTransfer(kTags,
+                           {.addressBytes = request_.longAddress ? 2u : 1u, .dataBytes = count, .reads = reads});
 }
 
 void RffeBus::parity(const MipiRead& read) {
   emit(read.begin, read.end, NativeRffe::kRowFrames, NativeRffe::kClassParity, read.value);
-  if (read.part.fromTarget && read.frameValue == 0 && read.value == 0) {
+  if (read.leftParked()) {
     request_.data.back().reset();
     emit(read.frameBegin, read.end, NativeRffe::kRowErrors, NativeRffe::kClassNoResponse, request_.target);
   } else if (!read.parityHolds) {
@@ -191,14 +173,7 @@ std::string RffeBus::operationText() const {
   if (std::ranges::none_of(request_.data, [](const auto& byte) { return byte.has_value(); })) {
     return text + ": no response";
   }
-  text += ':';
-  for (const std::optional<uint8_t>& byte : request_.data) {
-    if (byte) {
-      std::format_to(std::back_inserter(text), " {:02X}", *byte);
-    } else {
-      text += " --";
-    }
-  }
+  std::format_to(std::back_inserter(text), ":{}", mipiBytesText(request_.data));
   if (request_.mask) {
     std::format_to(std::back_inserter(text), ", mask {:02X}", *request_.mask);
   } else if (const std::optional<uint8_t>& first = request_.data.front()) {

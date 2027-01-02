@@ -41,6 +41,7 @@ add_library(bitoscope_decoders_lowlevel STATIC
     native_sd_bus.cpp
     native_sent.cpp
     native_spi.cpp
+    native_spmi.cpp
     native_swd.cpp
     native_swim.cpp
     native_swo.cpp
@@ -61,6 +62,9 @@ add_library(bitoscope_decoders_lowlevel STATIC
     sent_search.cpp
     sent_serial.cpp
     source_watch.cpp
+    spmi_arbitration.cpp
+    spmi_bus.cpp
+    spmi_declaration.cpp
     swd_ports.cpp
     swd_search.cpp
     swim_frames.cpp

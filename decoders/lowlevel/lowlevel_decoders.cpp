@@ -26,6 +26,7 @@
 #include "native_sd_bus.h"
 #include "native_sent.h"
 #include "native_spi.h"
+#include "native_spmi.h"
 #include "native_swd.h"
 #include "native_swim.h"
 #include "native_swo.h"
@@ -55,6 +56,7 @@ constexpr auto kOffered = std::to_array<Offered>({
     {"i2c", make<NativeI2c>},
     {"i3c", make<NativeI3c>},
     {"rffe", make<NativeRffe>},
+    {"spmi", make<NativeSpmi>},
     {"can", make<NativeCan>},
     {"tpiu", make<NativeTpiu>},
     {"i2s", make<NativeI2s>},

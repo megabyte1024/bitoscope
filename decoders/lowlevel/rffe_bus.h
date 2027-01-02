@@ -23,8 +23,7 @@ class RffeBus final : public MipiListener {
   void sequenceStart(uint64_t begin, uint64_t end) override;
   void bit(const MipiBit& bit) override;
   void rest(uint64_t at) override;
-
-  uint64_t oldestOpen() const { return sequence_.expects() ? begin_ : UINT64_MAX; }
+  uint64_t oldestOpen() const override { return sequence_.expects() ? begin_ : UINT64_MAX; }
 
  private:
   struct Request {
@@ -41,8 +40,6 @@ class RffeBus final : public MipiListener {
   void command(const MipiRead& read);
   void parity(const MipiRead& read);
   void busPark(const MipiRead& read);
-  void expectDataFrame(uint32_t tag, bool fromTarget = false);
-  void expectAddressFrame(uint32_t tag);
   void expectCountedFrames(uint32_t count);
   void tellOperation(uint64_t end);
   std::string operationText() const;

@@ -5,6 +5,8 @@
 #include "mipi_sequence.h"
 
 #include <array>
+#include <format>
+#include <iterator>
 
 namespace bitoscope::decoders_lowlevel {
 
@@ -42,6 +44,25 @@ void MipiSequence::stop() {
   next_ = 0;
 }
 
+void MipiSequence::expectFrame(uint32_t fieldTag, uint32_t parityTag, bool fromTarget) {
+  expect({MipiPartKind::field, fieldTag, kMipiByteBits, fromTarget});
+  expect({MipiPartKind::parity, parityTag, 1, fromTarget});
+}
+
+void MipiSequence::expectTransfer(const MipiFrameTags& tags, const MipiTransfer& transfer) {
+  if (transfer.addressBytes == 2) {
+    expectFrame(tags.addressHigh, tags.addressParity);
+    expectFrame(tags.addressLow, tags.addressParity);
+  } else if (transfer.addressBytes == 1) {
+    expectFrame(tags.address, tags.addressParity);
+  }
+  if (transfer.reads) expect({MipiPartKind::busPark});
+  for (uint32_t i = 0; i < transfer.dataBytes; ++i) {
+    expectFrame(transfer.reads ? tags.readData : tags.data, tags.dataParity, transfer.reads);
+  }
+  expect({MipiPartKind::busPark});
+}
+
 std::optional<MipiRead> MipiSequence::take(const MipiBit& bit) {
   if (!expects()) return std::nullopt;
   const MipiPart part = parts_[next_];
@@ -76,6 +97,18 @@ std::optional<MipiRead> MipiSequence::take(const MipiBit& bit) {
   ++next_;
   count_ = 0;
   return read;
+}
+
+std::string mipiBytesText(std::span<const std::optional<uint8_t>> bytes) {
+  std::string text;
+  for (const std::optional<uint8_t>& byte : bytes) {
+    if (byte) {
+      std::format_to(std::back_inserter(text), " {:02X}", *byte);
+    } else {
+      text += " --";
+    }
+  }
+  return text;
 }
 
 }

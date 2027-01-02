@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
+#include <string>
 #include <vector>
 
 #include "mipi_lines.h"
@@ -50,15 +52,37 @@ struct MipiRead {
   uint32_t frameValue = 0;
   uint64_t frameBegin = 0;
   bool parityHolds = true;
+
+  bool leftParked() const { return part.fromTarget && frameValue == 0 && value == 0; }
+};
+
+struct MipiFrameTags {
+  uint32_t address = 0;
+  uint32_t addressHigh = 0;
+  uint32_t addressLow = 0;
+  uint32_t addressParity = 0;
+  uint32_t data = 0;
+  uint32_t readData = 0;
+  uint32_t dataParity = 0;
+};
+
+struct MipiTransfer {
+  uint32_t addressBytes = 0;
+  uint32_t dataBytes = 0;
+  bool reads = false;
 };
 
 inline constexpr uint32_t kMipiCommandBits = 8;
+inline constexpr uint32_t kMipiByteBits = 8;
 
 class MipiSequence {
  public:
   void start(uint64_t begin);
   void stop();
+  void resume(uint64_t begin) { lastBitBegin_ = begin; }
   void expect(MipiPart part) { parts_.push_back(part); }
+  void expectFrame(uint32_t fieldTag, uint32_t parityTag, bool fromTarget = false);
+  void expectTransfer(const MipiFrameTags& tags, const MipiTransfer& transfer);
   bool expects() const { return next_ < parts_.size(); }
   bool targetDrivesNext() const { return expects() && parts_[next_].fromTarget; }
   uint64_t lastBitBegin() const { return lastBitBegin_; }
@@ -77,5 +101,7 @@ class MipiSequence {
   uint64_t frameBegin_ = 0;
   uint64_t lastBitBegin_ = 0;
 };
+
+std::string mipiBytesText(std::span<const std::optional<uint8_t>> bytes);
 
 }

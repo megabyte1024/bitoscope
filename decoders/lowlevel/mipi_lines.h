@@ -5,7 +5,12 @@
 #pragma once
 
 #include <cstdint>
+#include <expected>
 #include <optional>
+#include <string>
+#include <string_view>
+
+#include "bitoscope_decoder_cpp.h"
 
 namespace bitoscope::decoders_lowlevel {
 
@@ -23,6 +28,8 @@ class MipiListener {
   virtual void sequenceStart(uint64_t begin, uint64_t end) = 0;
   virtual void bit(const MipiBit& bit) = 0;
   virtual void rest(uint64_t at) = 0;
+  virtual uint64_t oldestOpen() const = 0;
+  virtual void clockStarts(uint64_t, bool) {}
 };
 
 class MipiLines {
@@ -46,5 +53,8 @@ class MipiLines {
   std::optional<uint64_t> clockRise_;
   bool waitsForNextRise_ = false;
 };
+
+std::expected<void, std::string> decodeMipiLines(std::string_view protocol, const plugin::DecodeJob& job,
+                                                 plugin::DecodeInput& input, MipiListener& listener);
 
 }
