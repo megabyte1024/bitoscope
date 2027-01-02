@@ -56,6 +56,12 @@ void TapTracker::clock(bool tms) {
 
 void TapTracker::reset() { possible_ = only(testLogicReset); }
 
+void TapTracker::narrow(std::span<const TapState> states) {
+  uint32_t allowed = 0;
+  for (const TapState state : states) allowed |= only(state);
+  possible_ = (possible_ & allowed) != 0 ? possible_ & allowed : allowed;
+}
+
 std::optional<TapState> TapTracker::state() const {
   if (!std::has_single_bit(possible_)) return std::nullopt;
   return static_cast<TapState>(std::countr_zero(possible_));

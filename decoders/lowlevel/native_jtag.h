@@ -9,14 +9,14 @@
 #include <string>
 
 #include "bitoscope_decoder_cpp.h"
-#include "jtag_tap.h"
+#include "jtag_shifts.h"
 
 namespace bitoscope::decoders_lowlevel {
 
 class NativeJtag final : public plugin::ProtocolDecoder {
  public:
-  static constexpr uint32_t kMaxNumberBits = 64;
-  static constexpr uint32_t kPieceBits = 1024;
+  static constexpr uint32_t kMaxNumberBits = kShiftNumberBits;
+  static constexpr uint32_t kPieceBits = kShiftPieceBits;
 
   static constexpr uint32_t kRowState = 0;
   static constexpr uint32_t kRowTdi = 1;

@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string_view>
 
 namespace bitoscope::decoders_lowlevel {
@@ -37,6 +38,7 @@ class TapTracker {
  public:
   void clock(bool tms);
   void reset();
+  void narrow(std::span<const TapState> states);
   std::optional<TapState> state() const;
 
  private:

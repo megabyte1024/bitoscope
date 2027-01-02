@@ -2,6 +2,8 @@
 
 add_library(bitoscope_decoders_lowlevel STATIC
     can_frame.cpp
+    cjtag_commands.cpp
+    cjtag_link.cpp
     flexray_frame.cpp
     flexray_header.cpp
     flexray_line.cpp
@@ -9,10 +11,12 @@ add_library(bitoscope_decoders_lowlevel STATIC
     infrared_frames.cpp
     infrared_timing.cpp
     itm_packets.cpp
+    jtag_shifts.cpp
     jtag_tap.cpp
     lowlevel_decoders.cpp
     manchester_line.cpp
     native_can.cpp
+    native_cjtag.cpp
     native_flexray.cpp
     native_i2c.cpp
     native_i2s.cpp
