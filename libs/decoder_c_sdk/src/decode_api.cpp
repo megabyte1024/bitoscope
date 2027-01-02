@@ -577,8 +577,12 @@ void bitoscope_free_annotations(bitoscope_annotations* out) { delete out; }
 void bitoscope_free_input(bitoscope_decode_input* in) { delete in; }
 
 int bitoscope_next_item(bitoscope_decode_input* in, uint32_t input, bitoscope_stream_item* item) {
+  return bitoscope_next_item_until(in, input, UINT64_MAX, item);
+}
+
+int bitoscope_next_item_until(bitoscope_decode_input* in, uint32_t input, uint64_t until, bitoscope_stream_item* item) {
   if (in == nullptr) return BITOSCOPE_ERROR;
-  return in->nextItem(input, item);
+  return in->nextItem(input, until, item);
 }
 
 bitoscope_decode_input* bitoscope_memory_item_input(uint64_t total_samples, const bitoscope_memory_items* inputs,

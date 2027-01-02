@@ -103,6 +103,7 @@ struct bitoscope_decode_input {
 
   void setProgressStep(uint64_t step) { progress_step_ = step; }
   void setBound(uint64_t samples) { bound_ = samples; }
+  void setLength(uint64_t samples) { length_at_least_ = samples; }
   uint64_t progressStep() const { return progress_step_; }
   uint64_t effectiveProgressStep() const {
     return progress_step_ != 0 ? progress_step_ : bitoscope::plugin_c_sdk::kDefaultProgressStep;
@@ -146,7 +147,7 @@ struct bitoscope_decode_input {
   bool itemInput() const { return items_ != nullptr; }
   bool holdsSamples() const { return samples_; }
   bool readsRing() const { return reader_.has_value(); }
-  int nextItem(uint32_t input, bitoscope_stream_item* item);
+  int nextItem(uint32_t input, uint64_t until, bitoscope_stream_item* item);
   uint64_t itemsRead() const;
 
   void tellThrough(bitoscope_annotations* teller);
@@ -191,6 +192,7 @@ struct bitoscope_decode_input {
   bool awaitStored(uint32_t input);
   bool awaitRunning(uint32_t input);
   bool passOver(uint64_t until);
+  bool isSilentAsAsked(const Stream& stream) const;
 
   uint64_t* scanned_ = nullptr;
   uint32_t channels_ = 0;
@@ -202,6 +204,7 @@ struct bitoscope_decode_input {
   uint64_t released_by_decoder_ = 0;
   uint64_t let_go_for_ = 0;
   uint64_t arrived_ = 0;
+  uint64_t length_at_least_ = 0;
   bool ended_ = false;
   bool failed_ = false;
   bool out_of_memory_ = false;

@@ -18,13 +18,15 @@ local MOST_DATA_BYTES = 8
 local BITS_OF_LONGEST_ANSWER = 1.4 * 10 * (MOST_DATA_BYTES + 1)
 local LOWEST_BIT_RATE = 1000
 local LEAST_BITS_OF_BREAK = 10
-local SECONDS_OF_LONGEST_WAIT = 1
+local PAUSES_THAT_END_FRAME = 2
 local SECONDS_OF_SHORTEST_WAKE_UP, SECONDS_OF_LONGEST_WAKE_UP = 0.00025, 0.005
 
 local floor, format, byte, max, min = math.floor, string.format, string.byte, math.max, math.min
 local band, bxor, rshift = bit.band, bit.bxor, bit.rshift
 
 local function samples_of(facts, seconds) return floor(facts.sample_rate_millihertz / 1000 * seconds) end
+
+local function longest_pause_of(facts) return samples_of(facts, BITS_OF_LONGEST_ANSWER / LOWEST_BIT_RATE) end
 
 local function bytes_text(n) return n .. (n == 1 and " byte" or " bytes") end
 
@@ -54,10 +56,9 @@ local function decode(sig, emit, out)
   local facts = sig.facts
   local option = facts.options.checksum
   local put = out.frames
-  local DATA, BOUNDARY, BEGIN, DAMAGED = sig.DATA, sig.BOUNDARY, sig.BEGIN, sig.DAMAGED
+  local DATA, BOUNDARY, BEGIN, SILENCE, DAMAGED = sig.DATA, sig.BOUNDARY, sig.BEGIN, sig.SILENCE, sig.DAMAGED
 
-  local longest_wait = samples_of(facts, SECONDS_OF_LONGEST_WAIT)
-  local longest_pause = samples_of(facts, BITS_OF_LONGEST_ANSWER / LOWEST_BIT_RATE)
+  local longest_pause = longest_pause_of(facts)
   local shortest_wake_up = samples_of(facts, SECONDS_OF_SHORTEST_WAKE_UP)
   local longest_wake_up = samples_of(facts, SECONDS_OF_LONGEST_WAKE_UP)
 
@@ -66,16 +67,10 @@ local function decode(sig, emit, out)
   local frame = nil
   local seen_break = false
   local last_end = nil
-  local now = 0
 
   local function text_value(s) return { byte(s, 1, -1) } end
 
-  local function told_end(e)
-    -- WHY: A result that ends before what the host was already told ends a capture that waits for it.
-    return max(e, now - longest_wait)
-  end
-
-  local function fault(b, e, cls, value) emit(b, told_end(e), ROW_ERRORS, cls, value or 0) end
+  local function fault(b, e, cls, value) emit(b, e, ROW_ERRORS, cls, value or 0) end
   local function fault_text(b, e, cls, text) fault(b, e, cls, text_value(text)) end
 
   local function show_frame(cls, text) emit(frame.b, frame.e, ROW_FRAMES, cls, text and text_value(text) or 0) end
@@ -93,7 +88,7 @@ local function decode(sig, emit, out)
   local function pass_end_on(broken)
     if put then
       local last = frame.bytes[#frame.bytes] or frame.id_byte
-      put(last.b, told_end(last.e), BOUNDARY, 0, (broken or frame.wrong_parity) and DAMAGED or 0)
+      put(last.b, last.e, BOUNDARY, 0, (broken or frame.wrong_parity) and DAMAGED or 0)
     end
   end
 
@@ -207,7 +202,7 @@ local function decode(sig, emit, out)
   local function sync_byte(b, e, value)
     frame.stage = STAGE.SYNC
     if value == SYNC_BYTE then
-      emit(b, told_end(e), ROW_FIELDS, CLASS.SYNC)
+      emit(b, e, ROW_FIELDS, CLASS.SYNC)
     else
       fault(b, e, CLASS.WRONG_SYNC, value)
     end
@@ -217,19 +212,19 @@ local function decode(sig, emit, out)
     frame.stage = STAGE.ANSWER
     frame.id, frame.id_byte, frame.bytes = value % 64, { b = b, e = e, value = value }, {}
     local parity_begin = b + floor((e - b) * 6 / 8)
-    emit(b, told_end(parity_begin), ROW_FIELDS, CLASS.ID, frame.id)
-    emit(parity_begin, told_end(e), ROW_FIELDS, CLASS.PARITY, floor(value / 64))
+    emit(b, parity_begin, ROW_FIELDS, CLASS.ID, frame.id)
+    emit(parity_begin, e, ROW_FIELDS, CLASS.PARITY, floor(value / 64))
     local right = protected(frame.id)
     frame.wrong_parity = value ~= right
     if frame.wrong_parity then fault_text(b, e, CLASS.WRONG_PARITY, format("0x%02X, 0x%02X expected", value, right)) end
-    if put then put(b, told_end(e), BEGIN, frame.id, 0) end
+    if put then put(b, e, BEGIN, frame.id, 0) end
   end
 
   local function answer_byte(b, e, value, damaged)
     local data = frame.bytes[#frame.bytes]
     if data then
-      emit(data.b, told_end(data.e), ROW_FIELDS, CLASS.DATA, data.value)
-      if put then put(data.b, told_end(data.e), DATA, data.value, data.damaged and DAMAGED or 0) end
+      emit(data.b, data.e, ROW_FIELDS, CLASS.DATA, data.value)
+      if put then put(data.b, data.e, DATA, data.value, data.damaged and DAMAGED or 0) end
     end
     frame.bytes[#frame.bytes + 1] = { b = b, e = e, value = value, damaged = damaged }
     if #frame.bytes == MOST_DATA_BYTES + 1 then finish(e) end
@@ -243,7 +238,7 @@ local function decode(sig, emit, out)
       if after_silence then
         local one_bit = (e - b) / 8
         frame = { stage = STAGE.LONE_BYTE, silence = silence_before(b), byte = { b = b, e = e, value = value, damaged = damaged },
-                  b = max(0, b - floor(one_bit)), e = b + max(1, floor(one_bit * (zeros_before_ones(value) or 0))) }
+                  b = max(last_end or 0, b - floor(one_bit)), e = b + max(1, floor(one_bit * (zeros_before_ones(value) or 0))) }
       else
         show_byte_outside(b, e, value, damaged)
       end
@@ -270,26 +265,29 @@ local function decode(sig, emit, out)
     finish(b)
     frame = { stage = STAGE.BREAK, silence = silence_before(b), first = last_end == nil, b = b, e = e }
     seen_break = true
-    emit(b, told_end(e), ROW_FIELDS, CLASS.BREAK)
+    emit(b, e, ROW_FIELDS, CLASS.BREAK)
   end
 
   while true do
-    local b, e, kind, value, flags = input.next()
+    local b, e, kind, value, flags = input.next(frame and floor(frame.e + PAUSES_THAT_END_FRAME * pause_limit))
     if b == nil then break end
-    now = e
-    local damaged = band(flags, DAMAGED) ~= 0
-    if kind == DATA then
-      word(b, e, value, damaged)
-    elseif kind == BOUNDARY then
-      boundary(b, e, damaged)
+    if kind == SILENCE then
+      finish(floor(last_end + pause_limit) + 1)
+    else
+      local damaged = band(flags, DAMAGED) ~= 0
+      if kind == DATA then
+        word(b, e, value, damaged)
+      elseif kind == BOUNDARY then
+        boundary(b, e, damaged)
+      end
+      last_end = e
     end
-    last_end = e
-    sig.settle(frame and min(frame.b, b) or b)
+    sig.settle(frame and frame.b or last_end)
   end
 
-  now = 0
-  if not facts.total_is_bound and silent_before(facts.total_samples) then
-    finish(facts.total_samples)
+  local samples = sig.sample_count()
+  if silent_before(samples) then
+    finish(samples)
   else
     finish_cut()
   end
@@ -343,7 +341,6 @@ decoder {
     { id = ROW_FRAMES, name = "Frames" }, { id = ROW_FIELDS, name = "Fields" }, { id = ROW_CHECKSUM, name = "Checksum" },
     { id = ROW_ERRORS, name = "Errors" },
   },
-  told_late_rows = { ROW_FRAMES, ROW_CHECKSUM },
-  late_samples = function(facts) return samples_of(facts, SECONDS_OF_LONGEST_WAIT) end,
+  late_samples = function(facts) return PAUSES_THAT_END_FRAME * longest_pause_of(facts) end,
   decode = decode,
 }

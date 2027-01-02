@@ -125,11 +125,13 @@ int bitoscope_settle(bitoscope_annotations* out, uint64_t sample);
  * packet is a transfer from START to STOP or to the next START: BEGIN from START to the answer to the address, value:
  * address (0 to 6), 1 in bit 7 for a read, DAMAGED and without a value when the address was cut; DATA from a byte's first
  * clock to the end of its answer; BOUNDARY with value 1 when another START follows without STOP, else 0. A reader ignores
- * kinds it does not know. */
+ * kinds it does not know. SILENCE never comes from a stream: it is the answer of bitoscope_next_item_until() when no
+ * further item ends at or before the position asked for; begin and end are that position. */
 #define BITOSCOPE_ITEM_DATA 0
 #define BITOSCOPE_ITEM_BOUNDARY 1
 #define BITOSCOPE_ITEM_BEGIN 2
 #define BITOSCOPE_ITEM_PART 3
+#define BITOSCOPE_ITEM_SILENCE 255
 
 /* IMPLEMENT: An item's flags. DAMAGED: on data, the word had an error (a framing or parity error); on a boundary, the
  * stream was cut there; on begin, chip select was already active at sample 0. NO_MOSI / NO_MISO: on
@@ -161,6 +163,7 @@ int bitoscope_put(bitoscope_annotations* out, uint32_t output, uint64_t begin, u
                   uint64_t value, uint32_t flags);
 
 int bitoscope_next_item(bitoscope_decode_input* in, uint32_t input, bitoscope_stream_item* item);
+int bitoscope_next_item_until(bitoscope_decode_input* in, uint32_t input, uint64_t until, bitoscope_stream_item* item);
 
 typedef struct bitoscope_decoders bitoscope_decoders;
 

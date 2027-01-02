@@ -493,7 +493,9 @@ A decoder that reads lines, or other decoders, can be a trigger:
   said ends the capture: "decoder 'x' tells row 'y' too late for trigger".
 - A row whose results can come at any time after their end (such as an error known only from what
   follows) is listed in `told_late_rows` (C, Lua) or `toldLateRows` (C++). The host refuses a trigger
-  on it; other rows of the decoder can be used.
+  on it; other rows of the decoder can be used. A result that a pause ends need not be late: a decoder
+  of another one's items can wait for silence of a given length (`bitoscope_next_item_until()` in C,
+  `nextUntil()` in C++, `next(until)` in Lua).
 - It looks at most 500 ms ahead: `bitoscope_reply_look_ahead_samples()` (C), `lookAheadSamples()` (C++) or
   `look_ahead_samples` (Lua).
 - It is built with the present plugin kit; an older one "does not tell how far it has read".

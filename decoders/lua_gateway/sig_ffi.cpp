@@ -45,6 +45,7 @@ struct LuaApi {
   int (*emit_bytes)(bitoscope_annotations*, uint64_t, uint64_t, uint32_t, uint32_t, const uint8_t*, size_t);
   int (*changes)(bitoscope_decode_input*, const bitoscope_watched_line*, uint32_t, const uint32_t*, uint32_t, uint64_t*,
                  uint32_t*, bitoscope_line_change*, uint32_t, uint32_t*);
+  int (*next_item_until)(bitoscope_decode_input*, uint32_t, uint64_t, bitoscope_stream_item*);
 };
 
 constexpr uint32_t kMostLines = 32;
@@ -123,6 +124,7 @@ const LuaApi kApi = {
     .settle_due = &bitoscope_settle_due,
     .emit_bytes = &bitoscope_emit_bytes,
     .changes = &changeBatch,
+    .next_item_until = &bitoscope_next_item_until,
 };
 
 constexpr const char* kMakeKey = "bitoscope.lua_gateway.sig_ffi";

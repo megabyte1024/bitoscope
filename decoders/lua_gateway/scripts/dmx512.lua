@@ -11,6 +11,7 @@ local CLASS = {
 local SLOTS = 512
 local SHORTEST_BREAK_US, SHORTEST_MARK_US = 88, 8
 local SECONDS_OF_SILENCE_THAT_ENDS_PACKET = 1
+local SECONDS_OF_LONGEST_SLOT = 0.01
 local START_CODE_NAMES = { [0x17] = "Text packet", [0xCC] = "RDM", [0xCF] = "System information packet" }
 
 local floor, format, byte = math.floor, string.format, string.byte
@@ -22,12 +23,17 @@ local function grouped(number)
   return (text:reverse():gsub("(%d%d%d)", "%1'"):reverse():gsub("^'", ""))
 end
 
+local function samples_that_end_packet(facts)
+  return floor(facts.sample_rate_millihertz / 1000 * (SECONDS_OF_SILENCE_THAT_ENDS_PACKET + SECONDS_OF_LONGEST_SLOT))
+end
+
 local function decode(sig, emit)
   local rate = sig.facts.sample_rate_millihertz / 1000
   local shortest_break = sig.facts.sample_rate_millihertz * SHORTEST_BREAK_US / 1e9
   local shortest_mark = sig.facts.sample_rate_millihertz * SHORTEST_MARK_US / 1e9
   local silence = rate * SECONDS_OF_SILENCE_THAT_ENDS_PACKET
-  local BOUNDARY = sig.BOUNDARY
+  local end_is_shown_after = samples_that_end_packet(sig.facts)
+  local BOUNDARY, SILENCE = sig.BOUNDARY, sig.SILENCE
   local input = sig.inputs["in"]
   local packet = nil
 
@@ -62,21 +68,27 @@ local function decode(sig, emit)
   end
 
   while true do
-    local b, e, kind, value, flags = input.next()
+    local b, e, kind, value, flags = input.next(packet and packet.last_end + end_is_shown_after)
     if b == nil then break end
-    local damaged = flags % 2 == 1
-    if packet and b - packet.last_end > silence then close(true) end
-    if kind == BOUNDARY then
-      if not damaged then
-        if packet then close(true) end
-        if e - b < shortest_break then emit(b, e, ROW_ERRORS, CLASS.BREAK_SHORT) end
-        packet = { begin = b, break_end = e, last_end = e }
+    if kind == SILENCE then
+      local last_end = packet.last_end
+      close(true)
+      sig.settle(last_end)
+    else
+      local damaged = flags % 2 == 1
+      if packet and b - packet.last_end > silence then close(true) end
+      if kind == BOUNDARY then
+        if not damaged then
+          if packet then close(true) end
+          if e - b < shortest_break then emit(b, e, ROW_ERRORS, CLASS.BREAK_SHORT) end
+          packet = { begin = b, break_end = e, last_end = e }
+        end
+      elseif packet then
+        slot(b, e, value % 256, damaged)
+        packet.last_end = e
       end
-    elseif packet then
-      slot(b, e, value % 256, damaged)
-      packet.last_end = e
+      sig.settle(packet and packet.begin or b)
     end
-    sig.settle(packet and packet.begin or b)
   end
   if packet then close(sig.sample_count() - packet.last_end > silence) end
 end
@@ -108,6 +120,6 @@ decoder {
   classes = classes(),
   rows = { { id = ROW_PACKETS, name = "Packets" }, { id = ROW_SLOTS, name = "Slots" },
            { id = ROW_ERRORS, name = "Errors" } },
-  told_late_rows = { ROW_PACKETS },
+  late_samples = samples_that_end_packet,
   decode = decode,
 }

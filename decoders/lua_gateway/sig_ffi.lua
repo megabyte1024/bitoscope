@@ -45,6 +45,7 @@ typedef struct bitoscope_lua_api {
   int (*emit_bytes)(bitoscope_annotations*, uint64_t, uint64_t, uint32_t, uint32_t, const uint8_t*, size_t);
   int (*changes)(bitoscope_decode_input*, const bitoscope_watched_line*, uint32_t, const uint32_t*, uint32_t, uint64_t*,
                  uint32_t*, bitoscope_line_change*, uint32_t, uint32_t*);
+  int (*next_item_until)(bitoscope_decode_input*, uint32_t, uint64_t, bitoscope_stream_item*);
 } bitoscope_lua_api;
 ]]
 
@@ -152,7 +153,7 @@ return function(api, input, annotations, facts, outputs, inputs, input_widths)
 
   local sig = { RISING = 0, FALLING = 1, ANY = 2, facts = facts,
                 DATA = 0, BOUNDARY = 1, BEGIN = 2, PART = 3, DAMAGED = 1, NO_MOSI = 2, NO_MISO = 4, IO2 = 8, IO3 = 16,
-                AFTER_PART = 32, NOT_ACKNOWLEDGED = 64 }
+                AFTER_PART = 32, NOT_ACKNOWLEDGED = 64, SILENCE = 255 }
 
   function sig.level(channel, sample)
     local r = C.level(inp, u32(channel, "channel", "sig.level"), position(sample, "sample", "sig.level"), level)
@@ -302,8 +303,13 @@ return function(api, input, annotations, facts, outputs, inputs, input_widths)
   for name, index in pairs(inputs) do
     sig.inputs[name] = {
       width = input_widths[name],
-      next = function()
-        local r = C.next_item(inp, index, item)
+      next = function(limit)
+        local r
+        if limit == nil then
+          r = C.next_item(inp, index, item)
+        else
+          r = C.next_item_until(inp, index, position(limit, "until", "next"), item)
+        end
         if r == OK then
           local it = item[0]
           local v = it.value

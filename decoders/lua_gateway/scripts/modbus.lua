@@ -40,6 +40,7 @@ local IDENTIFICATION = { [1] = "basic", [2] = "regular", [3] = "extended", [4] =
 local SECONDS_OF_LONGEST_RTU_FRAME = 3
 local SECONDS_OF_LONGEST_ASCII_FRAME = 10
 local SECONDS_OF_PAUSE_INSIDE_JOINED_FRAME = 0.1
+local CHARACTERS_THAT_SHOW_SILENCE = 2
 local LONGEST_RTU_FRAME = 256
 local LONGEST_ASCII_FRAME = 513
 local SHORTEST_RTU_FRAME = 4
@@ -385,7 +386,7 @@ local function decode(sig, emit)
   local rtu = facts.options.mode == "rtu"
   local rate = facts.sample_rate_millihertz / 1000
   local join_samples = rate * SECONDS_OF_PAUSE_INSIDE_JOINED_FRAME
-  local DATA, BOUNDARY = sig.DATA, sig.BOUNDARY
+  local DATA, BOUNDARY, SILENCE = sig.DATA, sig.BOUNDARY, sig.SILENCE
 
   local lines = {}
   for _, name in ipairs({ "in", "answers" }) do
@@ -582,11 +583,22 @@ local function decode(sig, emit)
     line.closed = true
   end
 
+  local function silence_that_ends_frame(span)
+    local fast = span * 19200 < 8 * rate
+    return fast and floor(rate * 7 / 4000 + span / 4) - 1 or floor((37 * span) / 8) - 1
+  end
+
+  local function end_is_shown_at(line)
+    if not rtu or #line.starts == 0 or line.closed then return nil end
+    local last = line.buf[#line.buf]
+    local span = last.e - last.b
+    return last.e + silence_that_ends_frame(span) + CHARACTERS_THAT_SHOW_SILENCE * span
+  end
+
   local function rtu_item(line, b, e, value, flags)
     local span = e - b
     local gap = b - line.last_end
-    local fast = span * 19200 < 8 * rate
-    local silence = fast and floor(rate * 7 / 4000 + span / 4) - 1 or floor((37 * span) / 8) - 1
+    local silence = silence_that_ends_frame(span)
     line.frame_silence = silence
     local first_item = line.last_end == 0
     if line.told and gap > span - span / 16 then drop_told(line) end
@@ -703,7 +715,7 @@ local function decode(sig, emit)
   end
 
   local function end_of_input(line)
-    local cut_by_capture = not facts.total_is_bound and facts.total_samples - line.last_end < (rtu and line.frame_silence or rate)
+    local cut_by_capture = sig.sample_count() - line.last_end < (rtu and line.frame_silence or rate)
     if rtu then
       if #line.starts == 0 then return end
       if line.told then return drop_told(line) end
@@ -741,12 +753,14 @@ local function decode(sig, emit)
   end
   while live > 0 do
     local line = lines[current]
-    local b, e, kind, value, flags = line.input.next()
+    local b, e, kind, value, flags = line.input.next(end_is_shown_at(line))
     completed = false
     if b == nil then
       end_of_input(line)
       line.ended = true
       live = live - 1
+    elseif kind == SILENCE then
+      close_part(line)
     elseif kind == DATA then
       if rtu then rtu_item(line, b, e, value, flags) else ascii_item(line, b, e, value, flags) end
       line.last_end = e
@@ -843,7 +857,7 @@ decoder {
     { id = ROW_FRAMES, name = "Frames" }, { id = ROW_FIELDS, name = "Fields" }, { id = ROW_ERRORS, name = "Errors" },
     { id = ROW_OTHER, name = "Other frames" },
   },
-  told_late_rows = { ROW_ERRORS, ROW_OTHER },
+  told_late_rows = { ROW_ERRORS },
   late_samples = function(facts)
     local seconds = facts.options.mode == "rtu" and SECONDS_OF_LONGEST_RTU_FRAME or SECONDS_OF_LONGEST_ASCII_FRAME
     return floor(facts.sample_rate_millihertz / 1000 * seconds)

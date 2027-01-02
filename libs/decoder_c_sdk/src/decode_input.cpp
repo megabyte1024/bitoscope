@@ -26,6 +26,8 @@ using bitoscope::display_text::withThousands;
 
 namespace {
 
+constexpr uint64_t kNoLimit = UINT64_MAX;
+
 bool bitOf(const uint8_t* plane, uint64_t i) { return ((plane[i / 8] >> (i % 8)) & 1u) != 0; }
 
 void exposeReadsPastEnd(uint64_t& last_word, uint64_t samples_in_it, bool last_level) {
@@ -69,6 +71,7 @@ struct bitoscope_decode_input::Items {
   std::unique_ptr<sdk::ItemSource> source;
   std::vector<Stream> streams;
   std::vector<uint32_t> waited_for;
+  uint64_t asked_until = kNoLimit;
   uint64_t read = 0;
 };
 
@@ -174,7 +177,7 @@ std::expected<void, std::string> bitoscope_decode_input::addItems(std::vector<sd
   return {};
 }
 
-int bitoscope_decode_input::nextItem(uint32_t input, bitoscope_stream_item* item) {
+int bitoscope_decode_input::nextItem(uint32_t input, uint64_t until, bitoscope_stream_item* item) {
   if (failed_) return BITOSCOPE_ERROR;
   if (!items_) {
     fail(std::format("input {} was asked for, but this job reads samples, not stream items", input));
@@ -197,9 +200,14 @@ int bitoscope_decode_input::nextItem(uint32_t input, bitoscope_stream_item* item
   }
   tick();
   if (failed_) return BITOSCOPE_ERROR;
+  items.asked_until = until;
 
   try {
     for (;;) {
+      if (isSilentAsAsked(stream)) {
+        *item = bitoscope_stream_item{until, until, 0, BITOSCOPE_ITEM_SILENCE, 0};
+        return BITOSCOPE_OK;
+      }
       if (stream.ended) return BITOSCOPE_NONE;
       if (!stream.held.empty()) {
         sdk::ItemBatchIn& front = stream.held.front();
@@ -224,6 +232,14 @@ int bitoscope_decode_input::nextItem(uint32_t input, bitoscope_stream_item* item
   }
 }
 
+bool bitoscope_decode_input::isSilentAsAsked(const Stream& stream) const {
+  const uint64_t until = items_->asked_until;
+  if (until == kNoLimit) return false;
+  if (stream.ended) return (std::max)(arrived_, length_at_least_) >= until;
+  const bool item_waits = !stream.held.empty() && !stream.readUp();
+  return item_waits ? stream.held.front().items[stream.pos].end > until : stream.reached > until;
+}
+
 bool bitoscope_decode_input::ask(uint32_t input) {
   if (auto asked = items_->source->request(input); !asked) {
     fail(std::move(asked.error()));
@@ -238,6 +254,7 @@ void bitoscope_decode_input::hold(Stream& stream, sdk::ItemBatchIn batch) {
     arrived_ = (std::max)(arrived_, batch.told);
     for (const bitoscope_stream_item& item : batch.items) arrived_ = (std::max)(arrived_, item.end);
   }
+  length_at_least_ = (std::max)(length_at_least_, batch.told);
   stream.held.push_back(std::move(batch));
   stream.requested = false;
 }
@@ -319,7 +336,7 @@ bool bitoscope_decode_input::awaitRunning(uint32_t input) {
     }
     reached_ = (std::max)(reached_, arrived_);
     if (failed_ || !takeItems(kDecoderIsDone)) return false;
-    if (stream.ended || !stream.held.empty()) return true;
+    if (stream.ended || !stream.held.empty() || isSilentAsAsked(stream)) return true;
     tell();
     if (failed_) return false;
     awaitItems();
@@ -329,6 +346,7 @@ bool bitoscope_decode_input::awaitRunning(uint32_t input) {
 bool bitoscope_decode_input::passOver(uint64_t until) {
   constexpr bool kDecoderIsDone = true;
   constexpr bool kItemsAreAhead = true;
+  items_->asked_until = kNoLimit;
   for (;;) {
     if (cancelled_.load(std::memory_order_relaxed)) {
       fail("decode job was cancelled");
@@ -477,7 +495,7 @@ uint64_t bitoscope_decode_input::seen() const {
 }
 
 uint64_t bitoscope_decode_input::itemsReached() const {
-  uint64_t reached = UINT64_MAX;
+  uint64_t reached = items_->asked_until;
   for (const Stream& stream : items_->streams) {
     if (stream.spec.bound) reached = (std::min)(reached, stream.reached);
   }
@@ -672,7 +690,7 @@ bool bitoscope_decode_input::drain() {
       if (!items_->streams[i].spec.bound) continue;
       bitoscope_stream_item item{};
       int got = BITOSCOPE_OK;
-      while ((got = nextItem(i, &item)) == BITOSCOPE_OK) {
+      while ((got = nextItem(i, kNoLimit, &item)) == BITOSCOPE_OK) {
       }
       if (got != BITOSCOPE_NONE) return false;
     }

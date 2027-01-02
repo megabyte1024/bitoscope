@@ -275,7 +275,11 @@ ipc::FacetReply DecoderRuntime::start(uint64_t id, const dec::DecodeStart& s) {
   }
   j.input = bitoscope_decode_input::fromRing(std::move(*reader));
   j.input->setProgressStep(s.setup.progressStep);
-  if (prepared.totalIsBound) j.input->setBound(prepared.totalSamples);
+  if (prepared.totalIsBound) {
+    j.input->setBound(prepared.totalSamples);
+  } else {
+    j.input->setLength(prepared.totalSamples);
+  }
   if (readsItems) {
     std::vector<ItemInputSpec> specs;
     for (const JobInput& i : prepared.declaredInputs) specs.push_back({i.name, i.bound});

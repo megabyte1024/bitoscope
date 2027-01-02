@@ -615,6 +615,7 @@ inline constexpr uint32_t kItemData = BITOSCOPE_ITEM_DATA;
 inline constexpr uint32_t kItemBoundary = BITOSCOPE_ITEM_BOUNDARY;
 inline constexpr uint32_t kItemBegin = BITOSCOPE_ITEM_BEGIN;
 inline constexpr uint32_t kItemPart = BITOSCOPE_ITEM_PART;
+inline constexpr uint32_t kItemSilence = BITOSCOPE_ITEM_SILENCE;
 inline constexpr uint32_t kItemDamaged = BITOSCOPE_ITEM_FLAG_DAMAGED;
 inline constexpr uint32_t kItemNoMosi = BITOSCOPE_ITEM_FLAG_NO_MOSI;
 inline constexpr uint32_t kItemNoMiso = BITOSCOPE_ITEM_FLAG_NO_MISO;
@@ -652,10 +653,12 @@ class StreamReader {
       : in_(in), index_(index), progress_(progress) {}
   explicit operator bool() const { return in_ != nullptr; }
   uint32_t index() const { return index_; }
-  std::optional<StreamItem> next() const {
+  std::optional<StreamItem> next() const { return nextUntil(UINT64_MAX); }
+  std::optional<StreamItem> nextUntil(uint64_t until) const {
     if (in_ == nullptr || (progress_ != nullptr && progress_->stopped())) return std::nullopt;
     StreamItem item{};
-    if (bitoscope_next_item(in_, index_, &item) != BITOSCOPE_OK) return std::nullopt;
+    if (bitoscope_next_item_until(in_, index_, until, &item) != BITOSCOPE_OK) return std::nullopt;
+    if (item.kind == kItemSilence) return item;
     if (progress_ != nullptr && detail::InputAccess::reportAt(*progress_, item.begin) != BITOSCOPE_OK) {
       return std::nullopt;
     }
