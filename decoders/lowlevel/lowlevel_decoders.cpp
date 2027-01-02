@@ -18,6 +18,7 @@
 #include "native_onewire.h"
 #include "native_parallel.h"
 #include "native_ps2.h"
+#include "native_psi5.h"
 #include "native_sd_bus.h"
 #include "native_sent.h"
 #include "native_spi.h"
@@ -60,6 +61,7 @@ constexpr auto kOffered = std::to_array<Offered>({
     {"manchester", make<NativeManchester>},
     {"sd_bus", make<NativeSdBus>},
     {"usb", make<NativeUsb>},
+    {"psi5", make<NativePsi5>},
 });
 
 }

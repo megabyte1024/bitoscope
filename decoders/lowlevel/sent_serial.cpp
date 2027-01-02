@@ -45,6 +45,7 @@ std::optional<SentSerialMessage> SentSerialChannel::add(uint64_t begin, uint64_t
 }
 
 bool SentSerialChannel::beginsLike(Kind kind) const {
+  if (kind == Kind::shortMessage && !readsShortMessages_) return frames_.empty();
   for (size_t i = 0; i < frames_.size(); ++i) {
     const bool bit3 = frames_[i].bit3;
     if (!(kind == Kind::enhanced ? enhancedMessageHas(i, bit3) : shortMessageHas(i, bit3))) return false;

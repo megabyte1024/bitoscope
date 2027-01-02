@@ -19,6 +19,7 @@ add_library(bitoscope_decoders_lowlevel STATIC
     native_onewire.cpp
     native_parallel.cpp
     native_ps2.cpp
+    native_psi5.cpp
     native_sd_bus.cpp
     native_sent.cpp
     native_spi.cpp
@@ -27,6 +28,8 @@ add_library(bitoscope_decoders_lowlevel STATIC
     native_uart.cpp
     native_usb.cpp
     onewire_bus.cpp
+    psi5_frame.cpp
+    psi5_line.cpp
     sd_bus_data.cpp
     sd_bus_declaration.cpp
     sd_bus_tokens.cpp

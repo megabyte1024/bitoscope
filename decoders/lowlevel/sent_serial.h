@@ -23,6 +23,7 @@ struct SentSerialMessage {
 
 class SentSerialChannel {
  public:
+  explicit SentSerialChannel(bool readsShortMessages = true) : readsShortMessages_(readsShortMessages) {}
   std::optional<SentSerialMessage> add(uint64_t begin, uint64_t end, uint32_t status);
   void clear() { frames_.clear(); }
   uint64_t oldestOpen() const { return frames_.empty() ? UINT64_MAX : frames_.front().begin; }
@@ -41,6 +42,7 @@ class SentSerialChannel {
   SentSerialMessage enhancedMessage() const;
 
   std::vector<Frame> frames_;
+  bool readsShortMessages_;
 };
 
 }
