@@ -123,6 +123,10 @@ add_library(bitoscope_decoders_lowlevel STATIC
     pwm_line.cpp
     pwm_run.cpp
     pwm_text.cpp
+    native_quadrature.cpp
+    quadrature_classes.cpp
+    quadrature_counter.cpp
+    quadrature_run.cpp
 )
 target_include_directories(bitoscope_decoders_lowlevel PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(bitoscope_decoders_lowlevel

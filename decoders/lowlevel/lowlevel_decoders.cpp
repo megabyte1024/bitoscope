@@ -28,6 +28,7 @@
 #include "native_ps2.h"
 #include "native_psi5.h"
 #include "native_pwm.h"
+#include "native_quadrature.h"
 #include "native_rffe.h"
 #include "native_sd_bus.h"
 #include "native_sent.h"
@@ -92,6 +93,7 @@ constexpr auto kOffered = std::to_array<Offered>({
     {"ws2812", make<NativeWs2812>},
     {"dshot", make<NativeDshot>},
     {"pwm", make<NativePwm>},
+    {"quadrature", make<NativeQuadrature>},
 });
 
 }
