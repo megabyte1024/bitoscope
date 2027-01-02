@@ -20,6 +20,8 @@ add_library(bitoscope_decoders_lowlevel STATIC
     jtag_shifts.cpp
     jtag_tap.cpp
     lowlevel_decoders.cpp
+    lpc_bus.cpp
+    lpc_declaration.cpp
     manchester_line.cpp
     mipi_lines.cpp
     mipi_sequence.cpp
@@ -31,6 +33,7 @@ add_library(bitoscope_decoders_lowlevel STATIC
     native_i3c.cpp
     native_infrared.cpp
     native_jtag.cpp
+    native_lpc.cpp
     native_manchester.cpp
     native_mdio.cpp
     native_onewire.cpp

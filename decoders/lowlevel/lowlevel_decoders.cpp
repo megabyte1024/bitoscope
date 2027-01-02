@@ -16,6 +16,7 @@
 #include "native_i3c.h"
 #include "native_infrared.h"
 #include "native_jtag.h"
+#include "native_lpc.h"
 #include "native_manchester.h"
 #include "native_mdio.h"
 #include "native_onewire.h"
@@ -57,6 +58,7 @@ constexpr auto kOffered = std::to_array<Offered>({
     {"i3c", make<NativeI3c>},
     {"rffe", make<NativeRffe>},
     {"spmi", make<NativeSpmi>},
+    {"lpc", make<NativeLpc>},
     {"can", make<NativeCan>},
     {"tpiu", make<NativeTpiu>},
     {"i2s", make<NativeI2s>},
