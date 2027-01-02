@@ -11,6 +11,7 @@
 #include "native_can.h"
 #include "native_i2c.h"
 #include "native_i2s.h"
+#include "native_infrared.h"
 #include "native_jtag.h"
 #include "native_mdio.h"
 #include "native_onewire.h"
@@ -52,6 +53,7 @@ constexpr auto kOffered = std::to_array<Offered>({
     {"ps2", make<NativePs2>},
     {"parallel", make<NativeParallel>},
     {"sent", make<NativeSent>},
+    {"infrared", make<NativeInfrared>},
 });
 
 }
